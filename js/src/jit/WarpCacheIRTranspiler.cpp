@@ -588,6 +588,16 @@ bool WarpCacheIRTranspiler::emitGuardIsNotProxy(ObjOperandId objId) {
   return true;
 }
 
+bool WarpCacheIRTranspiler::emitGuardStringUntainted(StringOperandId strId) {
+  MDefinition* str = getOperand(strId);
+
+  auto* ins = MGuardStringUntainted::New(alloc(), str);
+  add(ins);
+
+  setOperand(strId, ins);
+  return true;
+}
+
 bool WarpCacheIRTranspiler::emitGuardIsNotDOMProxy(ObjOperandId objId) {
   MDefinition* obj = getOperand(objId);
 

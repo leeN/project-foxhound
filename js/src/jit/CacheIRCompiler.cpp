@@ -25,6 +25,7 @@
 #include "jit/JitZone.h"
 #include "jit/SharedICHelpers.h"
 #include "jit/SharedICRegisters.h"
+#include "jit/TaintGuards.h"
 #include "jit/VMFunctions.h"
 #include "js/friend/DOMProxy.h"     // JS::ExpandoAndGeneration
 #include "js/friend/XrayJitInfo.h"  // js::jit::GetXrayJitInfo
@@ -4836,6 +4837,20 @@ bool CacheIRCompiler::emitLoadStringLengthResult(StringOperandId strId) {
   return true;
 }
 
+bool CacheIRCompiler::emitGuardStringUntainted(StringOperandId strId) {
+  JitSpew(JitSpew_Codegen, "%s", __FUNCTION__);
+  Register str = allocator.useRegister(masm, strId);
+
+  FailurePath* failure;
+  if (!addFailurePath(&failure)) {
+    return false;
+  }
+
+  BranchIfStringTainted(masm, str, failure->label(),
+                        TaintGuard::ICGuardStringUntainted);
+  return true;
+}
+
 bool CacheIRCompiler::emitLoadStringCharCodeResult(StringOperandId strId,
                                                    Int32OperandId indexId,
                                                    bool handleOOB) {
@@ -4846,20 +4861,15 @@ bool CacheIRCompiler::emitLoadStringCharCodeResult(StringOperandId strId,
   AutoScratchRegisterMaybeOutput scratch1(allocator, masm, output);
   AutoScratchRegisterMaybeOutputType scratch2(allocator, masm, output);
   AutoScratchRegister scratch3(allocator, masm);
-  
-  FailurePath* failure;
-  if (!addFailurePath(&failure)) {
-    return false;
-  }
-  // Foxhound: bail out if thisv is tainted.
-  masm.branchPtr(Assembler::NotEqual,
-                 Address(str, JSString::offsetOfTaint()),
-                 ImmPtr(nullptr),
-                 failure->label());
 
   // Bounds check, load string char.
   Label done;
   if (!handleOOB) {
+    FailurePath* failure;
+    if (!addFailurePath(&failure)) {
+      return false;
+    }
+
     masm.spectreBoundsCheck32(index, Address(str, JSString::offsetOfLength()),
                               scratch1, failure->label());
     masm.loadStringChar(str, index, scratch1, scratch2, scratch3,

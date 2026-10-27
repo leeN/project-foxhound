@@ -17,6 +17,7 @@
 #include "jit/JSJitFrameIter.h"
 #include "jit/Linker.h"
 #include "jit/SharedICHelpers.h"
+#include "jit/TaintGuards.h"
 #include "jit/VMFunctions.h"
 #include "proxy/DeadObjectProxy.h"
 #include "proxy/Proxy.h"
@@ -1591,12 +1592,6 @@ bool IonCacheIRCompiler::emitLoadStringCharResult(
   if (!addFailurePath(&failure)) {
     return false;
   }
-
-  // Foxhound: also check whether the string is tainted
-  masm.branchPtr(Assembler::NotEqual,
-                 Address(str, JSString::offsetOfTaint()),
-                 ImmPtr(nullptr),
-                 failure->label());
 
   // Bounds check, load string char.
   Label done;
