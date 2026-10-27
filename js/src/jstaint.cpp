@@ -395,7 +395,7 @@ static std::u16string taintarg_substring(const JSLinearString* str,
 }
 
 static std::u16string taintarg_number(uint64_t number) {
-  return ascii2utf16(std::to_string(number));
+  return utf8ToUtf16(std::to_string(number).c_str());
 }
 
 TaintOperation JS::TaintOperationArrayJoinRange(const TaintOperation& op,
