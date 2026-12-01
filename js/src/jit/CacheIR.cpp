@@ -5731,6 +5731,11 @@ AttachDecision InstanceOfIRGenerator::tryAttachFunction() {
   //
   // If the LHS is a primitive, OrdinaryHasInstance returns false without
   // reading .prototype.
+  // Foxhound: leave tainted numbers (NumberObjects) to the VM.
+  if (IsNumberObjectValue(lhsVal_)) {
+    return AttachDecision::NoAction;
+  }
+
   bool lhsIsObject = lhsVal_.isObject();
   Maybe<PropertyInfo> prototypeProp;
   if (lhsIsObject) {
@@ -5773,6 +5778,7 @@ AttachDecision InstanceOfIRGenerator::tryAttachFunction() {
 
     // Needn't guard LHS is object, because the actual stub can handle that
     // and correctly return false.
+    writer.guardIsNotNumberObject(lhs);
     writer.loadInstanceOfObjectResult(lhs, protoId);
     trackAttached("InstanceOf");
   } else {

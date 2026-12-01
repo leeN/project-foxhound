@@ -14,6 +14,7 @@
 #include "mozilla/Maybe.h"
 
 #include "jsapi.h"
+#include "jstaint.h"
 #include "jstypes.h"
 
 #include "builtin/Array.h"
@@ -748,7 +749,8 @@ bool JS::OrdinaryHasInstance(JSContext* cx, HandleObject objArg, HandleValue v,
   }
 
   /* Step 3. */
-  if (!v.isObject()) {
+  // Foxhound: tainted numbers are primitives too.
+  if (!v.isObject() || JS::isTaintedNumber(v)) {
     *bp = false;
     return true;
   }

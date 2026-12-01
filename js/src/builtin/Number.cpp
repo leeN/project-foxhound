@@ -1505,14 +1505,53 @@ static bool num_toPrecision(JSContext* cx, unsigned argc, Value* vp) {
   });
 }
 
+// Foxhound: run |Method| and give its string result the taint of a tainted
+// |this| number, recording the operation |Name|.
+template <JSNative Method, const char* Name>
+static bool TaintingNumberMethod(JSContext* cx, unsigned argc, Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  TaintFlow flow;
+  if (isTaintedNumber(args.thisv())) {
+    flow = getNumberTaint(args.thisv());
+  }
+
+  if (!Method(cx, argc, vp)) {
+    return false;
+  }
+  if (!flow || !args.rval().isString() ||
+      args.rval().toString()->length() == 0) {
+    return true;
+  }
+
+  RootedString str(cx, args.rval().toString());
+  if (str->isAtom()) {
+    str = NewDependentString(cx, str, 0, str->length());
+    if (!str) {
+      return false;
+    }
+  }
+  flow.extend(TaintOperationFromContext(cx, Name));
+  str->setTaint(cx, SafeStringTaint(flow, str->length()));
+  args.rval().setString(str);
+  return true;
+}
+
+static constexpr char toLocaleStringName[] = "Number.prototype.toLocaleString";
+static constexpr char toFixedName[] = "Number.prototype.toFixed";
+static constexpr char toExponentialName[] = "Number.prototype.toExponential";
+static constexpr char toPrecisionName[] = "Number.prototype.toPrecision";
+
 static constexpr JSFunctionSpec number_methods[] = {
     JS_FN("toSource", num_toSource, 0, 0),
     JS_INLINABLE_FN("toString", num_toString, 1, 0, NumberToString),
-    JS_FN("toLocaleString", num_toLocaleString, 0, 0),
+    JS_FN("toLocaleString",
+          (TaintingNumberMethod<num_toLocaleString, toLocaleStringName>), 0, 0),
     JS_FN("valueOf", num_valueOf, 0, 0),
-    JS_FN("toFixed", num_toFixed, 1, 0),
-    JS_FN("toExponential", num_toExponential, 1, 0),
-    JS_FN("toPrecision", num_toPrecision, 1, 0),
+    JS_FN("toFixed", (TaintingNumberMethod<num_toFixed, toFixedName>), 1, 0),
+    JS_FN("toExponential",
+          (TaintingNumberMethod<num_toExponential, toExponentialName>), 1, 0),
+    JS_FN("toPrecision",
+          (TaintingNumberMethod<num_toPrecision, toPrecisionName>), 1, 0),
     JS_FS_END,
 };
 

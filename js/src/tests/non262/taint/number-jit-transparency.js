@@ -22,6 +22,8 @@ function concat(x) { return "n=" + x; }
 function charCode(s) { return s.charCodeAt(1); }
 function toNumber(s) { return Number(s); }
 function lookup(tbl, k) { return tbl[k]; }
+function isNumberInstance(x) { return x instanceof Number; }
+function fixed(x) { return x.toFixed(1); }
 
 function checkPlain() {
     assertEq(typeofOf(5), "number");
@@ -37,6 +39,8 @@ function checkPlain() {
     assertEq(charCode("abc"), 98);
     assertEq(toNumber("42"), 42);
     assertEq(lookup({ A: 1 }, "A"), 1);
+    assertEq(isNumberInstance(new Number(5)), true);
+    assertEq(fixed(5), "5.0");
 }
 
 function checkTainted() {
@@ -71,6 +75,14 @@ function checkTainted() {
     assertNumberTainted(charCode(taint("abc")));
     assertNumberTainted(toNumber(taint("42")));
     assertNumberTainted(lookup({ A: 1 }, taint("A")));
+
+    assertEq(isNumberInstance(five), false);
+    assertEq(isNumberInstance(new Number(5)), true);
+    assertEq(fixed(five), "5.0");
+    assertTainted(fixed(five));
+    assertTainted(five.toExponential(2));
+    assertTainted(five.toPrecision(3));
+    assertTainted(five.toLocaleString());
 }
 
 for (var i = 0; i < 200; i++) {
