@@ -45,6 +45,7 @@
 #include "vm/Iteration.h"
 #include "vm/JSContext.h"
 #include "vm/JSFunction.h"
+#include "vm/NumberObject.h"
 #include "vm/StringType.h"
 #include "vm/TypedArrayObject.h"
 #include "wasm/WasmBuiltins.h"
@@ -2602,6 +2603,28 @@ void MacroAssembler::equalBigInts(Register left, Register right, Register temp1,
   // No different digits were found, both BigInts are equal to each other.
 }
 
+void MacroAssembler::branchIfValueIsNumberObject(const ValueOperand& value,
+                                                 Register scratch,
+                                                 Label* label) {
+  Label done;
+  branchTestObject(Assembler::NotEqual, value, &done);
+  unboxObject(value, scratch);
+  branchTestObjClassNoSpectreMitigations(Assembler::Equal, scratch,
+                                         &NumberObject::class_, scratch, label);
+  bind(&done);
+}
+
+void MacroAssembler::branchIfValueIsTaintedString(const ValueOperand& value,
+                                                  Register scratch,
+                                                  Label* label) {
+  Label done;
+  branchTestString(Assembler::NotEqual, value, &done);
+  unboxString(value, scratch);
+  branchPtr(Assembler::NotEqual, Address(scratch, JSString::offsetOfTaint()),
+            ImmPtr(nullptr), label);
+  bind(&done);
+}
+
 void MacroAssembler::typeOfObject(Register obj, Register scratch, Label* slow,
                                   Label* isObject, Label* isCallable,
                                   Label* isUndefined) {
@@ -2612,6 +2635,9 @@ void MacroAssembler::typeOfObject(Register obj, Register scratch, Label* slow,
 
   // JSFunctions are always callable.
   branchTestClassIsFunction(Assembler::Equal, scratch, isCallable);
+
+  // Foxhound: tainted numbers are NumberObjects with typeof "number".
+  branchPtr(Assembler::Equal, scratch, ImmPtr(&NumberObject::class_), slow);
 
   // Objects that emulate undefined.
   Address flags(scratch, JSClass::offsetOfFlags());

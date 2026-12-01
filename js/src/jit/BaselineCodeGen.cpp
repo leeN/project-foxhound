@@ -5846,6 +5846,20 @@ bool BaselineCodeGen<Handler>::emit_TableSwitch() {
   Register scratch1 = R1.scratchReg();
   Register scratch2 = R2.scratchReg();
 
+  // Foxhound: replace tainted numbers by their value.
+  Label notObject;
+  masm.branchTestObject(Assembler::NotEqual, R0, &notObject);
+  {
+    prepareVMCall();
+    pushArg(R0);
+
+    using Fn = bool (*)(JSContext*, HandleValue, MutableHandleValue);
+    if (!callVM<Fn, UnboxTaintedNumber>()) {
+      return false;
+    }
+  }
+  masm.bind(&notObject);
+
   // Call a stub to convert R0 from double to int32 if needed.
   // Note: this stub may clobber scratch1.
   masm.call(runtime->jitRuntime()->getDoubleToInt32ValueStub());

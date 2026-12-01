@@ -43,6 +43,7 @@
 #include "vm/GeneratorObject.h"
 #include "vm/GetterSetter.h"
 #include "vm/Interpreter.h"
+#include "vm/NumberObject.h"
 #include "vm/ObjectFuse.h"
 #include "vm/TypedArrayObject.h"
 #include "vm/TypeofEqOperand.h"  // TypeofEqOperand
@@ -1823,6 +1824,46 @@ bool CacheIRCompiler::emitGuardIsNotObject(ValOperandId inputId) {
   return true;
 }
 
+bool CacheIRCompiler::emitGuardIsNotNumberObject(ValOperandId inputId) {
+  JitSpew(JitSpew_Codegen, "%s", __FUNCTION__);
+
+  JSValueType knownType = allocator.knownType(inputId);
+  if (knownType != JSVAL_TYPE_UNKNOWN && knownType != JSVAL_TYPE_OBJECT) {
+    return true;
+  }
+
+  ValueOperand input = allocator.useValueRegister(masm, inputId);
+  AutoScratchRegister scratch(allocator, masm);
+
+  FailurePath* failure;
+  if (!addFailurePath(&failure)) {
+    return false;
+  }
+
+  masm.branchIfValueIsNumberObject(input, scratch, failure->label());
+  return true;
+}
+
+bool CacheIRCompiler::emitGuardIsNotTaintedString(ValOperandId inputId) {
+  JitSpew(JitSpew_Codegen, "%s", __FUNCTION__);
+
+  JSValueType knownType = allocator.knownType(inputId);
+  if (knownType != JSVAL_TYPE_UNKNOWN && knownType != JSVAL_TYPE_STRING) {
+    return true;
+  }
+
+  ValueOperand input = allocator.useValueRegister(masm, inputId);
+  AutoScratchRegister scratch(allocator, masm);
+
+  FailurePath* failure;
+  if (!addFailurePath(&failure)) {
+    return false;
+  }
+
+  masm.branchIfValueIsTaintedString(input, scratch, failure->label());
+  return true;
+}
+
 bool CacheIRCompiler::emitGuardIsNotUninitializedLexical(ValOperandId valId) {
   JitSpew(JitSpew_Codegen, "%s", __FUNCTION__);
 
@@ -2854,6 +2895,20 @@ bool CacheIRCompiler::emitGuardSpecificInt32(Int32OperandId numId,
   return true;
 }
 
+bool CacheIRCompiler::emitGuardStringUntainted(StringOperandId strId) {
+  JitSpew(JitSpew_Codegen, "%s", __FUNCTION__);
+  Register str = allocator.useRegister(masm, strId);
+
+  FailurePath* failure;
+  if (!addFailurePath(&failure)) {
+    return false;
+  }
+
+  masm.branchPtr(Assembler::NotEqual, Address(str, JSString::offsetOfTaint()),
+                 ImmPtr(nullptr), failure->label());
+  return true;
+}
+
 bool CacheIRCompiler::emitGuardStringToInt32(StringOperandId strId,
                                              Int32OperandId resultId) {
   JitSpew(JitSpew_Codegen, "%s", __FUNCTION__);
@@ -2865,6 +2920,10 @@ bool CacheIRCompiler::emitGuardStringToInt32(StringOperandId strId,
   if (!addFailurePath(&failure)) {
     return false;
   }
+
+  // Foxhound: the VM keeps the taint of the string in the number.
+  masm.branchPtr(Assembler::NotEqual, Address(str, JSString::offsetOfTaint()),
+                 ImmPtr(nullptr), failure->label());
 
   masm.guardStringToInt32(str, output, scratch, liveVolatileRegs(),
                           failure->label());
@@ -2882,6 +2941,10 @@ bool CacheIRCompiler::emitGuardStringToNumber(StringOperandId strId,
   if (!addFailurePath(&failure)) {
     return false;
   }
+
+  // Foxhound: the VM keeps the taint of the string in the number.
+  masm.branchPtr(Assembler::NotEqual, Address(str, JSString::offsetOfTaint()),
+                 ImmPtr(nullptr), failure->label());
 
   Label vmCall, done;
   // Use indexed value as fast path if possible.
@@ -8599,6 +8662,8 @@ bool CacheIRCompiler::emitLoadObjectTruthyResult(ObjOperandId objId) {
   AutoScratchRegisterMaybeOutput scratch(allocator, masm, output);
 
   Label emulatesUndefined, slowPath, done;
+  masm.branchTestObjClassNoSpectreMitigations(
+      Assembler::Equal, obj, &NumberObject::class_, scratch, &slowPath);
   masm.branchIfObjectEmulatesUndefined(obj, scratch, &slowPath,
                                        &emulatesUndefined);
   masm.moveValue(BooleanValue(true), output.valueReg());
@@ -8618,7 +8683,7 @@ bool CacheIRCompiler::emitLoadObjectTruthyResult(ObjOperandId objId) {
     using Fn = bool (*)(JSObject* obj);
     masm.setupUnalignedABICall(scratch);
     masm.passABIArg(obj);
-    masm.callWithABI<Fn, js::EmulatesUndefined>();
+    masm.callWithABI<Fn, ObjectIsFalsy>();
     masm.storeCallBoolResult(scratch);
     masm.xor32(Imm32(1), scratch);
 
@@ -8694,6 +8759,8 @@ bool CacheIRCompiler::emitLoadValueTruthyResult(ValOperandId inputId) {
       Register obj = masm.extractObject(value, scratch1);
 
       Label slowPath;
+      masm.branchTestObjClassNoSpectreMitigations(
+          Assembler::Equal, obj, &NumberObject::class_, scratch2, &slowPath);
       masm.branchIfObjectEmulatesUndefined(obj, scratch2, &slowPath, &ifFalse);
       masm.jump(&ifTrue);
 
@@ -8708,7 +8775,7 @@ bool CacheIRCompiler::emitLoadValueTruthyResult(ValOperandId inputId) {
         using Fn = bool (*)(JSObject* obj);
         masm.setupUnalignedABICall(scratch2);
         masm.passABIArg(obj);
-        masm.callWithABI<Fn, js::EmulatesUndefined>();
+        masm.callWithABI<Fn, ObjectIsFalsy>();
         masm.storeCallPointerResult(scratch2);
 
         masm.PopRegsInMask(volatileRegs);

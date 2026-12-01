@@ -73,6 +73,7 @@
 #include "vm/Interpreter.h"
 #include "vm/JSAtomUtils.h"  // AtomizeString
 #include "vm/MatchPairs.h"
+#include "vm/NumberObject.h"
 #include "vm/RegExpObject.h"
 #include "vm/RegExpStatics.h"
 #include "vm/RuntimeFuses.h"
@@ -1237,8 +1238,20 @@ void CodeGenerator::visitAdjustDataViewLength(LAdjustDataViewLength* lir) {
 void CodeGenerator::emitOOLTestObject(Register objreg,
                                       Label* ifEmulatesUndefined,
                                       Label* ifDoesntEmulateUndefined,
-                                      Register scratch) {
+                                      Register scratch, bool truthiness) {
   saveVolatile(scratch);
+  if (truthiness) {
+    using Fn = bool (*)(JSObject* obj);
+    masm.setupAlignedABICall();
+    masm.passABIArg(objreg);
+    masm.callWithABI<Fn, ObjectIsFalsy>();
+    masm.storeCallPointerResult(scratch);
+    restoreVolatile(scratch);
+
+    masm.branchIfTrueBool(scratch, ifEmulatesUndefined);
+    masm.jump(ifDoesntEmulateUndefined);
+    return;
+  }
 #if defined(DEBUG) || defined(FUZZING)
   masm.loadRuntimeFuse(
       RuntimeFuses::FuseIndex::HasSeenObjectEmulateUndefinedFuse, scratch);
@@ -1273,6 +1286,7 @@ class OutOfLineTestObject : public OutOfLineCodeBase<CodeGenerator> {
 
   Label* ifEmulatesUndefined_;
   Label* ifDoesntEmulateUndefined_;
+  bool truthiness_ = false;
 
 #ifdef DEBUG
   bool initialized() { return ifEmulatesUndefined_ != nullptr; }
@@ -1285,8 +1299,12 @@ class OutOfLineTestObject : public OutOfLineCodeBase<CodeGenerator> {
   void accept(CodeGenerator* codegen) final {
     MOZ_ASSERT(initialized());
     codegen->emitOOLTestObject(objreg_, ifEmulatesUndefined_,
-                               ifDoesntEmulateUndefined_, scratch_);
+                               ifDoesntEmulateUndefined_, scratch_,
+                               truthiness_);
   }
+
+  // Foxhound: test truthiness (ToBoolean) instead of EmulatesUndefined.
+  void setTruthiness() { truthiness_ = true; }
 
   // Specify the register where the object to be tested is found, labels to
   // jump to if the object is truthy or falsy, and a scratch register for
@@ -1316,6 +1334,14 @@ class OutOfLineTestObjectWithLabels : public OutOfLineTestObject {
   Label* label1() { return &label1_; }
   Label* label2() { return &label2_; }
 };
+
+void CodeGenerator::branchTestNumberObjectTruthiness(Register objreg,
+                                                     Register scratch,
+                                                     OutOfLineTestObject* ool) {
+  ool->setTruthiness();
+  masm.branchTestObjClassNoSpectreMitigations(
+      Assembler::Equal, objreg, &NumberObject::class_, scratch, ool->entry());
+}
 
 void CodeGenerator::testObjectEmulatesUndefinedKernel(
     Register objreg, Label* ifEmulatesUndefined,
@@ -1393,6 +1419,7 @@ void CodeGenerator::testValueTruthyForType(
       }
       ScratchTagScopeRelease _(&tag);
       Register objreg = masm.extractObject(value, tempToUnbox);
+      branchTestNumberObjectTruthiness(objreg, temp, ool);
       testObjectEmulatesUndefined(objreg, ifFalsy, ifTruthy, temp, ool);
       masm.bind(&notObject);
       return;
@@ -1905,14 +1932,15 @@ void CodeGenerator::visitTestOAndBranch(LTestOAndBranch* lir) {
   Register temp = ToRegister(lir->temp0());
 
   bool intact = hasSeenObjectEmulateUndefinedFuseIntactAndDependencyNoted();
+  auto* ool = new (alloc()) OutOfLineTestObject();
+  addOutOfLineCode(ool, lir->mir());
+  branchTestNumberObjectTruthiness(input, temp, ool);
   if (intact) {
+    ool->setInputAndTargets(input, falsy, truthy, temp);
     assertObjectDoesNotEmulateUndefined(input, temp, lir->mir());
     // Bug 1874905: It would be fantastic if this could be optimized out
     masm.jump(truthy);
   } else {
-    auto* ool = new (alloc()) OutOfLineTestObject();
-    addOutOfLineCode(ool, lir->mir());
-
     testObjectEmulatesUndefined(input, falsy, truthy, temp, ool);
   }
 }
@@ -4020,13 +4048,39 @@ void CodeGenerator::visitTableSwitchV(LTableSwitchV* ins) {
 
   Register index = ToRegister(ins->temp0());
   ValueOperand value = ToValue(ins->input());
+  FloatRegister floatIndex = ToFloatRegister(ins->temp1());
   Register tag = masm.extractTag(value, index);
-  masm.branchTestNumber(Assembler::NotEqual, tag, defaultcase);
 
-  Label unboxInt, isInt;
+  // Foxhound: tainted numbers are NumberObjects.
+  Label isNumber, unboxInt, isInt;
+  masm.branchTestNumber(Assembler::Equal, tag, &isNumber);
+  masm.branchTestObject(Assembler::NotEqual, tag, defaultcase);
+  {
+    LiveRegisterSet volatileRegs(RegisterSet::Volatile());
+    volatileRegs.takeUnchecked(index);
+    masm.unboxObject(value, index);
+    masm.PushRegsInMask(volatileRegs);
+    uint32_t framePushed = masm.framePushed();
+
+    using Fn = double (*)(JSObject*);
+    masm.setupAlignedABICall();
+    masm.passABIArg(index);
+    masm.callWithABI<Fn, TaintedNumberToDouble>(ABIType::Float64);
+
+    Label notInt;
+    masm.convertDoubleToInt32(ReturnDoubleReg, index, &notInt, false);
+    masm.PopRegsInMask(volatileRegs);
+    masm.jump(&isInt);
+
+    masm.bind(&notInt);
+    masm.setFramePushed(framePushed);
+    masm.PopRegsInMask(volatileRegs);
+    masm.jump(defaultcase);
+  }
+  masm.bind(&isNumber);
+
   masm.branchTestInt32(Assembler::Equal, tag, &unboxInt);
   {
-    FloatRegister floatIndex = ToFloatRegister(ins->temp1());
     masm.unboxDouble(value, floatIndex);
     masm.convertDoubleToInt32(floatIndex, index, defaultcase, false);
     masm.jump(&isInt);
@@ -5304,7 +5358,10 @@ void CodeGenerator::visitGuardStringToInt32(LGuardStringToInt32* lir) {
 
   LiveRegisterSet volatileRegs = liveVolatileRegs(lir);
 
+  // Foxhound: the VM keeps the taint of the string in the number.
   Label bail;
+  masm.branchPtr(Assembler::NotEqual, Address(str, JSString::offsetOfTaint()),
+                 ImmPtr(nullptr), &bail);
   masm.guardStringToInt32(str, output, temp, volatileRegs, &bail);
   bailoutFrom(&bail, lir->snapshot());
 }
@@ -5314,6 +5371,12 @@ void CodeGenerator::visitGuardStringToDouble(LGuardStringToDouble* lir) {
   FloatRegister output = ToFloatRegister(lir->output());
   Register temp0 = ToRegister(lir->temp0());
   Register temp1 = ToRegister(lir->temp1());
+
+  // Foxhound: the VM keeps the taint of the string in the number.
+  Label taintBail;
+  masm.branchPtr(Assembler::NotEqual, Address(str, JSString::offsetOfTaint()),
+                 ImmPtr(nullptr), &taintBail);
+  bailoutFrom(&taintBail, lir->snapshot());
 
   Label vmCall, done;
   // Use indexed value as fast path if possible.
@@ -5658,6 +5721,34 @@ void CodeGenerator::visitGuardIsNotObject(LGuardIsNotObject* lir) {
 
   Label bail;
   masm.branchTestObject(Assembler::Equal, input, &bail);
+  bailoutFrom(&bail, lir->snapshot());
+}
+
+void CodeGenerator::visitGuardStringUntainted(LGuardStringUntainted* guard) {
+  Register str = ToRegister(guard->string());
+
+  Label bail;
+  masm.branchPtr(Assembler::NotEqual, Address(str, JSString::offsetOfTaint()),
+                 ImmPtr(nullptr), &bail);
+  bailoutFrom(&bail, guard->snapshot());
+}
+
+void CodeGenerator::visitGuardIsNotNumberObject(LGuardIsNotNumberObject* lir) {
+  ValueOperand input = ToValue(lir->value());
+  Register temp = ToRegister(lir->temp0());
+
+  Label bail;
+  masm.branchIfValueIsNumberObject(input, temp, &bail);
+  bailoutFrom(&bail, lir->snapshot());
+}
+
+void CodeGenerator::visitGuardIsNotTaintedString(
+    LGuardIsNotTaintedString* lir) {
+  ValueOperand input = ToValue(lir->value());
+  Register temp = ToRegister(lir->temp0());
+
+  Label bail;
+  masm.branchIfValueIsTaintedString(input, temp, &bail);
   bailoutFrom(&bail, lir->snapshot());
 }
 
@@ -15335,31 +15426,34 @@ void CodeGenerator::visitNotO(LNotO* lir) {
   Register output = ToRegister(lir->output());
 
   bool intact = hasSeenObjectEmulateUndefinedFuseIntactAndDependencyNoted();
+  auto* ool = new (alloc()) OutOfLineTestObjectWithLabels();
+  addOutOfLineCode(ool, lir->mir());
+
+  Label* ifEmulatesUndefined = ool->label1();
+  Label* ifDoesntEmulateUndefined = ool->label2();
+
+  branchTestNumberObjectTruthiness(objreg, output, ool);
   if (intact) {
+    ool->setInputAndTargets(objreg, ifEmulatesUndefined,
+                            ifDoesntEmulateUndefined, output);
     // Bug 1874905: It would be fantastic if this could be optimized out.
     assertObjectDoesNotEmulateUndefined(objreg, output, lir->mir());
-    masm.move32(Imm32(0), output);
+    masm.bind(ifDoesntEmulateUndefined);
   } else {
-    auto* ool = new (alloc()) OutOfLineTestObjectWithLabels();
-    addOutOfLineCode(ool, lir->mir());
-
-    Label* ifEmulatesUndefined = ool->label1();
-    Label* ifDoesntEmulateUndefined = ool->label2();
-
     branchTestObjectEmulatesUndefined(objreg, ifEmulatesUndefined,
                                       ifDoesntEmulateUndefined, output, ool);
-    // fall through
-
-    Label join;
-
-    masm.move32(Imm32(0), output);
-    masm.jump(&join);
-
-    masm.bind(ifEmulatesUndefined);
-    masm.move32(Imm32(1), output);
-
-    masm.bind(&join);
   }
+  // fall through
+
+  Label join;
+
+  masm.move32(Imm32(0), output);
+  masm.jump(&join);
+
+  masm.bind(ifEmulatesUndefined);
+  masm.move32(Imm32(1), output);
+
+  masm.bind(&join);
 }
 
 void CodeGenerator::visitNotV(LNotV* lir) {

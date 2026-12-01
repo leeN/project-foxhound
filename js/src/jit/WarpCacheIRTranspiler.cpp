@@ -1223,6 +1223,16 @@ bool WarpCacheIRTranspiler::emitGuardStringToIndex(StringOperandId strId,
   return defineOperand(resultId, ins);
 }
 
+bool WarpCacheIRTranspiler::emitGuardStringUntainted(StringOperandId strId) {
+  MDefinition* str = getOperand(strId);
+
+  auto* ins = MGuardStringUntainted::New(alloc(), str);
+  add(ins);
+
+  setOperand(strId, ins);
+  return true;
+}
+
 bool WarpCacheIRTranspiler::emitGuardStringToInt32(StringOperandId strId,
                                                    Int32OperandId resultId) {
   MDefinition* str = getOperand(strId);
@@ -1373,6 +1383,24 @@ bool WarpCacheIRTranspiler::emitGuardIsNotObject(ValOperandId inputId) {
   MDefinition* input = getOperand(inputId);
 
   auto* ins = MGuardIsNotObject::New(alloc(), input);
+  add(ins);
+  setOperand(inputId, ins);
+  return true;
+}
+
+bool WarpCacheIRTranspiler::emitGuardIsNotNumberObject(ValOperandId inputId) {
+  MDefinition* input = getOperand(inputId);
+
+  auto* ins = MGuardIsNotNumberObject::New(alloc(), input);
+  add(ins);
+  setOperand(inputId, ins);
+  return true;
+}
+
+bool WarpCacheIRTranspiler::emitGuardIsNotTaintedString(ValOperandId inputId) {
+  MDefinition* input = getOperand(inputId);
+
+  auto* ins = MGuardIsNotTaintedString::New(alloc(), input);
   add(ins);
   setOperand(inputId, ins);
   return true;

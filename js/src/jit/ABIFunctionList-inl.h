@@ -168,6 +168,7 @@ namespace jit {
   _(js::jit::HasNativeElementPure)                                             \
   _(js::jit::InitBaselineFrameForOsr)                                          \
   _(js::jit::InvalidationBailout)                                              \
+  _(js::jit::ObjectIsFalsy)                                                    \
   _(js::jit::InvokeFromInterpreterStub)                                        \
   _(js::jit::LazyLinkTopActivation)                                            \
   _(js::jit::LinearizeForCharAccessPure)                                       \
@@ -183,6 +184,7 @@ namespace jit {
   _(js::jit::StringFromCharCodeNoGC)                                           \
   _(js::jit::StringTrimEndIndex)                                               \
   _(js::jit::StringTrimStartIndex)                                             \
+  _(js::jit::TaintedNumberToDouble)                                            \
   _(js::jit::TypeOfNameObject)                                                 \
   _(js::jit::TypeOfEqObject)                                                   \
   _(js::jit::WeakMapValueReadBarrier)                                          \

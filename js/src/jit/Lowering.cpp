@@ -6175,6 +6175,33 @@ void LIRGenerator::visitGuardIsNotObject(MGuardIsNotObject* ins) {
   redefine(ins, ins->value());
 }
 
+void LIRGenerator::visitGuardStringUntainted(MGuardStringUntainted* ins) {
+  MOZ_ASSERT(ins->string()->type() == MIRType::String);
+
+  auto* lir = new (alloc()) LGuardStringUntainted(useRegister(ins->string()));
+  assignSnapshot(lir, ins->bailoutKind());
+  add(lir, ins);
+  redefine(ins, ins->string());
+}
+
+void LIRGenerator::visitGuardIsNotNumberObject(MGuardIsNotNumberObject* ins) {
+  MOZ_ASSERT(ins->value()->type() == MIRType::Value);
+  auto* lir =
+      new (alloc()) LGuardIsNotNumberObject(useBox(ins->value()), temp());
+  assignSnapshot(lir, ins->bailoutKind());
+  add(lir, ins);
+  redefine(ins, ins->value());
+}
+
+void LIRGenerator::visitGuardIsNotTaintedString(MGuardIsNotTaintedString* ins) {
+  MOZ_ASSERT(ins->value()->type() == MIRType::Value);
+  auto* lir =
+      new (alloc()) LGuardIsNotTaintedString(useBox(ins->value()), temp());
+  assignSnapshot(lir, ins->bailoutKind());
+  add(lir, ins);
+  redefine(ins, ins->value());
+}
+
 void LIRGenerator::visitGuardFunctionFlags(MGuardFunctionFlags* ins) {
   MOZ_ASSERT(ins->function()->type() == MIRType::Object);
 

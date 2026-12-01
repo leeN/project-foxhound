@@ -5768,6 +5768,14 @@ class MacroAssembler : public MacroAssemblerSpecific {
                       Label* fail);
 
   // Result of the typeof operation. Falls back to slow-path for proxies.
+  // Foxhound: branch if |value| is a NumberObject (tainted numbers are).
+  void branchIfValueIsNumberObject(const ValueOperand& value, Register scratch,
+                                   Label* label);
+
+  // Foxhound: branch if |value| is a tainted string.
+  void branchIfValueIsTaintedString(const ValueOperand& value, Register scratch,
+                                    Label* label);
+
   void typeOfObject(Register objReg, Register scratch, Label* slow,
                     Label* isObject, Label* isCallable, Label* isUndefined);
 

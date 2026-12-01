@@ -937,6 +937,9 @@ bool js::InstanceofOperator(JSContext* cx, HandleObject obj, HandleValue v,
 
 JSType js::TypeOfObject(JSObject* obj) {
   AutoUnsafeCallWithABI unsafe;
+  if (JS::isTaintedNumber(ObjectValue(*obj))) {
+    return JSTYPE_NUMBER;
+  }
   if (EmulatesUndefined(obj)) {
     return JSTYPE_UNDEFINED;
   }

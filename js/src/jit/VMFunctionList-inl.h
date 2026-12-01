@@ -369,6 +369,7 @@ namespace jit {
   _(TypedArraySetFromSubarray, js::TypedArraySetFromSubarray)                  \
   _(TypedArraySubarray, js::TypedArraySubarray)                                \
   _(TypedArraySubarrayWithLength, js::TypedArraySubarrayWithLength)            \
+  _(UnboxTaintedNumber, js::jit::UnboxTaintedNumber)                           \
   _(ValueToIterator, js::ValueToIterator)                                      \
   _(VarEnvironmentObjectCreateWithoutEnclosing,                                \
     js::VarEnvironmentObject::createWithoutEnclosing)

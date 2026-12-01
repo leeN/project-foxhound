@@ -5128,6 +5128,10 @@ bool MCompare::tryFoldTypeOf(bool* result) {
       matchesInputType = (inputType == MIRType::Boolean);
       break;
     case JSTYPE_NUMBER:
+      // Foxhound: tainted numbers are objects.
+      if (inputType == MIRType::Object) {
+        return false;
+      }
       matchesInputType = IsTypeRepresentableAsDouble(inputType);
       break;
     case JSTYPE_STRING:
@@ -5458,9 +5462,9 @@ MDefinition* MCompare::tryFoldTypeOf(TempAllocator& alloc) {
              input->type() == MIRType::Object);
 
   // Constant typeof folding handles the other cases.
-  MOZ_ASSERT_IF(input->type() == MIRType::Object, type == JSTYPE_UNDEFINED ||
-                                                      type == JSTYPE_OBJECT ||
-                                                      type == JSTYPE_FUNCTION);
+  MOZ_ASSERT_IF(input->type() == MIRType::Object,
+                type == JSTYPE_UNDEFINED || type == JSTYPE_OBJECT ||
+                    type == JSTYPE_FUNCTION || type == JSTYPE_NUMBER);
 
   MOZ_ASSERT(type != JSTYPE_LIMIT, "unknown typeof strings folded earlier");
 
@@ -5483,7 +5487,9 @@ MDefinition* MCompare::tryFoldTypeOf(TempAllocator& alloc) {
   // In that case it'd more efficient to emit MTypeOf compared to MTypeOfIs. We
   // don't yet handle that case, because it'd require a separate optimization
   // pass to correctly detect it.
-  if (typeOfCompare->typeOfSide->hasOneUse()) {
+  // Foxhound: MTypeOfIs tests the value tag for "number", which misses
+  // tainted numbers.
+  if (typeOfCompare->typeOfSide->hasOneUse() && type != JSTYPE_NUMBER) {
     return MTypeOfIs::New(alloc, input, jsop(), type);
   }
 
@@ -7083,6 +7089,22 @@ MDefinition* MGuardNullOrUndefined::foldsTo(TempAllocator& alloc) {
     return input;
   }
 
+  return this;
+}
+
+MDefinition* MGuardIsNotNumberObject::foldsTo(TempAllocator& alloc) {
+  MDefinition* input = value();
+  if (input->isBox() && input->toBox()->input()->type() != MIRType::Object) {
+    return input;
+  }
+  return this;
+}
+
+MDefinition* MGuardIsNotTaintedString::foldsTo(TempAllocator& alloc) {
+  MDefinition* input = value();
+  if (input->isBox() && input->toBox()->input()->type() != MIRType::String) {
+    return input;
+  }
   return this;
 }
 

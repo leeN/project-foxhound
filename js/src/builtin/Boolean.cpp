@@ -8,6 +8,7 @@
 
 #include "builtin/Boolean-inl.h"
 
+#include "jstaint.h"
 #include "jstypes.h"
 
 #include "jit/InlinableNatives.h"
@@ -17,6 +18,7 @@
 #include "vm/GlobalObject.h"
 #include "vm/JSContext.h"
 #include "vm/JSObject.h"
+#include "vm/NumberObject.h"
 
 #include "vm/BooleanObject-inl.h"
 
@@ -170,5 +172,10 @@ JS_PUBLIC_API bool js::ToBooleanSlow(HandleValue v) {
   }
 
   MOZ_ASSERT(v.isObject());
+  // Foxhound: tainted numbers keep the truthiness of their value.
+  if (MOZ_UNLIKELY(JS::isTaintedNumber(v))) {
+    double d = v.toObject().as<NumberObject>().unbox();
+    return !std::isnan(d) && d != 0;
+  }
   return !EmulatesUndefined(&v.toObject());
 }

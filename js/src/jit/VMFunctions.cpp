@@ -6,6 +6,8 @@
 
 #include "mozilla/FloatingPoint.h"
 
+#include "jstaint.h"
+
 #include "builtin/Date.h"
 #include "builtin/MapObject.h"
 #include "builtin/String.h"
@@ -32,6 +34,7 @@
 #include "vm/Float16.h"
 #include "vm/Interpreter.h"
 #include "vm/JSAtomUtils.h"  // AtomizeString
+#include "vm/NumberObject.h"
 #include "vm/PlainObject.h"  // js::PlainObject
 #include "vm/SelfHosting.h"
 #include "vm/StaticStrings.h"
@@ -41,6 +44,7 @@
 #include "vm/WrapperObject.h"
 #include "wasm/WasmGcObject.h"
 
+#include "builtin/Boolean-inl.h"
 #include "debugger/DebugAPI-inl.h"
 #include "gc/StoreBuffer-inl.h"
 #include "jit/BaselineFrame-inl.h"
@@ -2546,6 +2550,12 @@ static JSString* ConvertObjectToStringForConcat(JSContext* cx,
 
 bool DoConcatStringObject(JSContext* cx, HandleValue lhs, HandleValue rhs,
                           MutableHandleValue res) {
+  // Foxhound: AddValues keeps the taint of tainted numbers.
+  if (JS::isTaintedNumber(lhs) || JS::isTaintedNumber(rhs)) {
+    RootedValue l(cx, lhs), r(cx, rhs);
+    return AddValues(cx, &l, &r, res);
+  }
+
   JSString* lstr = nullptr;
   JSString* rstr = nullptr;
 
@@ -2581,6 +2591,32 @@ bool DoConcatStringObject(JSContext* cx, HandleValue lhs, HandleValue rhs,
   }
 
   res.setString(str);
+  return true;
+}
+
+bool ObjectIsFalsy(JSObject* obj) {
+  AutoUnsafeCallWithABI unsafe;
+  if (JS::isTaintedNumber(ObjectValue(*obj))) {
+    double d = obj->as<NumberObject>().unbox();
+    return d == 0 || std::isnan(d);
+  }
+  return EmulatesUndefined(obj);
+}
+
+double TaintedNumberToDouble(JSObject* obj) {
+  AutoUnsafeCallWithABI unsafe;
+  if (JS::isTaintedNumber(ObjectValue(*obj))) {
+    return obj->as<NumberObject>().unbox();
+  }
+  return JS::GenericNaN();
+}
+
+bool UnboxTaintedNumber(JSContext* cx, HandleValue v, MutableHandleValue res) {
+  if (JS::isTaintedNumber(v)) {
+    res.setNumber(v.toObject().as<NumberObject>().unbox());
+  } else {
+    res.set(v);
+  }
   return true;
 }
 

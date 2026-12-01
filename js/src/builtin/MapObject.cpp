@@ -24,7 +24,6 @@
 #include "vm/SelfHosting.h"
 #include "vm/SymbolType.h"
 
-
 #include "builtin/OrderedHashTableObject-inl.h"
 #include "gc/GCContext-inl.h"
 #include "gc/Marking-inl.h"

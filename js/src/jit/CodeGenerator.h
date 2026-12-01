@@ -105,7 +105,7 @@ class CodeGenerator final : public CodeGeneratorSpecific {
   [[nodiscard]] bool link(JSContext* cx);
 
   void emitOOLTestObject(Register objreg, Label* ifTruthy, Label* ifFalsy,
-                         Register scratch);
+                         Register scratch, bool truthiness);
 
   void emitTypeOfCheck(JSValueType type, Register tag, Register output,
                        Label* done, Label* oolObject);
@@ -349,6 +349,11 @@ class CodeGenerator final : public CodeGeneratorSpecific {
   // doesn't emulate undefined, as an optimization. Use the regular
   // testObjectEmulatesUndefined when it's required to branch to one of the
   // two labels.
+  // Foxhound: tainted numbers are NumberObjects whose truthiness is that of
+  // their value. Send them to |ool|, which then tests truthiness.
+  void branchTestNumberObjectTruthiness(Register objreg, Register scratch,
+                                        OutOfLineTestObject* ool);
+
   void testObjectEmulatesUndefinedKernel(Register objreg,
                                          Label* ifEmulatesUndefined,
                                          Label* ifDoesntEmulateUndefined,

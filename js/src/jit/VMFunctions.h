@@ -603,6 +603,15 @@ bool GetPrototypeOf(JSContext* cx, HandleObject target,
 bool DoConcatStringObject(JSContext* cx, HandleValue lhs, HandleValue rhs,
                           MutableHandleValue res);
 
+// Foxhound: ToBoolean for objects, where tainted numbers 0 and NaN are falsy.
+bool ObjectIsFalsy(JSObject* obj);
+
+// Foxhound: the value of a tainted number, or NaN for any other object.
+double TaintedNumberToDouble(JSObject* obj);
+
+// Foxhound: |res| is the primitive value of a tainted number, otherwise |v|.
+bool UnboxTaintedNumber(JSContext* cx, HandleValue v, MutableHandleValue res);
+
 bool IsPossiblyWrappedTypedArray(JSContext* cx, JSObject* obj, bool* result);
 
 void* AllocateDependentString(JSContext* cx);

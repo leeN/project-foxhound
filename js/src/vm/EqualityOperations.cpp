@@ -21,7 +21,6 @@
 #include "vm/NumberObject.h"
 #include "vm/StringType.h"  // js::EqualStrings
 
-
 #include "builtin/Boolean-inl.h"  // js::EmulatesUndefined
 #include "vm/JSContext-inl.h"     // JSContext::check
 
@@ -84,6 +83,11 @@ static bool LooselyEqualBooleanAndOther(JSContext* cx,
 // https://tc39.es/ecma262/#sec-islooselyequal
 bool js::LooselyEqual(JSContext* cx, JS::Handle<JS::Value> lval,
                       JS::Handle<JS::Value> rval, bool* result) {
+  // Foxhound: two tainted numbers compare by value.
+  if (MOZ_UNLIKELY(isTaintedNumber(lval) && isTaintedNumber(rval))) {
+    return StrictlyEqual(cx, lval, rval, result);
+  }
+
   // Step 1. If SameType(x, y) is true, then
   if (JS::SameType(lval, rval)) {
     // Step 1.a. Return IsStrictlyEqual(x, y).

@@ -2916,6 +2916,34 @@
   generate_lir: true
   lir_result_type: none
 
+# Foxhound: bails out for NumberObjects, which may be tainted numbers.
+- name: GuardIsNotNumberObject
+  operands:
+    value: Value
+  result_type: Value
+  guard: true
+  movable: true
+  congruent_to: if_operands_equal
+  folds_to: custom
+  alias_set: none
+  generate_lir: true
+  lir_result_type: none
+  lir_temps: 1
+
+# Foxhound: bails out for tainted strings.
+- name: GuardIsNotTaintedString
+  operands:
+    value: Value
+  result_type: Value
+  guard: true
+  movable: true
+  congruent_to: if_operands_equal
+  folds_to: custom
+  alias_set: none
+  generate_lir: true
+  lir_result_type: none
+  lir_temps: 1
+
 - name: GuardFunctionFlags
   gen_boilerplate: false
 
@@ -3017,6 +3045,18 @@
   folds_to: custom
   alias_set: none
   generate_lir: true
+
+# Foxhound: bails out when the string is tainted.
+- name: GuardStringUntainted
+  operands:
+    string: String
+  result_type: String
+  guard: true
+  movable: true
+  congruent_to: if_operands_equal
+  alias_set: none
+  generate_lir: true
+  lir_result_type: none
 
 - name: GuardStringToInt32
   operands:

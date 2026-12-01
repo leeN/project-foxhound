@@ -3127,6 +3127,11 @@ bool WarpBuilder::build_TableSwitch(BytecodeLocation loc) {
   size_t numCases = high - low + 1;
 
   MDefinition* input = current->pop();
+  // Foxhound: tainted numbers are objects, LTableSwitchV handles them.
+  if (input->type() == MIRType::Object) {
+    input = MBox::New(alloc(), input);
+    current->add(input->toInstruction());
+  }
   MTableSwitch* tableswitch = MTableSwitch::New(alloc(), input, low, high);
   current->end(tableswitch);
 

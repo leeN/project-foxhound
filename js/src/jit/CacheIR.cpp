@@ -49,6 +49,7 @@
 #include "vm/Compartment.h"
 #include "vm/DateObject.h"
 #include "vm/Iteration.h"
+#include "vm/NumberObject.h"
 #include "vm/PlainObject.h"  // js::PlainObject
 #include "vm/ProxyObject.h"
 #include "vm/RegExpObject.h"
@@ -265,6 +266,11 @@ double CacheIRCloner::getDoubleField(uint32_t stubOffset) {
   return mozilla::BitwiseCast<double>(bits);
 }
 
+// Foxhound: tainted numbers are NumberObjects.
+static bool IsNumberObjectValue(const Value& v) {
+  return v.isObject() && v.toObject().is<NumberObject>();
+}
+
 IRGenerator::IRGenerator(JSContext* cx, HandleScript script, jsbytecode* pc,
                          CacheKind cacheKind, ICState state,
                          BaselineFrame* maybeFrame)
@@ -448,6 +454,19 @@ AttachDecision GetPropIRGenerator::tryAttachStub() {
   if (cacheKind_ == CacheKind::GetElemSuper) {
     MOZ_ASSERT(getSuperReceiverValueId().id() == 2);
     writer.setInputOperandId(2);
+  }
+
+  // Foxhound: lookups with a tainted key taint their result, see
+  // GetObjectElementOperation.
+  if (cacheKind_ == CacheKind::GetElem ||
+      cacheKind_ == CacheKind::GetElemSuper) {
+    if (idVal_.isString() && idVal_.toString()->isTainted()) {
+      trackAttached(IRGenerator::NotAttached);
+      return AttachDecision::NoAction;
+    }
+    if (!idVal_.isInt32()) {
+      writer.guardIsNotTaintedString(getElemKeyValueId());
+    }
   }
 
   RootedId id(cx_);
@@ -8192,6 +8211,12 @@ AttachDecision InlinableNativeIRGenerator::tryAttachStringChar(
     return AttachDecision::NoAction;
   }
 
+  // Foxhound: charCodeAt of a tainted string returns tainted numbers.
+  bool guardUntainted = kind == StringChar::CharCodeAt;
+  if (guardUntainted && thisval_.toString()->isTainted()) {
+    return AttachDecision::NoAction;
+  }
+
   bool handleOOB = attach == AttachStringChar::OutOfBounds;
 
   // Initialize the input operand.
@@ -8204,6 +8229,9 @@ AttachDecision InlinableNativeIRGenerator::tryAttachStringChar(
   // Guard this is a string.
   ValOperandId thisValId = loadThis(calleeId);
   StringOperandId strId = writer.guardToString(thisValId);
+  if (guardUntainted) {
+    writer.guardStringUntainted(strId);
+  }
 
   // Guard int32 index.
   Int32OperandId int32IndexId;
@@ -10450,6 +10478,11 @@ AttachDecision InlinableNativeIRGenerator::tryAttachSetHas() {
     return AttachDecision::NoAction;
   }
 
+  // Foxhound: tainted numbers are hashed by value, leave them to the VM.
+  if (IsNumberObjectValue(arg(0))) {
+    return AttachDecision::NoAction;
+  }
+
   // Initialize the input operand.
   Int32OperandId argcId = initializeInputOperand();
 
@@ -10462,6 +10495,7 @@ AttachDecision InlinableNativeIRGenerator::tryAttachSetHas() {
   emitOptimisticClassGuard(objId, &thisval_.toObject(), GuardClassKind::Set);
 
   ValOperandId argId = loadArgument(calleeId, ArgumentKind::Arg0);
+  writer.guardIsNotNumberObject(argId);
 
 #ifndef JS_CODEGEN_X86
   // Assume the hash key will likely always have the same type when attaching
@@ -10531,6 +10565,11 @@ AttachDecision InlinableNativeIRGenerator::tryAttachSetDelete() {
     return AttachDecision::NoAction;
   }
 
+  // Foxhound: tainted numbers are hashed by value, leave them to the VM.
+  if (IsNumberObjectValue(arg(0))) {
+    return AttachDecision::NoAction;
+  }
+
   // Initialize the input operand.
   Int32OperandId argcId = initializeInputOperand();
 
@@ -10543,6 +10582,7 @@ AttachDecision InlinableNativeIRGenerator::tryAttachSetDelete() {
   emitOptimisticClassGuard(objId, &thisval_.toObject(), GuardClassKind::Set);
 
   ValOperandId argId = loadArgument(calleeId, ArgumentKind::Arg0);
+  writer.guardIsNotNumberObject(argId);
   writer.setDeleteResult(objId, argId);
 
   trackAttached("SetDelete");
@@ -10560,6 +10600,11 @@ AttachDecision InlinableNativeIRGenerator::tryAttachSetAdd() {
     return AttachDecision::NoAction;
   }
 
+  // Foxhound: tainted numbers are hashed by value, leave them to the VM.
+  if (IsNumberObjectValue(arg(0))) {
+    return AttachDecision::NoAction;
+  }
+
   // Initialize the input operand.
   Int32OperandId argcId = initializeInputOperand();
 
@@ -10572,6 +10617,7 @@ AttachDecision InlinableNativeIRGenerator::tryAttachSetAdd() {
   emitOptimisticClassGuard(objId, &thisval_.toObject(), GuardClassKind::Set);
 
   ValOperandId keyId = loadArgument(calleeId, ArgumentKind::Arg0);
+  writer.guardIsNotNumberObject(keyId);
   writer.setAddResult(objId, keyId);
 
   trackAttached("SetAdd");
@@ -10617,6 +10663,11 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapHas() {
     return AttachDecision::NoAction;
   }
 
+  // Foxhound: tainted numbers are hashed by value, leave them to the VM.
+  if (IsNumberObjectValue(arg(0))) {
+    return AttachDecision::NoAction;
+  }
+
   // Initialize the input operand.
   Int32OperandId argcId = initializeInputOperand();
 
@@ -10629,6 +10680,7 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapHas() {
   emitOptimisticClassGuard(objId, &thisval_.toObject(), GuardClassKind::Map);
 
   ValOperandId argId = loadArgument(calleeId, ArgumentKind::Arg0);
+  writer.guardIsNotNumberObject(argId);
 
 #ifndef JS_CODEGEN_X86
   // Assume the hash key will likely always have the same type when attaching
@@ -10698,6 +10750,11 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapGet() {
     return AttachDecision::NoAction;
   }
 
+  // Foxhound: tainted numbers are hashed by value, leave them to the VM.
+  if (IsNumberObjectValue(arg(0))) {
+    return AttachDecision::NoAction;
+  }
+
   // Initialize the input operand.
   Int32OperandId argcId = initializeInputOperand();
 
@@ -10710,6 +10767,7 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapGet() {
   emitOptimisticClassGuard(objId, &thisval_.toObject(), GuardClassKind::Map);
 
   ValOperandId argId = loadArgument(calleeId, ArgumentKind::Arg0);
+  writer.guardIsNotNumberObject(argId);
 
 #ifndef JS_CODEGEN_X86
   // Assume the hash key will likely always have the same type when attaching
@@ -10779,6 +10837,11 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapDelete() {
     return AttachDecision::NoAction;
   }
 
+  // Foxhound: tainted numbers are hashed by value, leave them to the VM.
+  if (IsNumberObjectValue(arg(0))) {
+    return AttachDecision::NoAction;
+  }
+
   // Initialize the input operand.
   Int32OperandId argcId = initializeInputOperand();
 
@@ -10791,6 +10854,7 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapDelete() {
   emitOptimisticClassGuard(objId, &thisval_.toObject(), GuardClassKind::Map);
 
   ValOperandId argId = loadArgument(calleeId, ArgumentKind::Arg0);
+  writer.guardIsNotNumberObject(argId);
   writer.mapDeleteResult(objId, argId);
 
   trackAttached("MapDelete");
@@ -10814,6 +10878,11 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapSet() {
     return AttachDecision::NoAction;
   }
 
+  // Foxhound: tainted numbers are hashed by value, leave them to the VM.
+  if (IsNumberObjectValue(arg(0))) {
+    return AttachDecision::NoAction;
+  }
+
   // Initialize the input operand.
   Int32OperandId argcId = initializeInputOperand();
 
@@ -10826,6 +10895,7 @@ AttachDecision InlinableNativeIRGenerator::tryAttachMapSet() {
   emitOptimisticClassGuard(objId, &thisval_.toObject(), GuardClassKind::Map);
 
   ValOperandId keyId = loadArgument(calleeId, ArgumentKind::Arg0);
+  writer.guardIsNotNumberObject(keyId);
   ValOperandId valId = loadArgument(calleeId, ArgumentKind::Arg1);
   writer.mapSetResult(objId, keyId, valId);
 
@@ -14586,6 +14656,8 @@ AttachDecision CompareIRGenerator::tryAttachObject(ValOperandId lhsId,
     return AttachDecision::NoAction;
   }
 
+  writer.guardIsNotNumberObject(lhsId);
+  writer.guardIsNotNumberObject(rhsId);
   ObjOperandId lhsObjId = writer.guardToObject(lhsId);
   ObjOperandId rhsObjId = writer.guardToObject(rhsId);
   writer.compareObjectResult(op_, lhsObjId, rhsObjId);
@@ -14623,6 +14695,10 @@ AttachDecision CompareIRGenerator::tryAttachStrictDifferentTypes(
       (lhsVal_.isNumber() && rhsVal_.isNumber())) {
     return AttachDecision::NoAction;
   }
+
+  // Foxhound: tainted numbers are objects that compare like numbers.
+  writer.guardIsNotNumberObject(lhsId);
+  writer.guardIsNotNumberObject(rhsId);
 
   // Compare tags
   ValueTagOperandId lhsTypeId = writer.loadValueTag(lhsId);
@@ -14953,6 +15029,12 @@ AttachDecision CompareIRGenerator::tryAttachStub() {
 
   ValOperandId lhsId(writer.setInputOperandId(lhsIndex));
   ValOperandId rhsId(writer.setInputOperandId(rhsIndex));
+
+  // Foxhound: leave tainted numbers (NumberObjects) to the VM.
+  if (IsNumberObjectValue(lhsVal_) || IsNumberObjectValue(rhsVal_)) {
+    trackAttached(IRGenerator::NotAttached);
+    return AttachDecision::NoAction;
+  }
 
   // For sloppy equality ops, there are cases this IC does not handle:
   // - {Object} x {String, Symbol, Bool, Number, BigInt}.
