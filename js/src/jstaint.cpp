@@ -789,7 +789,7 @@ bool JS::getTaintOperationObject(JSContext* cx, const TaintOperation& op,
 }
 
 bool JS::getTaintFlowObject(JSContext* cx, const TaintFlow& flow,
-                            JS::Handle<JSObject*> obj, bool alwaysAddSources) {
+                            JS::Handle<JSObject*> obj) {
   if (!obj) {
     return false;
   }
@@ -800,12 +800,8 @@ bool JS::getTaintFlowObject(JSContext* cx, const TaintFlow& flow,
 
   // Wrap the taint flow. The iterator only follows the first parent of binary
   // (number operation) nodes, see TaintFlow::Iterator.
-  bool hasBinaryNode = false;
   RootedValueVector taint_flow(cx);
   for (TaintNodeBase& taint_node : keepAlive) {
-    if (!taint_node.asUnary()) {
-      hasBinaryNode = true;
-    }
     RootedObject node(cx, JS_NewObject(cx, nullptr));
     if (!node) {
       return false;
@@ -827,13 +823,8 @@ bool JS::getTaintFlowObject(JSContext* cx, const TaintFlow& flow,
     return false;
   }
 
-  // Foxhound: a flow with binary nodes has sources the linear |flow| list
-  // does not show, so list all unique sources as well. Pure string flows keep
-  // their established shape (and cost).
-  if (!hasBinaryNode && !alwaysAddSources) {
-    return true;
-  }
-
+  // All unique sources of the flow graph. With binary (number operation)
+  // nodes these include sources that the linear |flow| list does not show.
   RootedValueVector sources(cx);
   for (const TaintOperation& op : keepAlive.getSources()) {
     RootedObject node(cx, JS_NewObject(cx, nullptr));

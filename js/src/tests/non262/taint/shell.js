@@ -264,8 +264,9 @@ if (typeof runTaintTest === 'undefined') {
 
 if (typeof assertNumberTainted === 'undefined') {
     // Assert that the given number is tainted.
+    // Number taint is a single flow object: { flow: [...], sources: [...] }.
     var assertNumberTainted = function(num) {
-        if (!num.taint || num.taint.length == 0) {
+        if (!num.taint || num.taint.flow.length == 0) {
             throw Error("Number (" + num + ") is not tainted");
         }
     }
@@ -274,7 +275,7 @@ if (typeof assertNumberTainted === 'undefined') {
 if (typeof assertNumberNotTainted === 'undefined') {
     // Assert that the given number is not tainted.
     var assertNumberNotTainted = function(num) {
-        if (num.taint && num.taint.length > 0) {
+        if (num.taint && num.taint.flow.length > 0) {
             throw Error("Number (" + num + ") is tainted");
         }
     }

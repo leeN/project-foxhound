@@ -192,11 +192,11 @@ TaintFlow getAnyValueTaint(const JS::Value& val1, const JS::Value& val2, const c
 bool getTaintOperationObject(JSContext* cx, const TaintOperation& op,
                              JS::Handle<JSObject*> result);
 
-// Define |flow| (and, if the flow contains binary number-operation nodes or
-// |alwaysAddSources| is set, |sources|) on |result|.
+// Define |flow| (newest operation first, following the first parent of binary
+// nodes) and |sources| (all unique source operations of the flow graph) on
+// |result|.
 bool getTaintFlowObject(JSContext* cx, const TaintFlow& flow,
-                        JS::Handle<JSObject*> result,
-                        bool alwaysAddSources = false);
+                        JS::Handle<JSObject*> result);
 
 // Build the array of ranges that String.prototype.taint returns.
 JSObject* getStringTaintObject(JSContext* cx, const StringTaint& taint);

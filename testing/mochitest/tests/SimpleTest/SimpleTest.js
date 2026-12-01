@@ -2317,12 +2317,23 @@ function todo_tainted(str) {
     todo(str?.taint?.length > 0, "Check tainted: " + str);
 }
 
-// Does string `str` originate from source `src`?
-// Expects a tainted string!
-function check_taint_source(str, src) {
-    var flow = str.taint[0].flow;
-    var op = flow[flow.length-1];
-    ok(op.operation == src, "Source operation check: '" + op.operation + "' =? '" + src + "'");
+// The taint flow objects of a tainted value: one per range for strings, the
+// single flow of a tainted number. Each is { flow: [...], sources: [...] }.
+function taint_flows(value) {
+    let taint = value?.taint;
+    if (!taint) {
+        return [];
+    }
+    return Array.isArray(taint) ? taint : [taint];
+}
+
+// Does `value` (a tainted string or number) originate from source `src`?
+// Checks the sources of the first taint flow; |flow| alone only follows the
+// first operand of number operations.
+function check_taint_source(value, src) {
+    let sources = taint_flows(value)[0]?.sources ?? [];
+    let names = sources.map(op => op.operation);
+    ok(names.includes(src), "Source operation check: '" + src + "' in [" + names.join(", ") + "]");
 }
 
 // Checks that a tainted string `str` contains a taint range at the provided index and offsets.

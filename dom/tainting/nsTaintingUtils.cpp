@@ -586,7 +586,8 @@ static nsresult MarkTaintSource(TaintFlow &flow, TaintOperation operation) {
 nsresult MarkTaintSource(TaintFlow &flow, const char* name, const nsAString &arg)
 {
   if (isSourceActive(name)) {
-    flow.extend(GetTaintOperation(nsContentUtils::GetCurrentJSContext(), name, arg));
+    // Foxhound: flag the operation as a source (selector lookups rely on it).
+    return MarkTaintSource(flow, GetTaintOperation(nsContentUtils::GetCurrentJSContext(), name, arg));
   }
   return NS_OK;
 }

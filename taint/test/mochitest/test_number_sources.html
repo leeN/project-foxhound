@@ -7,9 +7,10 @@
     <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
     <script>
       // Tainted numbers are boxed internally; script must still see a number.
+      // Number taint is a single { flow, sources } object.
       function sourceOf(value) {
-        let flow = value && value.taint && value.taint.flow;
-        return flow && flow.length ? flow[flow.length - 1].operation : undefined;
+        let sources = value?.taint?.sources;
+        return sources?.length === 1 ? sources[0].operation : undefined;
       }
 
       const SOURCES = [
@@ -59,7 +60,7 @@
         let report = new Promise(resolve => {
           let listener = r => {
             let sources = r.detail.str.taint.flatMap(range =>
-              (range.sources || []).concat(range.flow).map(op => op.operation));
+              range.sources.map(op => op.operation));
             if (sources.includes("Screen.width")) {
               removeEventListener("__taintreport", listener);
               resolve(true);
