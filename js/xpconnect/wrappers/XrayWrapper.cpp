@@ -342,8 +342,9 @@ bool JSXrayTraits::getOwnPropertyFromTargetIfSafe(
                                "property has accessor");
   }
 
-  // Apply extra scrutiny to objects.
-  if (desc->value().isObject()) {
+  // Apply extra scrutiny to objects. Foxhound: tainted numbers stand in for
+  // primitives and are copied, not wrapped, into the wrapper's compartment.
+  if (desc->value().isObject() && !JS_IsTaintedNumber(desc->value())) {
     RootedObject propObj(cx, js::UncheckedUnwrap(&desc->value().toObject()));
     JSAutoRealm ar(cx, propObj);
 

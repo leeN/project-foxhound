@@ -5099,6 +5099,13 @@ JS_SetTaint(JSContext* cx, JS::MutableHandleValue value, const StringTaint& tain
   }
 }
 
+JS_PUBLIC_API bool
+JS_IsTaintedNumber(const JS::Value& value)
+{
+  return value.isObject() && value.toObject().is<NumberObject>() &&
+         value.toObject().as<NumberObject>().isTainted();
+}
+
 JS_PUBLIC_API void
 JS_MarkTaintSource(JSContext* cx, JSString* str, const TaintOperation& op)
 {

@@ -1011,6 +1011,10 @@ JS_MarkTaintSource(JSContext* cx, JS::MutableHandle<JS::Value> aValue, const Tai
 JS_PUBLIC_API void
 JS_MarkTaintSource(JSContext* cx, JSString* str, const TaintOperation& operation);
 
+// Foxhound: whether |value| is a tainted number (a NumberObject with taint).
+extern JS_PUBLIC_API bool
+JS_IsTaintedNumber(const JS::Value& value);
+
 // Foxhound: Report tainted flows into a sink.
 //
 // This will print to stdout and trigger a custom JavaScript event on the current page.
