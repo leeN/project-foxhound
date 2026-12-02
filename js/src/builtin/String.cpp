@@ -60,6 +60,7 @@
 #include "vm/GlobalObject.h"
 #include "vm/JSContext.h"
 #include "vm/JSObject.h"
+#include "vm/NumberObject.h"
 #include "vm/RegExpObject.h"
 #include "vm/SelfHosting.h"
 #include "vm/StaticStrings.h"
@@ -67,6 +68,7 @@
 
 #include "vm/GeckoProfiler-inl.h"
 #include "vm/NativeObject-inl.h"
+#include "vm/NumberObject-inl.h"
 #include "vm/StringObject-inl.h"
 #include "vm/StringType-inl.h"
 
@@ -190,95 +192,7 @@ str_taint_getter(JSContext* cx, unsigned argc, Value* vp)
   if (!str)
     return false;
 
-  // Wrap all taint ranges of the string.
-  RootedValueVector ranges(cx);
-  for (const TaintRange& taint_range : str->taint()) {
-    RootedObject range(cx, JS_NewObject(cx, nullptr));
-    if(!range)
-      return false;
-
-    if (!JS_DefineProperty(cx, range, "begin", taint_range.begin(), JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT) ||
-        !JS_DefineProperty(cx, range, "end", taint_range.end(), JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT))
-      return false;
-
-    // Wrap the taint flow for the current range.
-    RootedValueVector taint_flow(cx);
-    for (TaintNodeBase& taint_node : taint_range.flow()) {
-      RootedObject node(cx, JS_NewObject(cx, nullptr));
-      if (!node)
-        return false;
-
-      RootedString operation(cx, JS_NewStringCopyZ(cx, taint_node.operation().name()));
-      if (!operation)
-        return false;
-
-      if (!JS_DefineProperty(cx, node, "operation", operation, JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT))
-        return false;
-
-      RootedValue isSource(cx);
-      isSource.setBoolean(taint_node.operation().isSource());
-
-      if (!JS_DefineProperty(cx, node, "source", isSource, JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT))
-        return false;
-
-      // Wrap the location
-      RootedObject location(cx, JS_NewObject(cx, nullptr));
-      if (!location)
-        return false;
-      RootedString filename(cx, JS_NewUCStringCopyZ(cx, taint_node.operation().location().filename().c_str()));
-      if (!filename)
-        return false;
-      RootedString function(cx, JS_NewUCStringCopyZ(cx, taint_node.operation().location().function().c_str()));
-      if (!function)
-        return false;
-      // Also add the MD5 hash of the containing function
-      RootedString hash(cx, JS_NewStringCopyZ(cx, JS::convertDigestToHexString(taint_node.operation().location().scriptHash()).c_str()));
-      if (!hash)
-        return false;
-
-      if (!JS_DefineProperty(cx, location, "filename", filename, JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT) ||
-          !JS_DefineProperty(cx, location, "function", function, JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT) ||
-          !JS_DefineProperty(cx, location, "line", taint_node.operation().location().line(), JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT) ||
-          !JS_DefineProperty(cx, location, "pos", taint_node.operation().location().pos(), JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT) ||
-          !JS_DefineProperty(cx, location, "next_line", taint_node.operation().location().next_line(), JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT) ||
-          !JS_DefineProperty(cx, location, "next_pos", taint_node.operation().location().next_pos(), JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT) ||
-          !JS_DefineProperty(cx, location, "scriptline", taint_node.operation().location().scriptStartLine(), JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT) ||
-          !JS_DefineProperty(cx, location, "scripthash", hash, JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT))
-        return false;
-
-      if (!JS_DefineProperty(cx, node, "location", location, JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT))
-        return false;
-
-      // Wrap the arguments
-      RootedValueVector taint_arguments(cx);
-      for (auto& taint_argument : taint_node.operation().arguments()) {
-        RootedString argument(cx, JS_NewUCStringCopyZ(cx, taint_argument.c_str()));
-        if (!argument)
-          return false;
-
-        if (!taint_arguments.append(StringValue(argument)))
-          return false;
-      }
-
-      RootedObject arguments(cx, NewDenseCopiedArray(cx, taint_arguments.length(), taint_arguments.begin()));
-      if (!JS_DefineProperty(cx, node, "arguments", arguments, JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT))
-        return false;
-
-      if (!taint_flow.append(ObjectValue(*node)))
-        return false;
-    }
-
-    RootedObject flow(cx, NewDenseCopiedArray(cx, taint_flow.length(), taint_flow.begin()));
-    if (!flow)
-      return false;
-    if (!JS_DefineProperty(cx, range, "flow", flow, JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT))
-      return false;
-
-    if (!ranges.append(ObjectValue(*range)))
-      return false;
-  }
-
-  JSObject* array = NewDenseCopiedArray(cx, ranges.length(), ranges.begin());
+  JSObject* array = getStringTaintObject(cx, str->taint());
   if (!array)
     return false;
 
@@ -2344,6 +2258,12 @@ static bool str_charAt(JSContext* cx, unsigned argc, Value* vp) {
   AutoJSMethodProfilerEntry pseudoFrame(cx, "String.prototype", "charAt");
   CallArgs args = CallArgsFromVp(argc, vp);
 
+  // Foxhound: a tainted number used as index taints the result.
+  TaintFlow indexTaint;
+  if (isTaintedNumber(args.get(0))) {
+    indexTaint = getNumberTaint(args[0]);
+  }
+
   // Steps 1-2.
   RootedString str(cx, ToStringForStringFunction(cx, "charAt", args.thisv()));
   if (!str) {
@@ -2366,7 +2286,20 @@ static bool str_charAt(JSContext* cx, unsigned argc, Value* vp) {
   // Foxhound: avoid atoms here if the base string is tainted. TODO(samuel)
   if (str->isTainted() && index.isSome()) {
     str = NewDependentString(cx, str, index.value(), 1);
+    if (!str) {
+      return false;
+    }
     str->taint().extend(TaintOperation("charAt", TaintLocationFromContext(cx), { taintarg(cx, index.value()) }));
+    args.rval().setString(str);
+  } else if (indexTaint) {
+    // Foxhound: untainted string, tainted index. There is currently no
+    // combined model for both being tainted; the string taint wins above.
+    str = NewDependentString(cx, str, index.value(), 1);
+    if (!str) {
+      return false;
+    }
+    SafeStringTaint taint(indexTaint, 1);
+    str->setTaint(cx, taint);
     args.rval().setString(str);
   } else { // Foxhound: only use static string if not tainted
     // Step 6.
@@ -2414,6 +2347,15 @@ static bool str_charCodeAt(JSContext* cx, unsigned argc, Value* vp) {
     return false;
   }
   args.rval().setInt32(c);
+
+  // Foxhound: Taint propagation for char codes of tainted strings.
+  if (const TaintFlow* flow = str->taint().at(*index)) {
+    NumberObject* obj = NumberObject::createTainted(cx, c, *flow);
+    if (!obj) {
+      return false;
+    }
+    args.rval().setObject(*obj);
+  }
   return true;
 }
 
@@ -4693,13 +4635,39 @@ static bool GuessFromCharCodeIsLatin1(const CallArgs& args) {
  *
  * ES2024 draft rev 7d2644968bd56d54d2886c012d18698ff3f72c35
  */
+// Foxhound: character i of the fromCharCode result carries the taint of
+// argument i if that is a tainted number.
+static bool FromCharCodeSetResult(JSContext* cx, const CallArgs& args,
+                                  JSString* str) {
+  SafeStringTaint numberTaint;
+  for (unsigned i = 0; i < args.length(); i++) {
+    if (isTaintedNumber(args[i])) {
+      numberTaint.set(i, getNumberTaint(args[i]));
+    }
+  }
+  if (numberTaint.hasTaint()) {
+    if (str->isAtom()) {
+      // Atoms (e.g. static strings) cannot be tainted.
+      RootedString atom(cx, str);
+      str = NewDependentString(cx, atom, 0, atom->length());
+      if (!str) {
+        return false;
+      }
+    }
+    str->setTaint(cx, numberTaint);
+  }
+  args.rval().setString(str);
+  return true;
+}
+
 static bool str_fromCharCode(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
 
   MOZ_ASSERT(args.length() <= ARGS_LENGTH_MAX);
 
   // Optimize the single-char case.
-  if (args.length() == 1) {
+  // Foxhound: not for tainted numbers, static strings cannot carry taint.
+  if (args.length() == 1 && !isTaintedNumber(args[0])) {
     uint16_t code;
     if (!ToUint16(cx, args[0], &code)) {
       return false;
@@ -4745,8 +4713,7 @@ static bool str_fromCharCode(JSContext* cx, unsigned argc, Value* vp) {
         return false;
       }
 
-      args.rval().setString(str);
-      return true;
+      return FromCharCodeSetResult(cx, args, str);
     }
   }
 
@@ -4784,8 +4751,7 @@ static bool str_fromCharCode(JSContext* cx, unsigned argc, Value* vp) {
     return false;
   }
 
-  args.rval().setString(str);
-  return true;
+  return FromCharCodeSetResult(cx, args, str);
 }
 
 /**

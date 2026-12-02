@@ -405,6 +405,12 @@ static bool PreprocessValue(JSContext* cx, HandleObject holder, KeyType key,
     }
 
     if (cls == ESClass::Number) {
+      // Foxhound: keep tainted numbers boxed so SerializeJSONProperty can
+      // propagate their taint.
+      if (isTaintedNumber(vp)) {
+        return true;
+      }
+
       double d;
       if (!ToNumber(cx, vp, &d)) {
         return false;
@@ -772,6 +778,17 @@ static bool SerializeJSONProperty(JSContext* cx, const Value& v,
   /* Steps 6-7. */
   if (v.isBoolean()) {
     return v.toBoolean() ? scx->sb.append("true") : scx->sb.append("false");
+  }
+
+  // Foxhound: Convert tainted number to string (internally propagates taint)
+  // and append to string builder
+  if (isTaintedNumber(v)) {
+    HandleValue hv = HandleValue::fromMarkedLocation(&v);
+    JSString* str = JS::ToString(cx, hv);
+    if (!str) {
+      return false;
+    }
+    return scx->sb.append(str);
   }
 
   /* Step 9. */

@@ -41,6 +41,7 @@
 #include "vm/JSContext.h"
 #include "vm/JSFunction.h"
 #include "vm/JSObject.h"
+#include "vm/NumberObject.h"
 #include "vm/PlainObject.h"  // js::PlainObject
 #include "vm/Probes.h"
 #include "vm/SelfHosting.h"
@@ -4387,6 +4388,15 @@ enum class SearchKind {
   Includes,
 };
 
+// Foxhound: tainted numbers are NumberObjects; apply |pred| to the unboxed
+// value of |element| if it is one.
+template <typename Pred>
+static MOZ_ALWAYS_INLINE bool TaintedNumberEquals(const Value& element,
+                                                  Pred pred) {
+  return isTaintedNumber(element) &&
+         pred(element.toObject().as<NumberObject>().unbox());
+}
+
 template <SearchKind Kind, typename Iter>
 static bool SearchElementDense(JSContext* cx, HandleValue val, Iter iterator,
                                MutableHandleValue rval) {
@@ -4417,14 +4427,20 @@ static bool SearchElementDense(JSContext* cx, HandleValue val, Iter iterator,
   }
 
   // Fast path for numbers.
-  if (val.isNumber()) {
-    double dval = val.toNumber();
+  // Foxhound: tainted numbers are boxed in NumberObjects, compare their value.
+  if (val.isNumber() || isTaintedNumber(val)) {
+    double dval = val.isNumber() ? val.toNumber()
+                                 : val.toObject().as<NumberObject>().unbox();
     if (std::isnan(dval)) {
       // For |includes|, two NaN values are considered equal, so we use a
       // different implementation for NaN.
       if (Kind == SearchKind::Includes) {
         auto cmp = [](JSContext*, const Value& element, bool* equal) {
-          *equal = (element.isDouble() && std::isnan(element.toDouble()));
+          *equal = (element.isDouble() && std::isnan(element.toDouble())) ||
+                   (MOZ_UNLIKELY(element.isObject()) &&
+                    TaintedNumberEquals(element, [](double x) {
+                      return std::isnan(x);
+                    }));
           return true;
         };
         return iterator(cx, cmp, rval);
@@ -4446,7 +4462,10 @@ static bool SearchElementDense(JSContext* cx, HandleValue val, Iter iterator,
       auto cmp = [](JSContext*, const Value& element, bool* equal) {
         *equal = Int32Value(0).asRawBits() == element.asRawBits() ||
                  DoubleValue(0.0).asRawBits() == element.asRawBits() ||
-                 DoubleValue(-0.0).asRawBits() == element.asRawBits();
+                 DoubleValue(-0.0).asRawBits() == element.asRawBits() ||
+                 (MOZ_UNLIKELY(element.isObject()) &&
+                  TaintedNumberEquals(element,
+                                      [](double x) { return x == 0.0; }));
         return true;
       };
       return iterator(cx, cmp, rval);
@@ -4458,10 +4477,14 @@ static bool SearchElementDense(JSContext* cx, HandleValue val, Iter iterator,
       // an Int32 and as a Double value.
       uint64_t int32Bits = Int32Value(ival).asRawBits();
       uint64_t doubleBits = DoubleValue(dval).asRawBits();
-      auto cmp = [int32Bits, doubleBits](JSContext*, const Value& element,
-                                         bool* equal) {
+      auto cmp = [int32Bits, doubleBits, dval](JSContext*,
+                                               const Value& element,
+                                               bool* equal) {
         *equal = int32Bits == element.asRawBits() ||
-                 doubleBits == element.asRawBits();
+                 doubleBits == element.asRawBits() ||
+                 (MOZ_UNLIKELY(element.isObject()) &&
+                  TaintedNumberEquals(element,
+                                      [dval](double x) { return x == dval; }));
         return true;
       };
       return iterator(cx, cmp, rval);
@@ -4470,8 +4493,12 @@ static bool SearchElementDense(JSContext* cx, HandleValue val, Iter iterator,
     // Since the number doesn't fit into an int32_t, any matching element must
     // be stored as a Double value.
     uint64_t doubleBits = DoubleValue(dval).asRawBits();
-    auto cmp = [doubleBits](JSContext*, const Value& element, bool* equal) {
-      *equal = doubleBits == element.asRawBits();
+    auto cmp = [doubleBits, dval](JSContext*, const Value& element,
+                                  bool* equal) {
+      *equal = doubleBits == element.asRawBits() ||
+               (MOZ_UNLIKELY(element.isObject()) &&
+                TaintedNumberEquals(element,
+                                    [dval](double x) { return x == dval; }));
       return true;
     };
     return iterator(cx, cmp, rval);
