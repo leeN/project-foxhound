@@ -18,8 +18,26 @@ inline NumberObject* NumberObject::create(JSContext* cx, double d,
     return nullptr;
   }
   obj->setPrimitiveValue(d);
+
+  // Foxhound: initialize the taint slot to null
+  obj->initReservedSlot(TAINT_SLOT, PrivateValue(nullptr));
   return obj;
 }
+
+inline NumberObject* NumberObject::createTainted(
+    JSContext* cx, double d, const TaintFlow& taint,
+    HandleObject proto /* = nullptr */) {
+  // Copy first: |taint| may point into another NumberObject's flow and
+  // creating the object can GC.
+  TaintFlow flow(taint);
+  NumberObject* obj = create(cx, d, proto);
+  if (!obj) {
+    return nullptr;
+  }
+  obj->setTaint(flow);
+  return obj;
+}
+
 
 }  // namespace js
 

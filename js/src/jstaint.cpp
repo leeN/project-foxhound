@@ -15,10 +15,13 @@
 #include <string>
 #include <utility>
 
+
 #include "jsapi.h"
+#include "NamespaceImports.h"
 #include "js/Array.h"
 #include "js/CharacterEncoding.h"
 #include "js/ErrorReport.h"
+#include "js/PropertyAndElement.h"  // JS_DefineFunctions
 #include "js/UniquePtr.h"
 #include "util/GetPidProvider.h"  // getpid()
 #include "vm/FrameIter.h"
@@ -26,6 +29,7 @@
 #include "vm/JSContext.h"
 #include "vm/JSFunction.h"
 #include "vm/JSONPrinter.h"
+#include "vm/NumberObject.h"
 #include "vm/StringType.h"
 
 using namespace JS;
@@ -639,6 +643,249 @@ void JS::MaybeSpewMessage(JSContext* cx, JSString* str) {
     }
   }
 #endif
+}
+
+bool JS::isTaintedNumber(const Value& val) {
+  return val.isObject() && val.toObject().is<NumberObject>() &&
+         val.toObject().as<NumberObject>().isTainted();
+}
+
+bool JS::isTaintedValue(const Value& val) {
+  if (val.isString()) {
+    return val.toString()->isTainted();
+  }
+  return isTaintedNumber(val);
+}
+
+const TaintFlow& JS::getValueTaint(const Value& val) {
+  if (val.isObject() && val.toObject().is<NumberObject>()) {
+    return val.toObject().as<NumberObject>().taint();
+  }
+  if (val.isString()) {
+    for (auto& range : val.toString()->taint()) {
+      // Just return first taint range
+      return range.flow();
+    }
+  }
+  return TaintFlow::getEmptyTaintFlow();
+}
+
+const TaintFlow& JS::getNumberTaint(const Value& val) {
+  if (val.isObject() && val.toObject().is<NumberObject>()) {
+    return val.toObject().as<NumberObject>().taint();
+  }
+  return TaintFlow::getEmptyTaintFlow();
+}
+
+bool JS::isAnyTaintedNumber(const Value& val1, const Value& val2) {
+  return isTaintedNumber(val1) || isTaintedNumber(val2);
+}
+
+bool JS::isAnyTaintedValue(const Value& val1, const Value& val2) {
+  return isTaintedValue(val1) || isTaintedValue(val2);
+}
+
+TaintFlow JS::getAnyNumberTaint(const Value& val1, const Value& val2,
+                                const char* name) {
+  if (isTaintedNumber(val1) && isTaintedNumber(val2) && (val1 != val2)) {
+    // Use a very simple taint operation here to keep things fast
+    return TaintFlow::append(getNumberTaint(val1), getNumberTaint(val2),
+                             TaintOperation(name));
+  }
+  if (isTaintedNumber(val1)) {
+    return getNumberTaint(val1);
+  }
+  return getNumberTaint(val2);
+}
+
+TaintFlow JS::getAnyValueTaint(const Value& val1, const Value& val2,
+                               const char* name) {
+  if (isTaintedValue(val1) && isTaintedValue(val2) && (val1 != val2)) {
+    // Use a very simple taint operation here to keep things fast
+    return TaintFlow::append(getValueTaint(val1), getValueTaint(val2),
+                             TaintOperation(name));
+  }
+  if (isTaintedValue(val1)) {
+    return getValueTaint(val1);
+  }
+  return getValueTaint(val2);
+}
+
+bool JS::getTaintOperationObject(JSContext* cx, const TaintOperation& op,
+                                 JS::Handle<JSObject*> node) {
+  if (!node) {
+    return false;
+  }
+  const unsigned attrs = JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT;
+
+  RootedString operation(cx, JS_NewStringCopyZ(cx, op.name()));
+  if (!operation) {
+    return false;
+  }
+  if (!JS_DefineProperty(cx, node, "operation", operation, attrs)) {
+    return false;
+  }
+
+  RootedValue isSource(cx, BooleanValue(op.isSource()));
+  if (!JS_DefineProperty(cx, node, "source", isSource, attrs)) {
+    return false;
+  }
+
+  // Wrap the location
+  const TaintLocation& loc = op.location();
+  RootedObject location(cx, JS_NewObject(cx, nullptr));
+  if (!location) {
+    return false;
+  }
+  RootedString filename(cx, JS_NewUCStringCopyZ(cx, loc.filename().c_str()));
+  if (!filename) {
+    return false;
+  }
+  RootedString function(cx, JS_NewUCStringCopyZ(cx, loc.function().c_str()));
+  if (!function) {
+    return false;
+  }
+  // Also add the MD5 hash of the containing function
+  RootedString hash(cx, JS_NewStringCopyZ(
+                            cx, convertDigestToHexString(loc.scriptHash()).c_str()));
+  if (!hash) {
+    return false;
+  }
+
+  if (!JS_DefineProperty(cx, location, "filename", filename, attrs) ||
+      !JS_DefineProperty(cx, location, "function", function, attrs) ||
+      !JS_DefineProperty(cx, location, "line", loc.line(), attrs) ||
+      !JS_DefineProperty(cx, location, "pos", loc.pos(), attrs) ||
+      !JS_DefineProperty(cx, location, "next_line", loc.next_line(), attrs) ||
+      !JS_DefineProperty(cx, location, "next_pos", loc.next_pos(), attrs) ||
+      !JS_DefineProperty(cx, location, "scriptline", loc.scriptStartLine(),
+                         attrs) ||
+      !JS_DefineProperty(cx, location, "scripthash", hash, attrs)) {
+    return false;
+  }
+
+  if (!JS_DefineProperty(cx, node, "location", location, attrs)) {
+    return false;
+  }
+
+  // Wrap the arguments
+  RootedValueVector taint_arguments(cx);
+  for (auto& taint_argument : op.arguments()) {
+    RootedString argument(cx, JS_NewUCStringCopyZ(cx, taint_argument.c_str()));
+    if (!argument) {
+      return false;
+    }
+    if (!taint_arguments.append(StringValue(argument))) {
+      return false;
+    }
+  }
+
+  RootedObject arguments(cx, NewDenseCopiedArray(cx, taint_arguments.length(),
+                                                 taint_arguments.begin()));
+  if (!arguments) {
+    return false;
+  }
+  return JS_DefineProperty(cx, node, "arguments", arguments, attrs);
+}
+
+bool JS::getTaintFlowObject(JSContext* cx, const TaintFlow& flow,
+                            JS::Handle<JSObject*> obj, bool alwaysAddSources) {
+  if (!obj) {
+    return false;
+  }
+  const unsigned attrs = JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT;
+
+  // Keep the flow alive while we allocate (which can GC).
+  TaintFlow keepAlive(flow);
+
+  // Wrap the taint flow. The iterator only follows the first parent of binary
+  // (number operation) nodes, see TaintFlow::Iterator.
+  bool hasBinaryNode = false;
+  RootedValueVector taint_flow(cx);
+  for (TaintNodeBase& taint_node : keepAlive) {
+    if (!taint_node.asUnary()) {
+      hasBinaryNode = true;
+    }
+    RootedObject node(cx, JS_NewObject(cx, nullptr));
+    if (!node) {
+      return false;
+    }
+    if (!getTaintOperationObject(cx, taint_node.operation(), node)) {
+      return false;
+    }
+    if (!taint_flow.append(ObjectValue(*node))) {
+      return false;
+    }
+  }
+
+  RootedObject flow_obj(
+      cx, NewDenseCopiedArray(cx, taint_flow.length(), taint_flow.begin()));
+  if (!flow_obj) {
+    return false;
+  }
+  if (!JS_DefineProperty(cx, obj, "flow", flow_obj, attrs)) {
+    return false;
+  }
+
+  // Foxhound: a flow with binary nodes has sources the linear |flow| list
+  // does not show, so list all unique sources as well. Pure string flows keep
+  // their established shape (and cost).
+  if (!hasBinaryNode && !alwaysAddSources) {
+    return true;
+  }
+
+  RootedValueVector sources(cx);
+  for (const TaintOperation& op : keepAlive.getSources()) {
+    RootedObject node(cx, JS_NewObject(cx, nullptr));
+    if (!node) {
+      return false;
+    }
+    if (!getTaintOperationObject(cx, op, node)) {
+      return false;
+    }
+    if (!sources.append(ObjectValue(*node))) {
+      return false;
+    }
+  }
+
+  RootedObject sources_obj(
+      cx, NewDenseCopiedArray(cx, sources.length(), sources.begin()));
+  if (!sources_obj) {
+    return false;
+  }
+  return JS_DefineProperty(cx, obj, "sources", sources_obj, attrs);
+}
+
+JSObject* JS::getStringTaintObject(JSContext* cx, const StringTaint& taint) {
+  const unsigned attrs = JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT;
+
+  // Copy: the caller's StringTaint may live in a GC thing that moves or dies
+  // while we allocate.
+  SafeStringTaint safeTaint = taint.safeCopy();
+
+  // Wrap all taint ranges of the string.
+  RootedValueVector ranges(cx);
+  for (const TaintRange& taint_range : safeTaint) {
+    RootedObject range(cx, JS_NewObject(cx, nullptr));
+    if (!range) {
+      return nullptr;
+    }
+
+    if (!JS_DefineProperty(cx, range, "begin", taint_range.begin(), attrs) ||
+        !JS_DefineProperty(cx, range, "end", taint_range.end(), attrs)) {
+      return nullptr;
+    }
+
+    if (!getTaintFlowObject(cx, taint_range.flow(), range)) {
+      return nullptr;
+    }
+
+    if (!ranges.append(ObjectValue(*range))) {
+      return nullptr;
+    }
+  }
+
+  return NewDenseCopiedArray(cx, ranges.length(), ranges.begin());
 }
 
 // Print a warning message to stdout and the JS console

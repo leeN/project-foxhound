@@ -18,7 +18,9 @@
 #include "vm/ConstantCompareOperand.h"
 #include "vm/JSContext.h"   // CHECK_THREAD
 #include "vm/JSObject.h"    // js::ToPrimitive
+#include "vm/NumberObject.h"
 #include "vm/StringType.h"  // js::EqualStrings
+
 
 #include "builtin/Boolean-inl.h"  // js::EmulatesUndefined
 #include "vm/JSContext-inl.h"     // JSContext::check
@@ -246,12 +248,34 @@ bool js::ConstantStrictEqual(const JS::Value& val, uint16_t operand) {
 
 bool js::StrictlyEqual(JSContext* cx, const JS::Value& lval,
                        const JS::Value& rval, bool* equal) {
+  // Foxhound: two tainted numbers are equal if their values are, not only if
+  // they are the same NumberObject.
+  if (MOZ_UNLIKELY(lval.isObject() && rval.isObject() &&
+                   isTaintedNumber(lval) && isTaintedNumber(rval))) {
+    *equal = lval.toObject().as<NumberObject>().unbox() ==
+             rval.toObject().as<NumberObject>().unbox();
+    return true;
+  }
+
   if (SameType(lval, rval)) {
     return EqualGivenSameType(cx, lval, rval, equal);
   }
 
   if (lval.isNumber() && rval.isNumber()) {
     *equal = (lval.toNumber() == rval.toNumber());
+    return true;
+  }
+
+  // Foxhound: tainted numbers are NumberObjects but must compare like the
+  // primitive number they stand for.
+  if (isAnyTaintedNumber(lval, rval) &&
+      (lval.isNumber() || isTaintedNumber(lval)) &&
+      (rval.isNumber() || isTaintedNumber(rval))) {
+    auto unbox = [](const Value& v) {
+      return v.isNumber() ? v.toNumber()
+                          : v.toObject().as<NumberObject>().unbox();
+    };
+    *equal = (unbox(lval) == unbox(rval));
     return true;
   }
 

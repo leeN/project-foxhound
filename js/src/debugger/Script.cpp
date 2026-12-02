@@ -2027,11 +2027,13 @@ bool DebuggerScript::CallData::getLineOffsets() {
   // Parse lineno argument.
   RootedValue linenoValue(cx, args[0]);
   uint32_t lineno;
-  if (!ToNumber(cx, &linenoValue)) {
-    return false;
-  }
   {
-    double d = linenoValue.toNumber();
+    // Foxhound: use the double overload; the in-place one leaves tainted
+    // numbers boxed.
+    double d;
+    if (!ToNumber(cx, linenoValue, &d)) {
+      return false;
+    }
     lineno = uint32_t(d);
     if (lineno != d) {
       JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,

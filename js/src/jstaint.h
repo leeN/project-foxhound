@@ -160,6 +160,47 @@ void PrintJsonObject(JSContext* cx, JSObject* obj, js::JSONPrinter& json);
 // Write a message to stderr and the spewer if enabled
 void MaybeSpewMessage(JSContext* cx, JSString* str);
 
+// Check if the argument value is a tainted number object.
+bool isTaintedNumber(const JS::Value& val);
+
+// Check if the argument value is a tainted number object.
+bool isTaintedValue(const JS::Value& val);
+
+// Extract the taint information from a number.
+const TaintFlow& getNumberTaint(const JS::Value& val);
+
+// Extract the taint information from a number.
+const TaintFlow& getValueTaint(const JS::Value& val);
+
+// Check if any of the argument values is a tainted number object.
+// TODO make this accept a variable amount of arguments using variadic templates
+bool isAnyTaintedNumber(const JS::Value& val1, const JS::Value& val2);
+
+// Check if any of the argument values is a tainted number object.
+// TODO make this accept a variable amount of arguments using variadic templates
+bool isAnyTaintedValue(const JS::Value& val1, const JS::Value& val2);
+
+// Extract the taint information from the first tainted number argument.
+// TODO make this accept a variable amount of arguments using variadic templates
+TaintFlow getAnyNumberTaint(const JS::Value& val1, const JS::Value& val2, const char* name);
+
+// Extract the taint information from the first tainted argument.
+TaintFlow getAnyValueTaint(const JS::Value& val1, const JS::Value& val2, const char* name);
+
+// Define the JS representation of |op| (operation, source, location,
+// arguments) on |result|.
+bool getTaintOperationObject(JSContext* cx, const TaintOperation& op,
+                             JS::Handle<JSObject*> result);
+
+// Define |flow| (and, if the flow contains binary number-operation nodes or
+// |alwaysAddSources| is set, |sources|) on |result|.
+bool getTaintFlowObject(JSContext* cx, const TaintFlow& flow,
+                        JS::Handle<JSObject*> result,
+                        bool alwaysAddSources = false);
+
+// Build the array of ranges that String.prototype.taint returns.
+JSObject* getStringTaintObject(JSContext* cx, const StringTaint& taint);
+
 // Print a message to stdout.
 void TaintFoxReport(JSContext* cx, const char* msg);
 

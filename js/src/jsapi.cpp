@@ -116,8 +116,10 @@
 #include "vm/JSFunction-inl.h"
 #include "vm/JSScript-inl.h"
 #include "vm/NativeObject-inl.h"
+#include "vm/NumberObject-inl.h"
 #include "vm/SavedStacks-inl.h"
 #include "vm/StringType-inl.h"
+
 
 using namespace js;
 
@@ -5113,6 +5115,16 @@ JS_MarkTaintSource(JSContext* cx, JS::MutableHandleValue value, const TaintOpera
   if (value.isString()) {
     // If we have a string, set taint directly
     JS_MarkTaintSource(cx, value.toString(), op);
+  } else if (value.isNumber()) {
+    // Foxhound: tainted numbers are boxed in a NumberObject. This API cannot
+    // fail, so on OOM leave the number untainted.
+    double d = value.toNumber();
+    NumberObject* obj = NumberObject::createTainted(cx, d, TaintFlow(op));
+    if (!obj) {
+      JS_ClearPendingException(cx);
+      return;
+    }
+    value.setObject(*obj);
   } else if (value.isObject()) {
     // If it is an object, loop over contents
     // This function is used for convenience to taint all

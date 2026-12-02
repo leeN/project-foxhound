@@ -132,7 +132,9 @@ DefaultJitOptions::DefaultJitOptions() {
   SET_DEFAULT(disableBailoutLoopCheck, false);
 
   // Whether the Baseline Interpreter is enabled.
-  SET_DEFAULT(baselineInterpreter, true);
+  // TaintFox: disable Baseline Interpreter because it is not compatible with the current
+  // number tainting functionality
+  SET_DEFAULT(baselineInterpreter, false);
 
   // Whether replacing Object.keys with NativeIterators is globally disabled.
   SET_DEFAULT(disableObjectKeysScalarReplacement, false);

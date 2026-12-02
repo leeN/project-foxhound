@@ -26,6 +26,7 @@
 #include "vm/JSContext-inl.h"
 #include "vm/JSObject-inl.h"
 #include "vm/NativeObject-inl.h"
+#include "vm/NumberObject-inl.h"
 #include "vm/ObjectOperations-inl.h"
 #include "vm/StringType-inl.h"
 
@@ -291,6 +292,21 @@ static MOZ_ALWAYS_INLINE bool NegOperation(JSContext* cx,
    * INT32_FITS_IN_JSVAL(-i) unless i is 0 or INT32_MIN when the
    * results, -0.0 or INT32_MAX + 1, are double values.
    */
+  // TaintFox: handle tainted numbers
+  if (isTaintedNumber(val)) {
+    double d;
+    if (!ToNumber(cx, val, &d))
+      return false;
+    {
+      NumberObject* taintedObj = NumberObject::createTainted(cx, -d, getNumberTaint(val));
+      if (!taintedObj) {
+        return false;
+      }
+      res.setObject(*taintedObj);
+    }
+    return true;
+  }
+
   int32_t i;
   if (val.isInt32() && (i = val.toInt32()) != 0 && i != INT32_MIN) {
     res.setInt32(-i);
@@ -322,6 +338,21 @@ static MOZ_ALWAYS_INLINE bool IncOperation(JSContext* cx, HandleValue val,
     return true;
   }
 
+  if (isTaintedNumber(val)) {
+    double d;
+    if (!ToNumber(cx, val, &d)) {
+      return false;
+    }
+    {
+      NumberObject* taintedObj = NumberObject::createTainted(cx, d + 1, getNumberTaint(val));
+      if (!taintedObj) {
+        return false;
+      }
+      res.setObject(*taintedObj);
+    }
+    return true;
+  }
+
   MOZ_ASSERT(val.isBigInt(), "+1 only callable on result of JSOp::ToNumeric");
   return BigInt::incValue(cx, val, res);
 }
@@ -336,6 +367,21 @@ static MOZ_ALWAYS_INLINE bool DecOperation(JSContext* cx, HandleValue val,
 
   if (val.isNumber()) {
     res.setNumberAssumeCanonicalNaN(val.toNumber() - 1);
+    return true;
+  }
+
+  if (isTaintedNumber(val)) {
+    double d;
+    if (!ToNumber(cx, val, &d)) {
+      return false;
+    }
+    {
+      NumberObject* taintedObj = NumberObject::createTainted(cx, d - 1, getNumberTaint(val));
+      if (!taintedObj) {
+        return false;
+      }
+      res.setObject(*taintedObj);
+    }
     return true;
   }
 
@@ -366,6 +412,10 @@ static MOZ_ALWAYS_INLINE bool GetObjectElementOperation(
   MOZ_ASSERT(op == JSOp::GetElem || op == JSOp::GetElemSuper);
   MOZ_ASSERT_IF(op == JSOp::GetElem, obj == &receiver.toObject());
 
+  // TaintFox: tainted numbers or strings might be used for element access. In that case, also
+  // try to taint the resulting value.
+  TaintFlow taint;
+  
   do {
     uint32_t index;
     if (IsDefinitelyIndex(key, &index)) {
@@ -380,7 +430,14 @@ static MOZ_ALWAYS_INLINE bool GetObjectElementOperation(
     }
 
     if (key.isString()) {
-      JSAtom* name = AtomizeString(cx, key.toString());
+      JSString* str = key.toString();
+
+      // Foxhound: if tainted, just pick the first taintflow.
+      if (str->isTainted()) {
+        taint = str->taint().begin()->flow();
+      }
+
+      JSAtom* name = AtomizeString(cx, str);
       if (!name) {
         return false;
       }
@@ -396,6 +453,10 @@ static MOZ_ALWAYS_INLINE bool GetObjectElementOperation(
       }
     }
 
+    if (isTaintedNumber(key)) {
+      taint = getNumberTaint(key);
+    }
+    
     RootedId id(cx);
     if (!ToPropertyKey(cx, key, &id)) {
       return false;
@@ -405,6 +466,45 @@ static MOZ_ALWAYS_INLINE bool GetObjectElementOperation(
     }
   } while (false);
 
+  // TaintFox: add taint information to looked up element.
+  if (taint) {
+    if (res.isString()) {
+      // Simple heuristic. In essence we want to apply taint in case of a
+      // lookup table or similar, since there the resulting string is completely controlled
+      // if the index is controlled.
+      // On the other hand, here is an example where we probably don't want to apply taint:
+      //
+      //   var fortunes = [ //.. array of strings ];
+      //   function fortune(i) {
+      //     return fortunes[i];
+      //   }
+      //
+      // In this case we aren't able to control the content of the string but only which
+      // string is choosen, which probably isn't relevant security wise.
+      //
+      // Our heuristic here tries to differentiate both cases simply by looking at the length
+      // of the returned string.
+      if (res.toString()->length() < 3) {
+        // We only want to taint the returned string, not the element of the object.
+        RootedString str(cx, res.toString());
+        JSString* tainted_str = NewDependentString(cx, str, 0, str->length());
+        if (!tainted_str) {
+          return false;
+        }
+        tainted_str->setTaint(cx, SafeStringTaint(taint, str->length()));
+        res.setString(tainted_str);
+      }
+    } else if (res.isNumber()) {
+      {
+        NumberObject* taintedObj = NumberObject::createTainted(cx, res.toNumber(), taint);
+        if (!taintedObj) {
+          return false;
+        }
+        res.setObject(*taintedObj);
+      }
+    }
+  }
+  
   cx->debugOnlyCheck(res);
   return true;
 }
@@ -456,6 +556,20 @@ static MOZ_ALWAYS_INLINE bool GetPrimitiveElementOperation(
     if (!GetProperty(cx, boxed, receiver, id, res)) {
       return false;
     }
+
+    // TaintFox:Like with arrays, taint should be propagated here
+    // if the index is a tainted number and the receiver a string.
+    if (isTaintedNumber(key) && res.isString()) {
+      RootedString str(cx, res.toString());
+      SafeStringTaint taint(getNumberTaint(key), str->length());
+      JSString* tainted_str = NewDependentString(cx, str, 0, str->length());
+      if (!tainted_str) {
+        return false;
+      }
+      tainted_str->setTaint(cx, taint);
+      res.setString(tainted_str);
+    }
+
   } while (false);
 
   cx->debugOnlyCheck(res);
@@ -621,6 +735,10 @@ static MOZ_ALWAYS_INLINE bool AddOperation(JSContext* cx,
                                            MutableHandleValue lhs,
                                            MutableHandleValue rhs,
                                            MutableHandleValue res) {
+  // TaintFox: copy lhs and rhs since they are mutable.
+  RootedValue origLhs(cx, lhs);
+  RootedValue origRhs(cx, rhs);
+
   if (lhs.isInt32() && rhs.isInt32()) {
     int32_t l = lhs.toInt32(), r = rhs.toInt32();
     int32_t t;
@@ -630,15 +748,38 @@ static MOZ_ALWAYS_INLINE bool AddOperation(JSContext* cx,
     }
   }
 
+  // TaintFox: Deactivate generic ToPrimitive() without preffered type here.
+  // This would cause taintedNumber objects to be converted to primitive numbers
+  // without taint. This is bad, if we later have to convert to String.
+  // ToString() is internally using ToPrimitive() with a preffered type, which
+  // supports taint propagation.
+  /*
   if (!ToPrimitive(cx, lhs)) {
     return false;
   }
   if (!ToPrimitive(cx, rhs)) {
     return false;
   }
+  */
 
   bool lIsString = lhs.isString();
   bool rIsString = rhs.isString();
+
+  // TaintFox: Cast to primitive if values are neither strings nor tainted numbers
+  // Required for some special cases like arrays
+  if (!lIsString && !isTaintedNumber(lhs)) {
+    if (!ToPrimitive(cx, lhs)) {
+      return false;
+    }
+    lIsString = lhs.isString();
+  }
+  if (!rIsString && !isTaintedNumber(rhs)) {
+    if (!ToPrimitive(cx, rhs)) {
+      return false;
+    }
+    rIsString = rhs.isString();
+  }
+
   if (lIsString || rIsString) {
     JSString* lstr;
     if (lIsString) {
@@ -674,6 +815,16 @@ static MOZ_ALWAYS_INLINE bool AddOperation(JSContext* cx,
     return true;
   }
 
+  // TaintFox: If no string conversion of numbers is needed, we can safely
+  // use the generic ToPrimitive() taint is also lost in this case but will
+  // later be added based on origLhs and origRhs
+  if (!ToPrimitive(cx, lhs)) {
+    return false;
+  }
+  if (!ToPrimitive(cx, rhs)) {
+    return false;
+  }
+
   if (!ToNumeric(cx, lhs) || !ToNumeric(cx, rhs)) {
     return false;
   }
@@ -683,6 +834,15 @@ static MOZ_ALWAYS_INLINE bool AddOperation(JSContext* cx,
   }
 
   res.setNumberAssumeCanonicalNaN(lhs.toNumber() + rhs.toNumber());
+  // Foxhound: number taint propagation.
+  if (MOZ_UNLIKELY(isAnyTaintedValue(origLhs, origRhs))) {
+    NumberObject* obj = NumberObject::createTainted(
+        cx, res.toNumber(), getAnyValueTaint(origLhs, origRhs, "+"));
+    if (!obj) {
+      return false;
+    }
+    res.setObject(*obj);
+  }
   return true;
 }
 
@@ -690,7 +850,11 @@ static MOZ_ALWAYS_INLINE bool SubOperation(JSContext* cx,
                                            MutableHandleValue lhs,
                                            MutableHandleValue rhs,
                                            MutableHandleValue res) {
-  if (!ToNumeric(cx, lhs) || !ToNumeric(cx, rhs)) {
+  // TaintFox: copy lhs and rhs since they are mutable.
+  RootedValue origLhs(cx, lhs);
+  RootedValue origRhs(cx, rhs);
+
+  if (!ToNumericUnboxTainted(cx, lhs) || !ToNumericUnboxTainted(cx, rhs)) {
     return false;
   }
 
@@ -699,6 +863,15 @@ static MOZ_ALWAYS_INLINE bool SubOperation(JSContext* cx,
   }
 
   res.setNumberAssumeCanonicalNaN(lhs.toNumber() - rhs.toNumber());
+  // Foxhound: number taint propagation.
+  if (MOZ_UNLIKELY(isAnyTaintedValue(origLhs, origRhs))) {
+    NumberObject* obj = NumberObject::createTainted(
+        cx, res.toNumber(), getAnyValueTaint(origLhs, origRhs, "-"));
+    if (!obj) {
+      return false;
+    }
+    res.setObject(*obj);
+  }
   return true;
 }
 
@@ -706,7 +879,11 @@ static MOZ_ALWAYS_INLINE bool MulOperation(JSContext* cx,
                                            MutableHandleValue lhs,
                                            MutableHandleValue rhs,
                                            MutableHandleValue res) {
-  if (!ToNumeric(cx, lhs) || !ToNumeric(cx, rhs)) {
+  // TaintFox: copy lhs and rhs since they are mutable.
+  RootedValue origLhs(cx, lhs);
+  RootedValue origRhs(cx, rhs);
+
+  if (!ToNumericUnboxTainted(cx, lhs) || !ToNumericUnboxTainted(cx, rhs)) {
     return false;
   }
 
@@ -715,6 +892,15 @@ static MOZ_ALWAYS_INLINE bool MulOperation(JSContext* cx,
   }
 
   res.setNumberAssumeCanonicalNaN(lhs.toNumber() * rhs.toNumber());
+  // Foxhound: number taint propagation.
+  if (MOZ_UNLIKELY(isAnyTaintedValue(origLhs, origRhs))) {
+    NumberObject* obj = NumberObject::createTainted(
+        cx, res.toNumber(), getAnyValueTaint(origLhs, origRhs, "*"));
+    if (!obj) {
+      return false;
+    }
+    res.setObject(*obj);
+  }
   return true;
 }
 
@@ -722,7 +908,11 @@ static MOZ_ALWAYS_INLINE bool DivOperation(JSContext* cx,
                                            MutableHandleValue lhs,
                                            MutableHandleValue rhs,
                                            MutableHandleValue res) {
-  if (!ToNumeric(cx, lhs) || !ToNumeric(cx, rhs)) {
+  // TaintFox: copy lhs and rhs since they are mutable.
+  RootedValue origLhs(cx, lhs);
+  RootedValue origRhs(cx, rhs);
+
+  if (!ToNumericUnboxTainted(cx, lhs) || !ToNumericUnboxTainted(cx, rhs)) {
     return false;
   }
 
@@ -731,6 +921,15 @@ static MOZ_ALWAYS_INLINE bool DivOperation(JSContext* cx,
   }
 
   res.setNumberAssumeCanonicalNaN(NumberDiv(lhs.toNumber(), rhs.toNumber()));
+  // Foxhound: number taint propagation.
+  if (MOZ_UNLIKELY(isAnyTaintedValue(origLhs, origRhs))) {
+    NumberObject* obj = NumberObject::createTainted(
+        cx, res.toNumber(), getAnyValueTaint(origLhs, origRhs, "/"));
+    if (!obj) {
+      return false;
+    }
+    res.setObject(*obj);
+  }
   return true;
 }
 
@@ -738,6 +937,10 @@ static MOZ_ALWAYS_INLINE bool ModOperation(JSContext* cx,
                                            MutableHandleValue lhs,
                                            MutableHandleValue rhs,
                                            MutableHandleValue res) {
+  // TaintFox: copy lhs and rhs since they are mutable.
+  RootedValue origLhs(cx, lhs);
+  RootedValue origRhs(cx, rhs);
+
   int32_t l, r;
   if (lhs.isInt32() && rhs.isInt32() && (l = lhs.toInt32()) >= 0 &&
       (r = rhs.toInt32()) > 0) {
@@ -746,7 +949,7 @@ static MOZ_ALWAYS_INLINE bool ModOperation(JSContext* cx,
     return true;
   }
 
-  if (!ToNumeric(cx, lhs) || !ToNumeric(cx, rhs)) {
+  if (!ToNumericUnboxTainted(cx, lhs) || !ToNumericUnboxTainted(cx, rhs)) {
     return false;
   }
 
@@ -755,6 +958,15 @@ static MOZ_ALWAYS_INLINE bool ModOperation(JSContext* cx,
   }
 
   res.setNumberAssumeCanonicalNaN(NumberMod(lhs.toNumber(), rhs.toNumber()));
+  // Foxhound: number taint propagation.
+  if (MOZ_UNLIKELY(isAnyTaintedNumber(origLhs, origRhs))) {
+    NumberObject* obj = NumberObject::createTainted(
+        cx, res.toNumber(), getAnyNumberTaint(origLhs, origRhs, "%"));
+    if (!obj) {
+      return false;
+    }
+    res.setObject(*obj);
+  }
   return true;
 }
 
@@ -762,7 +974,11 @@ static MOZ_ALWAYS_INLINE bool PowOperation(JSContext* cx,
                                            MutableHandleValue lhs,
                                            MutableHandleValue rhs,
                                            MutableHandleValue res) {
-  if (!ToNumeric(cx, lhs) || !ToNumeric(cx, rhs)) {
+  // TaintFox: copy lhs and rhs since they are mutable.
+  RootedValue origLhs(cx, lhs);
+  RootedValue origRhs(cx, rhs);
+
+  if (!ToNumericUnboxTainted(cx, lhs) || !ToNumericUnboxTainted(cx, rhs)) {
     return false;
   }
 
@@ -771,12 +987,24 @@ static MOZ_ALWAYS_INLINE bool PowOperation(JSContext* cx,
   }
 
   res.setNumberAssumeCanonicalNaN(ecmaPow(lhs.toNumber(), rhs.toNumber()));
+  // Foxhound: number taint propagation.
+  if (MOZ_UNLIKELY(isAnyTaintedNumber(origLhs, origRhs))) {
+    NumberObject* obj = NumberObject::createTainted(
+        cx, res.toNumber(), getAnyNumberTaint(origLhs, origRhs, "**"));
+    if (!obj) {
+      return false;
+    }
+    res.setObject(*obj);
+  }
   return true;
 }
 
 static MOZ_ALWAYS_INLINE bool BitNotOperation(JSContext* cx,
                                               MutableHandleValue in,
                                               MutableHandleValue out) {
+  // TaintFox: copy in since it is mutable.
+  RootedValue origIn(cx, in);
+
   if (!ToInt32OrBigInt(cx, in)) {
     return false;
   }
@@ -786,6 +1014,17 @@ static MOZ_ALWAYS_INLINE bool BitNotOperation(JSContext* cx,
   }
 
   out.setInt32(~in.toInt32());
+
+  // TaintFox: Taint propagation for bitwise not.
+  if (isTaintedNumber(origIn)) {
+    {
+      NumberObject* taintedObj = NumberObject::createTainted(cx, out.toInt32(), getNumberTaint(origIn));
+      if (!taintedObj) {
+        return false;
+      }
+      out.setObject(*taintedObj);
+    }
+  }
   return true;
 }
 
@@ -793,6 +1032,10 @@ static MOZ_ALWAYS_INLINE bool BitXorOperation(JSContext* cx,
                                               MutableHandleValue lhs,
                                               MutableHandleValue rhs,
                                               MutableHandleValue out) {
+  // TaintFox: copy lhs and rhs since they are mutable.
+  RootedValue origLhs(cx, lhs);
+  RootedValue origRhs(cx, rhs);
+
   if (!ToInt32OrBigInt(cx, lhs) || !ToInt32OrBigInt(cx, rhs)) {
     return false;
   }
@@ -802,6 +1045,17 @@ static MOZ_ALWAYS_INLINE bool BitXorOperation(JSContext* cx,
   }
 
   out.setInt32(lhs.toInt32() ^ rhs.toInt32());
+
+  // TaintFox: Taint propagation for bitwise xor.
+  if (isAnyTaintedNumber(origLhs, origRhs)) {
+    {
+      NumberObject* taintedObj = NumberObject::createTainted(cx, out.toInt32(), getAnyNumberTaint(origLhs, origRhs, "^"));
+      if (!taintedObj) {
+        return false;
+      }
+      out.setObject(*taintedObj);
+    }
+  }
   return true;
 }
 
@@ -809,6 +1063,10 @@ static MOZ_ALWAYS_INLINE bool BitOrOperation(JSContext* cx,
                                              MutableHandleValue lhs,
                                              MutableHandleValue rhs,
                                              MutableHandleValue out) {
+  // TaintFox: copy lhs and rhs since they are mutable.
+  RootedValue origLhs(cx, lhs);
+  RootedValue origRhs(cx, rhs);
+
   if (!ToInt32OrBigInt(cx, lhs) || !ToInt32OrBigInt(cx, rhs)) {
     return false;
   }
@@ -818,6 +1076,17 @@ static MOZ_ALWAYS_INLINE bool BitOrOperation(JSContext* cx,
   }
 
   out.setInt32(lhs.toInt32() | rhs.toInt32());
+
+  // TaintFox: Taint propagation for bitwise or.
+  if (isAnyTaintedNumber(origLhs, origRhs)) {
+    {
+      NumberObject* taintedObj = NumberObject::createTainted(cx, out.toInt32(), getAnyNumberTaint(origLhs, origRhs, "|"));
+      if (!taintedObj) {
+        return false;
+      }
+      out.setObject(*taintedObj);
+    }
+  }
   return true;
 }
 
@@ -825,6 +1094,10 @@ static MOZ_ALWAYS_INLINE bool BitAndOperation(JSContext* cx,
                                               MutableHandleValue lhs,
                                               MutableHandleValue rhs,
                                               MutableHandleValue out) {
+  // TaintFox: copy lhs and rhs since they are mutable.
+  RootedValue origLhs(cx, lhs);
+  RootedValue origRhs(cx, rhs);
+
   if (!ToInt32OrBigInt(cx, lhs) || !ToInt32OrBigInt(cx, rhs)) {
     return false;
   }
@@ -834,6 +1107,17 @@ static MOZ_ALWAYS_INLINE bool BitAndOperation(JSContext* cx,
   }
 
   out.setInt32(lhs.toInt32() & rhs.toInt32());
+
+  // TaintFox: Taint propagation for bitwise and.
+  if (isAnyTaintedNumber(origLhs, origRhs)) {
+    {
+      NumberObject* taintedObj = NumberObject::createTainted(cx, out.toInt32(), getAnyNumberTaint(origLhs, origRhs, "&"));
+      if (!taintedObj) {
+        return false;
+      }
+      out.setObject(*taintedObj);
+    }
+  }
   return true;
 }
 
@@ -841,6 +1125,10 @@ static MOZ_ALWAYS_INLINE bool BitLshOperation(JSContext* cx,
                                               MutableHandleValue lhs,
                                               MutableHandleValue rhs,
                                               MutableHandleValue out) {
+  // TaintFox: copy lhs and rhs since they are mutable.
+  RootedValue origLhs(cx, lhs);
+  RootedValue origRhs(cx, rhs);
+
   if (!ToInt32OrBigInt(cx, lhs) || !ToInt32OrBigInt(cx, rhs)) {
     return false;
   }
@@ -855,6 +1143,17 @@ static MOZ_ALWAYS_INLINE bool BitLshOperation(JSContext* cx,
   uint32_t left = static_cast<uint32_t>(lhs.toInt32());
   uint8_t right = rhs.toInt32() & 31;
   out.setInt32(mozilla::WrapToSigned(left << right));
+
+  // TaintFox: Taint propagation for bitwise left shift.
+  if (isAnyTaintedNumber(origLhs, origRhs)) {
+    {
+      NumberObject* taintedObj = NumberObject::createTainted(cx, out.toInt32(), getAnyNumberTaint(origLhs, origRhs, "<<"));
+      if (!taintedObj) {
+        return false;
+      }
+      out.setObject(*taintedObj);
+    }
+  }
   return true;
 }
 
@@ -862,6 +1161,10 @@ static MOZ_ALWAYS_INLINE bool BitRshOperation(JSContext* cx,
                                               MutableHandleValue lhs,
                                               MutableHandleValue rhs,
                                               MutableHandleValue out) {
+  // TaintFox: copy lhs and rhs since they are mutable.
+  RootedValue origLhs(cx, lhs);
+  RootedValue origRhs(cx, rhs);
+
   if (!ToInt32OrBigInt(cx, lhs) || !ToInt32OrBigInt(cx, rhs)) {
     return false;
   }
@@ -871,6 +1174,17 @@ static MOZ_ALWAYS_INLINE bool BitRshOperation(JSContext* cx,
   }
 
   out.setInt32(lhs.toInt32() >> (rhs.toInt32() & 31));
+
+  // TaintFox: Taint propagation for bitwise right shift.
+  if (isAnyTaintedNumber(origLhs, origRhs)) {
+    {
+      NumberObject* taintedObj = NumberObject::createTainted(cx, out.toInt32(), getAnyNumberTaint(origLhs, origRhs, ">>"));
+      if (!taintedObj) {
+        return false;
+      }
+      out.setObject(*taintedObj);
+    }
+  }
   return true;
 }
 
@@ -878,6 +1192,10 @@ static MOZ_ALWAYS_INLINE bool UrshOperation(JSContext* cx,
                                             MutableHandleValue lhs,
                                             MutableHandleValue rhs,
                                             MutableHandleValue out) {
+  // TaintFox: copy lhs and rhs since they are mutable.
+  RootedValue origLhs(cx, lhs);
+  RootedValue origRhs(cx, rhs);
+
   if (!ToNumeric(cx, lhs) || !ToNumeric(cx, rhs)) {
     return false;
   }
@@ -895,6 +1213,17 @@ static MOZ_ALWAYS_INLINE bool UrshOperation(JSContext* cx,
   }
   left >>= right & 31;
   out.setNumber(uint32_t(left));
+
+  // TaintFox: Taint propagation for unsigned right shift.
+  if (isAnyTaintedNumber(origLhs, origRhs)) {
+    {
+      NumberObject* taintedObj = NumberObject::createTainted(cx, out.toNumber(), getAnyNumberTaint(origLhs, origRhs, ">>>"));
+      if (!taintedObj) {
+        return false;
+      }
+      out.setObject(*taintedObj);
+    }
+  }
   return true;
 }
 

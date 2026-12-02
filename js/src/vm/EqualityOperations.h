@@ -16,6 +16,7 @@
 #ifndef vm_EqualityOperations_h
 #define vm_EqualityOperations_h
 
+#include "jstaint.h"        // JS::isTaintedNumber
 #include "jstypes.h"        // JS_PUBLIC_API
 #include "js/RootingAPI.h"  // JS::Handle
 #include "js/Value.h"       // JS::Value
@@ -56,7 +57,10 @@ extern bool SameValueZero(JSContext* cx, const JS::Value& v1,
  * integers too.
  */
 inline bool CanUseBitwiseCompareForStrictlyEqual(const JS::Value& v) {
-  return v.isObject() || v.isSymbol() || v.isNullOrUndefined() || v.isBoolean();
+  // Foxhound: tainted numbers compare by value, not identity.
+  return (v.isObject() || v.isSymbol() || v.isNullOrUndefined() ||
+          v.isBoolean()) &&
+         !JS::isTaintedNumber(v);
 }
 
 }  // namespace js

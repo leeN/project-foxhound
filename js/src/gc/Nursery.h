@@ -70,6 +70,7 @@ class JSONPrinter;
 class MapObject;
 class NurseryDecommitTask;
 class NurserySweepTask;
+class NumberObject;
 class SetObject;
 class JS_PUBLIC_API Sprinter;
 class WeakMapBase;
@@ -297,6 +298,12 @@ class Nursery {
 
   bool enableProfiling() const { return enableProfiling_; }
 
+  bool addNumberObjectWithNurseryMemory(NumberObject* num) {
+    MOZ_ASSERT_IF(!numberObjectsWithNurseryMemory_.empty(),
+                  numberObjectsWithNurseryMemory_.back() != num);
+    return numberObjectsWithNurseryMemory_.append(num);
+  }
+
   bool addStringWithNurseryMemory(JSString* str) {
     MOZ_ASSERT_IF(!stringsWithNurseryMemory_.empty(),
                   stringsWithNurseryMemory_.back() != str);
@@ -498,6 +505,9 @@ class Nursery {
 
   // Foxhound: we also need to sweep strings to clean up taint information
   void sweepStrings();
+  // Foxhound: free the TaintFlow of tainted Number objects that died in the
+  // nursery
+  void sweepNumberObjects();
   void traceWeakMaps(gc::TenuringTracer& trc);
   void sweepWeakMaps();
 
@@ -735,6 +745,10 @@ class Nursery {
   // to be swept after minor GC.
   using WeakMapVector = Vector<WeakMapBase*, 0, SystemAllocPolicy>;
   WeakMapVector weakMapsWithNurseryEntries_;
+  // Foxhound: Number objects allocated in the nursery; their out-of-line
+  // TaintFlow must be freed if they die in a minor GC.
+  using NumberObjectVector = Vector<NumberObject*, 0, SystemAllocPolicy>;
+  NumberObjectVector numberObjectsWithNurseryMemory_;
 
   UniquePtr<NurseryDecommitTask> decommitTask;
 

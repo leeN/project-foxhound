@@ -8764,6 +8764,13 @@ Maybe<ConstantCompareOperand>
 BytecodeEmitter::parseNodeToConstantCompareOperand(ParseNode* constant) {
   switch (constant->getKind()) {
     case ParseNodeKind::NumberExpr: {
+      // Foxhound: tainted numbers are NumberObjects, which the inlined
+      // StrictConstantEq/Ne implementations in every JIT tier would compare by
+      // type tag (always unequal). Use the generic StrictEq/StrictNe instead,
+      // whose VM and IC paths unbox tainted numbers.
+      if (true) {
+        return Nothing();
+      }
       double d = constant->as<NumericLiteral>().value();
       int32_t ival;
       if (NumberEqualsInt32(d, &ival)) {

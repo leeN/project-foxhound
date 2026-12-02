@@ -29,6 +29,7 @@
 #include <string.h>  // memmove
 #include <string_view>
 
+#include "jstaint.h"
 #include "jstypes.h"
 
 #if JS_HAS_INTL_API
@@ -38,6 +39,7 @@
 #include "builtin/String.h"
 #include "double-conversion/double-conversion.h"
 #include "frontend/ParserAtom.h"  // frontend::{ParserAtomsTable, TaggedParserAtomIndex}
+#include "gc/Nursery.h"
 #include "jit/InlinableNatives.h"
 #include "js/CharacterEncoding.h"
 #include "js/Conversions.h"
@@ -58,6 +60,7 @@
 #include "vm/JSObject.h"
 #include "vm/StaticStrings.h"
 
+#include "gc/Marking-inl.h"
 #include "vm/Compartment-inl.h"  // For js::UnwrapAndTypeCheckThis
 #include "vm/GeckoProfiler-inl.h"
 #include "vm/NativeObject-inl.h"
@@ -453,7 +456,12 @@ static bool num_parseFloat(JSContext* cx, unsigned argc, Value* vp) {
     return false;
   }
 
-  if (str->hasIndexValue()) {
+  // TaintFox: create copy of string taint to be safe in case string is
+  // affected by garbage collection
+  SafeStringTaint taint = str->taint().safeCopy();
+
+  // TaintFox: Only allow shortcut via index value for untainted strings
+  if (str->hasIndexValue() && !taint.hasTaint()) {
     args.rval().setNumber(str->getIndexValue());
     return true;
   }
@@ -464,6 +472,9 @@ static bool num_parseFloat(JSContext* cx, unsigned argc, Value* vp) {
   }
 
   double d;
+  // TaintFox: add scope around AutoCheckCannotGC because it would later
+  // interfer with creating the NumberObject
+  {
   AutoCheckCannotGC nogc;
   if (linear->hasLatin1Chars()) {
     const Latin1Char* begin = linear->latin1Chars(nogc);
@@ -480,8 +491,22 @@ static bool num_parseFloat(JSContext* cx, unsigned argc, Value* vp) {
       d = GenericNaN();
     }
   }
+  }
 
-  args.rval().setDouble(d);
+  // TaintFox: if string was tainted, propagate taint to number using NumberObj
+  if (taint.hasTaint()) {
+    // Currently gets taint from any one TaintRange in tainted string.
+    // In the future, it should get all taints.
+    NumberObject* obj =
+        NumberObject::createTainted(cx, d, taint.begin()->flow());
+    if (!obj) {
+      return false;
+    }
+    args.rval().setObject(*obj);
+  } else {
+    // Default case from original code: set number primitive
+    args.rval().setDouble(d);
+  }
   return true;
 }
 
@@ -556,6 +581,8 @@ bool js::NumberParseInt(JSContext* cx, HandleString str, int32_t radix,
   if (!linear) {
     return false;
   }
+  // Foxhound: copy the taint, creating the NumberObject below may GC.
+  SafeStringTaint taint = linear->taint().safeCopy();
 
   // Steps 2-5, 10-16.
   AutoCheckCannotGC nogc;
@@ -573,7 +600,21 @@ bool js::NumberParseInt(JSContext* cx, HandleString str, int32_t radix,
     }
   }
 
-  result.setNumber(number);
+  // TaintFox: if string was tainted, propagate taint to number using NumberObj
+  if (taint.hasTaint()) {
+    // Currently gets taint from any one TaintRange in tainted string.
+    // In the future, it should get all taints.
+    NumberObject* obj =
+        NumberObject::createTainted(cx, number, taint.begin()->flow());
+    if (!obj) {
+      return false;
+    }
+    result.setObject(*obj);
+  } else {
+    // Default case from original code: set number primitive
+    result.setNumber(number);
+  }
+
   return true;
 }
 
@@ -626,7 +667,8 @@ static bool num_parseInt(JSContext* cx, unsigned argc, Value* vp) {
 
     if (args[0].isString()) {
       JSString* str = args[0].toString();
-      if (str->hasIndexValue()) {
+      // TaintFox: Only allow shortcut via index value for untainted strings
+      if (str->hasIndexValue() && !str->taint().hasTaint()) {
         args.rval().setNumber(str->getIndexValue());
         return true;
       }
@@ -638,6 +680,10 @@ static bool num_parseInt(JSContext* cx, unsigned argc, Value* vp) {
   if (!inputString) {
     return false;
   }
+
+  // TaintFox: create copy of string taint to be safe in case string is
+  // affected by garbage collection
+  SafeStringTaint taint = inputString->taint().safeCopy();
 
   // Step 6.
   int32_t radix = 0;
@@ -659,17 +705,86 @@ static constexpr JSFunctionSpec number_functions[] = {
 
 const JSClass NumberObject::class_ = {
     "Number",
-    JSCLASS_HAS_RESERVED_SLOTS(1) | JSCLASS_HAS_CACHED_PROTO(JSProto_Number),
-    JS_NULL_CLASS_OPS,
+    JSCLASS_HAS_RESERVED_SLOTS(NumberObject::RESERVED_SLOTS) |
+        JSCLASS_HAS_CACHED_PROTO(JSProto_Number) |
+        // Foxhound: the finalizer frees the out-of-line TaintFlow of tainted
+        // numbers. Nursery-allocated objects are swept by the Nursery instead.
+        JSCLASS_BACKGROUND_FINALIZE | JSCLASS_SKIP_NURSERY_FINALIZE,
+    &NumberObject::classOps_,
     &NumberObject::classSpec_,
 };
+
+const JSClassOps NumberObject::classOps_ = {
+    nullptr,                 // addProperty
+    nullptr,                 // delProperty
+    nullptr,                 // enumerate
+    nullptr,                 // newEnumerate
+    nullptr,                 // resolve
+    nullptr,                 // mayResolve
+    NumberObject::finalize,  // finalize
+    nullptr,                 // call
+    nullptr,                 // construct
+    nullptr,                 // trace
+};
+
+void NumberObject::setTaint(const TaintFlow& taint) {
+  TaintFlow* old = getTaintFlow();
+  if (old) {
+    if (taint) {
+      *old = taint;
+      return;
+    }
+    delete old;
+    setReservedSlot(TAINT_SLOT, PrivateValue(nullptr));
+    return;
+  }
+  if (!taint) {
+    return;
+  }
+
+  // Foxhound: nursery objects are not finalized (JSCLASS_SKIP_NURSERY_FINALIZE)
+  // so the Nursery frees the TaintFlow of the ones that die young.
+  if (IsInsideNursery(this)) {
+    AutoEnterOOMUnsafeRegion oomUnsafe;
+    if (!runtimeFromMainThread()->gc.nursery().addNumberObjectWithNurseryMemory(
+            this)) {
+      oomUnsafe.crash("NumberObject::setTaint");
+    }
+  }
+  setReservedSlot(TAINT_SLOT, PrivateValue(new TaintFlow(taint)));
+}
+
+void NumberObject::finalize(JS::GCContext* gcx, JSObject* obj) {
+  // Foxhound: may run on a background thread; TaintNode refcounts are atomic.
+  delete obj->as<NumberObject>().getTaintFlow();
+}
+
+NumberObject* NumberObject::sweepAfterMinorGC(JS::GCContext* gcx,
+                                              NumberObject* obj) {
+  if (!IsForwarded(obj)) {
+    // Died in the nursery.
+    delete obj->getTaintFlow();
+    return nullptr;
+  }
+  return Forwarded(obj);
+}
 
 static bool Number(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
 
+  // TaintFox: create copy of string taint to be safe in case string is
+  // affected by garbage collection
+  SafeStringTaint taint;
+  TaintFlow numberTaint;
+  if (args.get(0).isString()) {
+    taint = args[0].toString()->taint().safeCopy();
+  } else if (isTaintedNumber(args.get(0))) {
+    numberTaint = getNumberTaint(args[0]);
+  }
+
   if (args.length() > 0) {
     // BigInt proposal section 6.2, steps 2a-c.
-    if (!ToNumeric(cx, args[0])) {
+    if (!ToNumericUnboxTainted(cx, args[0])) {
       return false;
     }
     if (args[0].isBigInt()) {
@@ -680,7 +795,22 @@ static bool Number(JSContext* cx, unsigned argc, Value* vp) {
 
   if (!args.isConstructing()) {
     if (args.length() > 0) {
-      args.rval().set(args[0]);
+
+      // Taintfox: this takes care of [Number()] without the explicit new. By
+      // default it will output a number, not a NumberObject. If a tainted
+      // string was used as an argument, we create a tainted NumberObject.
+      if (taint.hasTaint() || numberTaint) {
+        NumberObject* obj = NumberObject::createTainted(
+            cx, args[0].toNumber(),
+            numberTaint ? numberTaint : taint.begin()->flow());
+        if (!obj) {
+          return false;
+        }
+        args.rval().setObject(*obj);
+      } else {
+        // Default branch from original code
+        args.rval().set(args[0]);
+      }
     } else {
       args.rval().setInt32(0);
     }
@@ -693,7 +823,18 @@ static bool Number(JSContext* cx, unsigned argc, Value* vp) {
   }
 
   double d = args.length() > 0 ? args[0].toNumber() : 0;
-  JSObject* obj = NumberObject::create(cx, d, proto);
+
+  // Taintfox: this takes care of explicit [new Number()] if a string was used
+  // as an argument
+  JSObject* obj;
+  if (taint.hasTaint() || numberTaint) {
+    obj = NumberObject::createTainted(
+        cx, d, numberTaint ? numberTaint : taint.begin()->flow(), proto);
+  } else {
+    // Default branch from original code
+    obj = NumberObject::create(cx, d, proto);
+  }
+
   if (!obj) {
     return false;
   }
@@ -733,9 +874,16 @@ static bool num_toSource(JSContext* cx, unsigned argc, Value* vp) {
   }
 
   JSStringBuilder sb(cx);
-  if (!sb.append("(new Number(") ||
-      !NumberValueToStringBuilder(NumberValue(d), sb) || !sb.append("))")) {
-    return false;
+  // Foxhound: Hide the fact that tainted numbers are NumberObjects.
+  if (isTaintedNumber(args.thisv())) {
+    if (!NumberValueToStringBuilder(NumberValue(d), sb)) {
+      return false;
+    }
+  } else {
+    if (!sb.append("(new Number(") ||
+        !NumberValueToStringBuilder(NumberValue(d), sb) || !sb.append("))")) {
+      return false;
+    }
   }
 
   JSString* str = sb.finishString();
@@ -913,6 +1061,22 @@ static bool num_toString(JSContext* cx, unsigned argc, Value* vp) {
   if (!str) {
     return false;
   }
+
+  // TaintFox: Propagate Number Taint to String
+  if (isTaintedNumber(args.thisv())) {
+    // Atoms cannot be tainted. Atoms are created for ints<6bit and other
+    // common strings. If we are dealing with an Atom, wrap it inside a
+    // dependent String, which can be tainted.
+    if (str->isAtom()) {
+      str = NewDependentString(cx, str, 0, str->length());
+      if (!str) {
+        return false;
+      }
+    }
+    SafeStringTaint newTaint(getNumberTaint(args.thisv()),str->length());
+    str->setTaint(cx, newTaint);
+  }
+
   args.rval().setString(str);
   return true;
 }
@@ -1352,6 +1516,66 @@ static constexpr JSFunctionSpec number_methods[] = {
     JS_FS_END,
 };
 
+static bool num_taint_getter(JSContext* cx, unsigned argc, Value* vp)
+{
+  CallArgs args = CallArgsFromVp(argc, vp);
+  args.rval().setNull();
+
+  // This will be the case for unboxed integers. In that case just return null.
+  if (!args.thisv().isObject()) {
+    return true;
+  }
+
+  RootedObject number(cx, &args.thisv().toObject());
+  if (!number->is<NumberObject>()) {
+    return true;
+  }
+
+  // Return, if number is not tainted
+  if (!number->as<NumberObject>().isTainted()) {
+    return true;
+  }
+
+  const TaintFlow& taint = number->as<NumberObject>().taint();
+
+  RootedObject taint_obj(cx, JS_NewObject(cx, nullptr));
+  if (!getTaintFlowObject(cx, taint, taint_obj)) {
+    return false;
+  }
+
+  args.rval().setObject(*taint_obj);
+  return true;
+}
+
+/* TaintFox: Add |taint| property. */
+static const
+JSPropertySpec number_taint_properties[] = {
+  JS_PSG("taint", num_taint_getter, JSPROP_PERMANENT),
+  JS_PS_END
+};
+
+// TaintFox: taint numbers manually using this method.
+bool
+js::Number_tainted(JSContext* cx, unsigned argc, Value* vp)
+{
+  CallArgs args = CallArgsFromVp(argc, vp);
+
+  double d;
+  if (!ToNumber(cx, args.get(0), &d)) {
+    return false;
+  }
+  TaintOperation op("manual taint source", { taintarg(cx, d) });
+  op.setSource();
+  JSObject* number = NumberObject::createTainted(cx, d, TaintFlow(op));
+  if (!number) {
+    return false;
+  }
+
+  args.rval().setObject(*number);
+
+  return true;
+}
+
 bool js::IsInteger(double d) {
   return std::isfinite(d) && JS::ToInteger(d) == d;
 }
@@ -1361,6 +1585,7 @@ static constexpr JSFunctionSpec number_static_methods[] = {
     JS_SELF_HOSTED_FN("isInteger", "Number_isInteger", 1, 0),
     JS_SELF_HOSTED_FN("isNaN", "Number_isNaN", 1, 0),
     JS_SELF_HOSTED_FN("isSafeInteger", "Number_isSafeInteger", 1, 0),
+    JS_FN("tainted", Number_tainted, 1, 0),
     JS_FS_END,
 };
 
@@ -1527,7 +1752,7 @@ const ClassSpec NumberObject::classSpec_ = {
     number_static_methods,
     number_static_properties,
     number_methods,
-    nullptr,
+    number_taint_properties,
     NumberClassFinish,
 };
 
@@ -2022,7 +2247,7 @@ bool js::ToNumericSlow(JSContext* cx, MutableHandleValue vp) {
   MOZ_ASSERT(!vp.isNumeric());
 
   // Step 1.
-  if (!vp.isPrimitive()) {
+  if (!vp.isPrimitive() && !isTaintedNumber(vp)) {
     if (!ToPrimitive(cx, JSTYPE_NUMBER, vp)) {
       return false;
     }
@@ -2156,7 +2381,7 @@ bool js::ToInt32OrBigIntSlow(JSContext* cx, MutableHandleValue vp) {
     return true;
   }
 
-  if (!ToNumeric(cx, vp)) {
+  if (!ToNumericUnboxTainted(cx, vp)) {
     return false;
   }
 

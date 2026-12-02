@@ -31,6 +31,7 @@
 #include "util/Poison.h"
 #include "vm/JSONPrinter.h"
 #include "vm/Logging.h"
+#include "vm/NumberObject.h"
 #include "vm/Realm.h"
 #include "vm/Time.h"
 
@@ -40,6 +41,7 @@
 #include "gc/StableCellHasher-inl.h"
 #include "gc/StoreBuffer-inl.h"
 #include "vm/GeckoProfiler-inl.h"
+#include "vm/NumberObject-inl.h"
 
 using namespace js;
 using namespace js::gc;
@@ -2059,6 +2061,7 @@ void js::Nursery::sweep() {
 
   // Foxhound: clean up strings (mostly taint)
   sweepStrings();
+  sweepNumberObjects();
   sweepWeakMaps();
 
   runtime()->caches().sweepAfterMinorGC(&trc);
@@ -2603,6 +2606,23 @@ void js::Nursery::sweepStrings() {
     JSString::sweepAfterMinorGC(gcx, str);
   }
   stringsWithNurseryMemory_.clearAndFree();
+}
+
+void js::Nursery::sweepNumberObjects() {
+  auto* gcx = runtime()->gcContext();
+  NumberObjectVector objs;
+  std::swap(numberObjectsWithNurseryMemory_, objs);
+  AutoEnterOOMUnsafeRegion oomUnsafe;
+  for (auto* obj : objs) {
+    // Dead objects have their TaintFlow freed. With semispace collection a
+    // survivor can be moved to the other nursery half; keep tracking it.
+    NumberObject* moved = NumberObject::sweepAfterMinorGC(gcx, obj);
+    if (moved && IsInsideNursery(moved)) {
+      if (!numberObjectsWithNurseryMemory_.append(moved)) {
+        oomUnsafe.crash("sweepNumberObjects");
+      }
+    }
+  }
 }
 
 void Nursery::traceWeakMaps(TenuringTracer& trc) {
