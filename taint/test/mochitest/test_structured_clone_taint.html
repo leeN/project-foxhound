@@ -55,9 +55,49 @@
         });
       }
 
+      function numberSource(n) {
+        const sources = n?.taint?.sources;
+        return sources?.length === 1 ? sources[0].operation : undefined;
+      }
+
+      // Tainted numbers are boxed internally; the clone must give back a
+      // tainted value that script still sees as a number.
+      function testNumberClone() {
+        const n = structuredClone(Number.tainted(42));
+        is(typeof n, "number", "cloned tainted number keeps typeof number");
+        ok(n === 42, "cloned tainted number compares equal to its value");
+        is(numberSource(n), "manual taint source", "cloned number keeps its source");
+
+        const obj = structuredClone({ w: Number.tainted(7), list: [Number.tainted(1), 2] });
+        is(typeof obj.w, "number", "nested tainted number keeps typeof number");
+        is(numberSource(obj.w), "manual taint source", "nested number keeps its source");
+        is(numberSource(obj.list[0]), "manual taint source", "number in array keeps its source");
+        is(obj.list[1], 2, "untainted number in array round-trips");
+
+        const plain = structuredClone(new Number(3));
+        is(typeof plain, "object", "untainted Number object stays an object");
+      }
+
+      function testPostMessageNumber() {
+        return new Promise((resolve) => {
+          window.addEventListener("message", function handler(event) {
+            if (event.data?.kind === "num") {
+              window.removeEventListener("message", handler);
+              is(typeof event.data.value, "number", "posted tainted number keeps typeof number");
+              ok(event.data.value === 1366, "posted tainted number keeps its value");
+              ok(event.data.value.taint?.sources?.length > 0, "posted tainted number keeps taint");
+              resolve();
+            }
+          }, false);
+          window.postMessage({ kind: "num", value: Number.tainted(1366) });
+        });
+      }
+
       async function startTest() {
         testStructuredCloneGlobal();
+        testNumberClone();
         await testPostMessage();
+        await testPostMessageNumber();
         SimpleTest.finish();
       }
     </script>

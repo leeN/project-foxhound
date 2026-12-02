@@ -40,6 +40,7 @@
 #include <memory>
 #include <utility>
 
+#include "jstaint.h"
 #include "Taint.h"  // Foxhound: StringTaint / TaintRange / TaintFlow / ...
 
 #include "builtin/DataViewObject.h"
@@ -77,6 +78,7 @@
 #include "vm/JSContext-inl.h"
 #include "vm/JSObject-inl.h"
 #include "vm/NativeObject-inl.h"
+#include "vm/NumberObject-inl.h"
 #include "vm/ObjectOperations-inl.h"
 #include "vm/Realm-inl.h"
 #include "vm/StringType-inl.h"
@@ -158,6 +160,9 @@ enum StructuredDataType : uint32_t {
   // not renumber any existing tag or invalidate previously persisted data;
   // untainted strings never emit it.
   SCTAG_TAINT,
+
+  // Foxhound: a tainted number: <tag, 0> followed by the double and its flow.
+  SCTAG_TAINTED_NUMBER_OBJECT,
 
   SCTAG_TYPED_ARRAY_V1_MIN = 0xFFFF0100,
   SCTAG_TYPED_ARRAY_V1_INT8 = SCTAG_TYPED_ARRAY_V1_MIN + Scalar::Int8,
@@ -2380,6 +2385,12 @@ bool JSStructuredCloneWriter::startWrite(HandleValue v) {
     case ESClass::Array:
       return traverseObject(obj, cls);
     case ESClass::Number: {
+      if (JS::isTaintedNumber(v)) {
+        NumberObject& num = obj->as<NumberObject>();
+        return out.writePair(SCTAG_TAINTED_NUMBER_OBJECT, 0) &&
+               out.writeDouble(num.unbox()) &&
+               WriteScTaintFlow(out, num.taint());
+      }
       RootedValue unboxed(context());
       if (!Unbox(context(), obj, &unboxed)) {
         return false;
@@ -3446,6 +3457,20 @@ bool JSStructuredCloneReader::startReadUnchecked(
       if (!PrimitiveToObject(context(), vp)) {
         return false;
       }
+      break;
+    }
+
+    case SCTAG_TAINTED_NUMBER_OBJECT: {
+      double d;
+      TaintFlow flow;
+      if (!in.readDouble(&d) || !ReadScTaintFlow(in, &flow)) {
+        return false;
+      }
+      NumberObject* num = NumberObject::createTainted(context(), d, flow);
+      if (!num) {
+        return false;
+      }
+      vp.setObject(*num);
       break;
     }
 

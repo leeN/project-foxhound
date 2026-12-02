@@ -12,6 +12,7 @@
 #include <stddef.h>
 
 #include "jsfriendapi.h"
+#include "jstaint.h"
 
 #include "debugger/DebugAPI.h"
 #include "gc/GC.h"
@@ -33,6 +34,7 @@
 #include "gc/Marking-inl.h"
 #include "gc/WeakMap-inl.h"
 #include "vm/JSObject-inl.h"
+#include "vm/NumberObject-inl.h"
 #include "vm/Realm-inl.h"
 #include "vm/StringType-inl.h"
 
@@ -370,6 +372,19 @@ bool Compartment::wrap(JSContext* cx, MutableHandleObject obj) {
   // Anything we're wrapping has already escaped into script, so must have
   // been unmarked-gray at some point in the past.
   JS::AssertObjectIsNotGray(obj);
+
+  // Foxhound: tainted numbers stand in for primitives, so copy them into this
+  // compartment instead of wrapping them.
+  if (obj->compartment() != this && JS::isTaintedNumber(ObjectValue(*obj))) {
+    NumberObject& num = obj->as<NumberObject>();
+    NumberObject* copy =
+        NumberObject::createTainted(cx, num.unbox(), num.taint());
+    if (!copy) {
+      return false;
+    }
+    obj.set(copy);
+    return true;
+  }
 
   // The passed object may already be wrapped, or may fit a number of special
   // cases that we need to check for and manually correct.
