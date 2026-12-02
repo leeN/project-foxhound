@@ -28,6 +28,7 @@
 #endif
 #include <type_traits>
 
+#include "jstaint.h"
 #include "jstypes.h"
 
 #include "builtin/Array.h"
@@ -511,7 +512,9 @@ class TypedArrayObjectTemplate {
     MOZ_ASSERT(args.isConstructing());
 
     // Steps 5 and 6.c.
-    if (args.length() == 0 || !args[0].isObject()) {
+    // Foxhound: a tainted number argument is a length, like the primitive.
+    if (args.length() == 0 || !args[0].isObject() ||
+        JS::isTaintedNumber(args[0])) {
       // Step 6.c.ii.
       uint64_t len;
       if (!ToIndex(cx, args.get(0), JSMSG_BAD_ARRAY_LENGTH, &len)) {

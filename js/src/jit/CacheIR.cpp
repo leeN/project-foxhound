@@ -12412,6 +12412,7 @@ InlinableNativeIRGenerator::tryAttachTypedArrayConstructorFromArray() {
   ObjOperandId calleeId = emitNativeCalleeGuard(argcId);
 
   ValOperandId arg0Id = loadArgument(calleeId, ArgumentKind::Arg0);
+  writer.guardIsNotNumberObject(arg0Id);
   ObjOperandId objId = writer.guardToObject(arg0Id);
 
   writer.guardIsNotArrayBufferMaybeShared(objId);
@@ -12434,6 +12435,11 @@ AttachDecision InlinableNativeIRGenerator::tryAttachTypedArrayConstructor() {
 
   if (argsLength() == 0 || arg(0).isInt32()) {
     return tryAttachTypedArrayConstructorFromLength();
+  }
+
+  // Foxhound: tainted numbers are lengths, not array-likes.
+  if (IsNumberObjectValue(arg(0))) {
+    return AttachDecision::NoAction;
   }
 
   if (arg(0).isObject()) {

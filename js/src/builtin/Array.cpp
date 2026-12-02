@@ -5273,6 +5273,11 @@ static inline bool ArrayConstructorImpl(JSContext* cx, CallArgs& args,
     }
   }
 
+  // Foxhound: a tainted number argument is a length, like the primitive.
+  if (args.length() == 1 && JS::isTaintedNumber(args[0])) {
+    args[0].setNumber(args[0].toObject().as<NumberObject>().unbox());
+  }
+
   if (args.length() != 1 || !args[0].isNumber()) {
     return ArrayFromCallArgs(cx, args, proto);
   }
