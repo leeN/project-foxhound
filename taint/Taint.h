@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 #include <array>
+#include <unordered_set>
 #include <atomic>
 #include <string_view>
 
@@ -28,6 +29,12 @@
 #include "json.hpp"
 
 using json = nlohmann::json;
+
+// Forward Declarations
+class TaintNode;
+class BinaryTaintNode;
+class TaintFlow;
+class TaintNodeBase;
 
 /*
  * How to taint:
@@ -102,6 +109,15 @@ class TaintLocation {
   const TaintMd5& scriptHash() const { return scriptHash_; }
   const std::u16string& function() const { return function_; }
 
+  bool operator==(const TaintLocation& other) const {
+    return (filename_ == other.filename_) && (line_ == other.line_) &&
+           (pos_ == other.pos_) && (next_line_ == other.next_line_) &&
+           (next_pos_ == other.next_pos_) &&
+           (scriptStartLine_ == other.scriptStartLine_) &&
+           (scriptHash_ == other.scriptHash_) &&
+           (function_ == other.function_);
+  }
+
  private:
   std::u16string filename_;
   uint32_t line_;
@@ -155,6 +171,11 @@ class TaintOperation {
 
   static void dump(const TaintOperation& op);
 
+  bool operator==(const TaintOperation& other) const {
+    return (name_ == other.name_) && (arguments_ == other.arguments_) &&
+           (source_ == other.source_) && (location_ == other.location_);
+  }
+
  private:
   // The operation name is owned by this instance. It will be copied from the
   // argument string during construction.
@@ -182,19 +203,92 @@ class TaintOperation {
  * integrated into other engines) we are implementing our own reference counting
  * here.
  */
-class TaintNode {
- public:
-  // Constructing a taint node sets the initial reference count to 1.
-  // Constructs an intermediate node.
-  TaintNode(TaintNode* parent, const TaintOperation& operation);
-  // Constructs a root node.
-  explicit TaintNode(const TaintOperation& operation);
+// The following are all hash implementations required to use TaintOperation
+// in a std::unordered_set
+namespace std {
+template <>
+struct hash<TaintMd5> {
+  size_t operator()(const TaintMd5& digest) const {
+    size_t h = 0;
+    size_t i = 0;
+    for (const auto& byte : digest) {
+      h = h ^ (hash<unsigned char>()(byte) << i);
+      i++;
+    }
+    return h;
+  }
+};
 
-  // Constructing a taint node sets the initial reference count to 1.
-  // Constructs an intermediate node.
-  TaintNode(TaintNode* parent, TaintOperation&& operation) noexcept;
-  // Constructs a root node.
-  explicit TaintNode(TaintOperation&& operation) noexcept;
+template <>
+struct hash<TaintLocation> {
+  size_t operator()(const TaintLocation& p) const {
+    size_t h1 = hash<std::u16string>()(p.filename());
+    h1 = h1 ^ (hash<uint32_t>()(p.line()) << 1);
+    h1 = h1 ^ (hash<uint32_t>()(p.pos()) << 2);
+    h1 = h1 ^ (hash<uint32_t>()(p.next_line()) << 3);
+    h1 = h1 ^ (hash<uint32_t>()(p.next_pos()) << 4);
+    h1 = h1 ^ (hash<uint32_t>()(p.scriptStartLine()) << 5);
+    h1 = h1 ^ (hash<TaintMd5>()(p.scriptHash()) << 6);
+    h1 = h1 ^ (hash<std::u16string>()(p.function()) << 7);
+    return h1;
+  }
+};
+
+template <>
+struct hash<std::vector<std::u16string>> {
+  size_t operator()(const std::vector<std::u16string>& v) const {
+    size_t h = 0;
+    size_t i = 0;
+    for (const auto& s : v) {
+      h = h ^ (hash<std::u16string>()(s) << i);
+      i++;
+    }
+    return h;
+  }
+};
+
+template <>
+struct hash<TaintOperation> {
+  size_t operator()(const TaintOperation& p) const {
+    size_t h1 = hash<std::string>()(p.name());
+    h1 = h1 ^ (hash<std::vector<std::u16string>>()(p.arguments()) << 1);
+    h1 = h1 ^ (hash<bool>()(p.isSource()) << 2);
+    h1 = h1 ^ (hash<TaintLocation>()(p.location()) << 3);
+    return h1;
+  }
+};
+}  // namespace std
+
+// Base class to visit all nodes of a TaintFlow
+class TaintNodeVisitor {
+ public:
+  virtual ~TaintNodeVisitor() = default;
+  virtual bool visit(TaintNode& node) = 0;
+  virtual bool visit(BinaryTaintNode& node) = 0;
+};
+
+// Concrete implementation to collect unique sources in a TaintFlow
+class TaintNodeSourceCollector : public TaintNodeVisitor {
+ public:
+  TaintNodeSourceCollector() = default;
+
+  bool visit(TaintNode& node) override;
+  bool visit(BinaryTaintNode& node) override;
+
+  // Use an unordered set to prevent duplication of same sources
+  std::unordered_set<TaintOperation>& getSources() { return sources_; }
+
+ private:
+  bool visitBase(TaintNodeBase& node);
+
+  std::unordered_set<TaintOperation> sources_;
+  std::unordered_set<TaintNodeBase*> visited_;
+};
+
+class TaintNodeBase {
+ public:
+  explicit TaintNodeBase(const TaintOperation& operation);
+  explicit TaintNodeBase(TaintOperation&& operation) noexcept;
 
   // Increments the reference count of this object by one.
   void addref();
@@ -203,20 +297,23 @@ class TaintNode {
   // count drops to zero then this instance will be destroyed.
   void release();
 
-  // Returns the parent node of this node or nullptr if this is a root node.
-  TaintNode* parent() { return parent_; }
+  // Returns the (first) parent node of this node or nullptr if this is a root
+  // node.
+  virtual TaintNodeBase* parent() = 0;
+
+  virtual void accept(TaintNodeVisitor& visitor) = 0;
+
+  // Returns this node as a single-parent TaintNode, or nullptr if it is not
+  // one (we build without RTTI, so no dynamic_cast).
+  virtual TaintNode* asUnary() { return nullptr; }
 
   // Returns the operation associated with this taint node.
   const TaintOperation& operation() const { return operation_; }
 
- private:
+ protected:
   // Prevent clients from deleting us. TaintNodes can only be destroyed
   // through release().
-  ~TaintNode();
-
-  // A node takes care of correctly addref()ing and release()ing its parent
-  // node.
-  TaintNode* parent_;
+  virtual ~TaintNodeBase() = default;
 
   std::atomic_uint32_t refcount_;
 
@@ -225,8 +322,65 @@ class TaintNode {
 
   // TaintNodes aren't supposed to be copied or assigned to (that's why we
   // refcount them), so these operations are unavailable.
-  TaintNode(const TaintNode& other) = delete;
-  TaintNode& operator=(const TaintNode& other) = delete;
+  TaintNodeBase(const TaintNodeBase& other) = delete;
+  TaintNodeBase& operator=(const TaintNodeBase& other) = delete;
+};
+
+// A TaintNode has a single parent, mostly used to model unary operations
+// e.g. most string operations
+class TaintNode : public TaintNodeBase {
+ public:
+  // Constructing a taint node sets the initial reference count to 1.
+  // Constructs an intermediate node.
+  TaintNode(TaintNodeBase* parent, const TaintOperation& operation);
+  // Constructs a root node.
+  explicit TaintNode(const TaintOperation& operation);
+
+  // Constructing a taint node sets the initial reference count to 1.
+  // Constructs an intermediate node.
+  TaintNode(TaintNodeBase* parent, TaintOperation&& operation) noexcept;
+  // Constructs a root node.
+  explicit TaintNode(TaintOperation&& operation) noexcept;
+
+  // Returns the parent node of this node or nullptr if this is a root node.
+  TaintNodeBase* parent() override { return parent_; }
+
+  void accept(TaintNodeVisitor& visitor) override;
+
+  TaintNode* asUnary() override { return this; }
+
+ private:
+  ~TaintNode() override;
+
+  // A node takes care of correctly addref()ing and release()ing its parent
+  // node.
+  TaintNodeBase* parent_;
+};
+
+// A BinaryTaintNode has two parents, common for all numeric operations
+class BinaryTaintNode : public TaintNodeBase {
+ public:
+  // Constructing a taint node sets the initial reference count to 1.
+  BinaryTaintNode(TaintNodeBase* p1, TaintNodeBase* p2,
+                  const TaintOperation& operation);
+  BinaryTaintNode(TaintNodeBase* p1, TaintNodeBase* p2,
+                  TaintOperation&& operation) noexcept;
+
+  // Always return the first parent
+  TaintNodeBase* parent() override { return parent1_; }
+
+  void accept(TaintNodeVisitor& visitor) override;
+
+  TaintNodeBase* parent1() { return parent1_; }
+  TaintNodeBase* parent2() { return parent2_; }
+
+ private:
+  ~BinaryTaintNode() override;
+
+  // A node takes care of correctly addref()ing and release()ing its parent
+  // nodes.
+  TaintNodeBase* parent1_;
+  TaintNodeBase* parent2_;
 };
 
 /*
@@ -271,23 +425,27 @@ class TaintFlow {
  private:
   // Iterate over the nodes in this flow.
   //
+  // Note: In the presence of binary nodes, the iterator will only visit the
+  // first parent in each case. Use getSources() / accept() to walk the full
+  // graph.
+  //
   // Note: The iterator does not increment the reference count. Instead, the
   // caller must ensure that the TaintFlow instance is alive during the
   // lifetime of any iterator instance.
   class Iterator {
    public:
-    explicit Iterator(TaintNode* head);
+    explicit Iterator(TaintNodeBase* head);
     Iterator();
 
     Iterator(const Iterator& other);
 
     Iterator& operator++();
-    TaintNode& operator*() const;
+    TaintNodeBase& operator*() const;
     bool operator==(const Iterator& other) const;
     bool operator!=(const Iterator& other) const;
 
    private:
-    TaintNode* current_;
+    TaintNodeBase* current_;
   };
 
  public:
@@ -298,7 +456,7 @@ class TaintFlow {
   // *not* increment its refcount.
   // This is usually what the caller wants:
   //    TaintFlow flow(new TaintNode(...));
-  explicit TaintFlow(TaintNode* head);
+  explicit TaintFlow(TaintNodeBase* head);
 
   // Construct a new taint flow from the provided taint source.
   explicit TaintFlow(const TaintOperation& source);
@@ -317,7 +475,7 @@ class TaintFlow {
   TaintFlow& operator=(const TaintFlow& other);
 
   // Returns the head of this flow, i.e. the newest node in the path.
-  TaintNode* head() const { return head_; }
+  TaintNodeBase* head() const { return head_; }
 
   // Returns the source of this taint flow.
   const TaintOperation& source() const;
@@ -348,6 +506,11 @@ class TaintFlow {
   static TaintFlow extend(const TaintFlow& flow,
                           const TaintOperation& operation);
 
+  // Combine two taint flows into a new flow whose head is a node recording
+  // |operation| with both flows as parents (used by binary number ops).
+  static TaintFlow append(const TaintFlow& first, const TaintFlow& second,
+                          const TaintOperation& operation);
+
   // Append two taint flows together
   static TaintFlow append(const TaintFlow& first, const TaintFlow& second);
 
@@ -362,9 +525,12 @@ class TaintFlow {
 
   static const TaintFlow& getEmptyTaintFlow();
 
+  // Traverse the entire TaintFlow graph and extract unique sources
+  std::unordered_set<TaintOperation> getSources() const;
+
  private:
   // Last (newest) node of this flow.
-  TaintNode* head_;
+  TaintNodeBase* head_;
 
   static TaintFlow empty_flow_;
 };

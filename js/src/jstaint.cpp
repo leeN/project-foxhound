@@ -585,7 +585,7 @@ void JS::PrintJsonTaint(JSContext* cx, JSString* str, HandleValue location,
     json.property("end", range.end());
 
     json.beginListProperty("flow");
-    for (TaintNode& node : range.flow()) {
+    for (TaintNodeBase& node : range.flow()) {
       const TaintOperation& op = node.operation();
       json.beginObject();
       json.property("operation", op.name());

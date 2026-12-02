@@ -399,7 +399,7 @@ TEST(TaintFlow, ExtendAndAppendBuildTheExpectedChain)
   EXPECT_TRUE(flow.source().isSource());
 
   size_t depth = 0;
-  for (const TaintNode& node : flow) {
+  for (const TaintNodeBase& node : flow) {
     (void)node;
     depth++;
   }

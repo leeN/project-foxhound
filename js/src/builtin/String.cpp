@@ -203,7 +203,7 @@ str_taint_getter(JSContext* cx, unsigned argc, Value* vp)
 
     // Wrap the taint flow for the current range.
     RootedValueVector taint_flow(cx);
-    for (TaintNode& taint_node : taint_range.flow()) {
+    for (TaintNodeBase& taint_node : taint_range.flow()) {
       RootedObject node(cx, JS_NewObject(cx, nullptr));
       if (!node)
         return false;

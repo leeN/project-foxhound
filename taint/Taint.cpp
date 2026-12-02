@@ -157,33 +157,31 @@ void TaintOperation::dump(const TaintOperation& op) {
 void TaintOperation::dump(const TaintOperation& op) {}
 #endif
 
-TaintNode::TaintNode(TaintNode* parent, const TaintOperation& operation)
-    : parent_(parent), refcount_(1), operation_(operation) {
-  MOZ_COUNT_CTOR(TaintNode);
-  if (parent_) {
-    parent_->addref();
+bool TaintNodeSourceCollector::visitBase(TaintNodeBase& node) {
+  if (!visited_.insert(&node).second) {
+    return false;
   }
-}
-
-TaintNode::TaintNode(TaintNode* parent, TaintOperation&& operation) noexcept
-    : parent_(parent), refcount_(1), operation_(std::move(operation)) {
-  MOZ_COUNT_CTOR(TaintNode);
-  if (parent_) {
-    parent_->addref();
+  if (node.operation().isSource()) {
+    sources_.insert(node.operation());
   }
+  return true;
 }
 
-TaintNode::TaintNode(const TaintOperation& operation)
-    : parent_(nullptr), refcount_(1), operation_(operation) {
-  MOZ_COUNT_CTOR(TaintNode);
+bool TaintNodeSourceCollector::visit(TaintNode& node) {
+  return visitBase(node);
 }
 
-TaintNode::TaintNode(TaintOperation&& operation) noexcept
-    : parent_(nullptr), refcount_(1), operation_(std::move(operation)) {
-  MOZ_COUNT_CTOR(TaintNode);
+bool TaintNodeSourceCollector::visit(BinaryTaintNode& node) {
+  return visitBase(node);
 }
 
-void TaintNode::addref() {
+TaintNodeBase::TaintNodeBase(const TaintOperation& operation)
+    : refcount_(1), operation_(operation) {}
+
+TaintNodeBase::TaintNodeBase(TaintOperation&& operation) noexcept
+    : refcount_(1), operation_(std::move(operation)) {}
+
+void TaintNodeBase::addref() {
   // Relaxed is sufficient: taking a new reference implies the caller already
   // holds one, so no other thread can destroy the node concurrently.
   uint32_t prev = refcount_.fetch_add(1, std::memory_order_relaxed);
@@ -192,7 +190,7 @@ void TaintNode::addref() {
   }
 }
 
-void TaintNode::release() {
+void TaintNodeBase::release() {
   MOZ_ASSERT(refcount_ > 0);
 
   // The decrement and the zero test must be a single atomic operation,
@@ -205,6 +203,32 @@ void TaintNode::release() {
   }
 }
 
+TaintNode::TaintNode(TaintNodeBase* parent, const TaintOperation& operation)
+    : TaintNodeBase(operation), parent_(parent) {
+  MOZ_COUNT_CTOR(TaintNode);
+  if (parent_) {
+    parent_->addref();
+  }
+}
+
+TaintNode::TaintNode(TaintNodeBase* parent, TaintOperation&& operation) noexcept
+    : TaintNodeBase(std::move(operation)), parent_(parent) {
+  MOZ_COUNT_CTOR(TaintNode);
+  if (parent_) {
+    parent_->addref();
+  }
+}
+
+TaintNode::TaintNode(const TaintOperation& operation)
+    : TaintNodeBase(operation), parent_(nullptr) {
+  MOZ_COUNT_CTOR(TaintNode);
+}
+
+TaintNode::TaintNode(TaintOperation&& operation) noexcept
+    : TaintNodeBase(std::move(operation)), parent_(nullptr) {
+  MOZ_COUNT_CTOR(TaintNode);
+}
+
 TaintNode::~TaintNode() {
   MOZ_COUNT_DTOR(TaintNode);
   if (parent_) {
@@ -212,7 +236,69 @@ TaintNode::~TaintNode() {
   }
 }
 
-TaintFlow::Iterator::Iterator(TaintNode* head) : current_(head) {}
+void TaintNode::accept(TaintNodeVisitor& visitor) {
+  // Walk single-parent chains iteratively so long flows cannot overflow the
+  // stack; only binary nodes recurse.
+  TaintNodeBase* node = this;
+  while (node) {
+    TaintNode* unary = node->asUnary();
+    if (!unary) {
+      node->accept(visitor);
+      return;
+    }
+    if (!visitor.visit(*unary)) {
+      return;
+    }
+    node = unary->parent_;
+  }
+}
+
+BinaryTaintNode::BinaryTaintNode(TaintNodeBase* p1, TaintNodeBase* p2,
+                                 const TaintOperation& operation)
+    : TaintNodeBase(operation), parent1_(p1), parent2_(p2) {
+  MOZ_COUNT_CTOR(BinaryTaintNode);
+  if (parent1_) {
+    parent1_->addref();
+  }
+  if (parent2_) {
+    parent2_->addref();
+  }
+}
+
+BinaryTaintNode::BinaryTaintNode(TaintNodeBase* p1, TaintNodeBase* p2,
+                                 TaintOperation&& operation) noexcept
+    : TaintNodeBase(std::move(operation)), parent1_(p1), parent2_(p2) {
+  MOZ_COUNT_CTOR(BinaryTaintNode);
+  if (parent1_) {
+    parent1_->addref();
+  }
+  if (parent2_) {
+    parent2_->addref();
+  }
+}
+
+BinaryTaintNode::~BinaryTaintNode() {
+  MOZ_COUNT_DTOR(BinaryTaintNode);
+  if (parent1_) {
+    parent1_->release();
+  }
+  if (parent2_) {
+    parent2_->release();
+  }
+}
+
+void BinaryTaintNode::accept(TaintNodeVisitor& visitor) {
+  if (visitor.visit(*this)) {
+    if (parent1_) {
+      parent1_->accept(visitor);
+    }
+    if (parent2_) {
+      parent2_->accept(visitor);
+    }
+  }
+}
+
+TaintFlow::Iterator::Iterator(TaintNodeBase* head) : current_(head) {}
 
 TaintFlow::Iterator::Iterator() : current_(nullptr) {}
 
@@ -224,7 +310,7 @@ TaintFlow::Iterator& TaintFlow::Iterator::operator++() {
   return *this;
 }
 
-TaintNode& TaintFlow::Iterator::operator*() const { return *current_; }
+TaintNodeBase& TaintFlow::Iterator::operator*() const { return *current_; }
 
 bool TaintFlow::Iterator::operator==(const Iterator& other) const {
   return current_ == other.current_;
@@ -236,7 +322,7 @@ bool TaintFlow::Iterator::operator!=(const Iterator& other) const {
 
 TaintFlow::TaintFlow() : head_(nullptr) { MOZ_COUNT_CTOR(TaintFlow); }
 
-TaintFlow::TaintFlow(TaintNode* head) : head_(head) {
+TaintFlow::TaintFlow(TaintNodeBase* head) : head_(head) {
   MOZ_COUNT_CTOR(TaintFlow);
 }
 
@@ -297,7 +383,7 @@ const TaintFlow& TaintFlow::getEmptyTaintFlow() {
 }
 
 const TaintOperation& TaintFlow::source() const {
-  TaintNode* source = head_;
+  TaintNodeBase* source = head_;
   while (source->parent() != nullptr) {
     source = source->parent();
   }
@@ -306,7 +392,7 @@ const TaintOperation& TaintFlow::source() const {
 }
 
 TaintFlow& TaintFlow::extend(const TaintOperation& operation) {
-  TaintNode* newhead = new TaintNode(head_, operation);
+  TaintNodeBase* newhead = new TaintNode(head_, operation);
   if (head_) {
     head_->release();
   }
@@ -320,7 +406,7 @@ TaintFlow& TaintFlow::extend(const TaintOperation& operation) const {
 }
 
 TaintFlow& TaintFlow::extend(TaintOperation&& operation) {
-  TaintNode* newhead = new TaintNode(head_, std::move(operation));
+  TaintNodeBase* newhead = new TaintNode(head_, std::move(operation));
   if (head_) {
     head_->release();
   }
@@ -337,13 +423,36 @@ TaintFlow TaintFlow::extend(const TaintFlow& flow,
   return TaintFlow(new TaintNode(flow.head_, operation));
 }
 
+TaintFlow TaintFlow::append(const TaintFlow& first, const TaintFlow& second,
+                            const TaintOperation& operation) {
+  if (first.head_ == second.head_) {
+    return TaintFlow(new TaintNode(first.head_, operation));
+  }
+  if (!first.head_) {
+    return TaintFlow(new TaintNode(second.head_, operation));
+  }
+  if (!second.head_) {
+    return TaintFlow(new TaintNode(first.head_, operation));
+  }
+  return TaintFlow(new BinaryTaintNode(first.head_, second.head_, operation));
+}
+
+std::unordered_set<TaintOperation> TaintFlow::getSources() const {
+  if (!head_) {
+    return std::unordered_set<TaintOperation>();
+  }
+  TaintNodeSourceCollector collector;
+  head_->accept(collector);
+  return std::move(collector.getSources());
+}
+
 TaintFlow TaintFlow::append(const TaintFlow& first, const TaintFlow& second) {
   TaintFlow outFlow(first);
 
   // A vector rather than a std::stack: the latter is deque backed and
   // allocates a full chunk even for very short flows.
-  std::vector<const TaintNode*> nodes;
-  for (const TaintNode& node : second) {
+  std::vector<const TaintNodeBase*> nodes;
+  for (const TaintNodeBase& node : second) {
     nodes.push_back(&node);
   }
   for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) {
