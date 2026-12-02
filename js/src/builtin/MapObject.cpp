@@ -20,8 +20,10 @@
 #include "vm/Interpreter.h"
 #include "vm/JSContext.h"
 #include "vm/JSObject.h"
+#include "vm/NumberObject.h"
 #include "vm/SelfHosting.h"
 #include "vm/SymbolType.h"
+
 
 #include "builtin/OrderedHashTableObject-inl.h"
 #include "gc/GCContext-inl.h"
@@ -61,6 +63,17 @@ bool HashableValue::setValue(JSContext* cx, const Value& v) {
     value = NormalizeDoubleValue(v.toDouble());
   } else {
     value = v;
+  }
+
+  // Additional check to unbox if we have a tainted Number
+  // Required to fix breakage with playwright integration
+  // But only if tainted as default JavaScript behaviour is that
+  // primitive and NumberObject keys are distinct.
+  if (value.isObject() && value.toObject().is<NumberObject>()) {
+    NumberObject& number = value.toObject().as<NumberObject>();
+    if (number.taint()) {
+      value = NumberValue(number.unbox());
+    }
   }
 
   MOZ_ASSERT(value.isUndefined() || value.isNull() || value.isBoolean() ||
