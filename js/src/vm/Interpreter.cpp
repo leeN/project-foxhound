@@ -3549,6 +3549,12 @@ bool MOZ_NEVER_INLINE JS_HAZ_JSNATIVE_CALLER js::Interpret(JSContext* cx,
       int32_t i;
       if (rref.isInt32()) {
         i = rref.toInt32();
+      } else if (isTaintedNumber(rref)) {
+        // Foxhound: a tainted number discriminant behaves like its value.
+        if (!NumberEqualsInt32(rref.toObject().as<NumberObject>().unbox(),
+                               &i)) {
+          ADVANCE_AND_DISPATCH(len);
+        }
       } else {
         /* Use mozilla::NumberEqualsInt32 to treat -0 (double) as 0. */
         if (!rref.isDouble() || !NumberEqualsInt32(rref.toDouble(), &i)) {
