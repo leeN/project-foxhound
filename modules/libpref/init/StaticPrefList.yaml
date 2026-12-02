@@ -19150,6 +19150,397 @@
   value: true
   mirror: always
 
+# Foxhound: WebIDL [TaintSource] fingerprinting sources (number tainting).
+- name: tainting.source.AudioContext.baseLatency
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.AudioContext.outputLatency
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.AudioDestinationNode.maxChannelCount
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.AudioNode.numberOfInputs
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.AudioNode.numberOfOutputs
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.AudioNode.channelCount
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.BaseAudioContext.sampleRate
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.BaseAudioContext.currentTime
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.HTMLCanvasElement.toDataURL
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.HTMLElement.offsetWidth
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.HTMLElement.offsetHeight
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.History.length
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.MediaDeviceInfo.deviceId
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.MediaDeviceInfo.label
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.MediaDeviceInfo.groupId
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.MimeType.type
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.MimeType.description
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.MimeType.suffixes
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Navigator.doNotTrack
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Navigator.maxTouchPoints
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Navigator.oscpu
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Navigator.vendor
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Navigator.vendorSub
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Navigator.productSub
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Navigator.buildID
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Navigator.hardwareConcurrency
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Navigator.appCodeName
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Navigator.appName
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Navigator.appVersion
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Navigator.platform
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Navigator.userAgent
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Navigator.language
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Navigator.languages
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Plugin.description
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Plugin.filename
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Plugin.name
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Screen.availWidth
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Screen.availHeight
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Screen.width
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Screen.height
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Screen.colorDepth
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Screen.pixelDepth
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Screen.availTop
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Screen.availLeft
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.VisualViewport.offsetLeft
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.VisualViewport.offsetTop
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.VisualViewport.pageLeft
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.VisualViewport.pageTop
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.VisualViewport.width
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.VisualViewport.height
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.VisualViewport.scale
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.WebGL2RenderingContext.getParameter
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.WebGLRenderingContext.getParameter
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.WebGLShaderPrecisionFormat.rangeMin
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.WebGLShaderPrecisionFormat.rangeMax
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.WebGLShaderPrecisionFormat.precision
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.WorkerNavigator.hardwareConcurrency
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.WorkerNavigator.appCodeName
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.WorkerNavigator.appName
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.WorkerNavigator.appVersion
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.WorkerNavigator.platform
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.WorkerNavigator.userAgent
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.WorkerNavigator.product
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.WorkerNavigator.language
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.WorkerNavigator.languages
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Window.innerWidth
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Window.innerHeight
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Window.scrollX
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Window.pageXOffset
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Window.scrollY
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Window.pageYOffset
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Window.screenLeft
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Window.screenTop
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Window.screenX
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Window.screenY
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Window.outerWidth
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Window.outerHeight
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
+- name: tainting.source.Window.devicePixelRatio
+  type: RelaxedAtomicBool
+  value: true
+  mirror: always
+
 - name: tainting.source.document.referrer
   type: RelaxedAtomicBool
   value: true

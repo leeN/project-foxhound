@@ -1,0 +1,77 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Check WebIDL [TaintSource] number sources</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // Tainted numbers are boxed internally; script must still see a number.
+      function sourceOf(value) {
+        let flow = value && value.taint && value.taint.flow;
+        return flow && flow.length ? flow[flow.length - 1].operation : undefined;
+      }
+
+      const SOURCES = [
+        ["Screen.width", () => screen.width],
+        ["Screen.colorDepth", () => screen.colorDepth],
+        ["Window.innerWidth", () => window.innerWidth],
+        ["Window.devicePixelRatio", () => window.devicePixelRatio],
+        ["Navigator.hardwareConcurrency", () => navigator.hardwareConcurrency],
+        ["History.length", () => history.length],
+      ];
+
+      add_task(async function test_sources_tainted_and_transparent() {
+        for (let [name, get] of SOURCES) {
+          let v = get();
+          is(sourceOf(v), name, `${name} is a taint source`);
+          is(typeof v, "number", `${name} still has typeof number`);
+          ok(v === Number(String(v)), `${name} compares equal to its value`);
+          is(sourceOf(v + 1), name, `${name} taint survives arithmetic`);
+          is(String(v), String(Number(v)), `${name} stringifies like a number`);
+          let s = "x" + v;
+          ok(s.taint.length > 0, `${name} taint flows into strings`);
+        }
+      });
+
+      // Warm the DOM getters so Baseline/Ion inline them via JSJitInfo; the
+      // result must stay a tainted, number-typed value.
+      add_task(async function test_hot_getters() {
+        let lost = 0, wrongType = 0;
+        for (let i = 0; i < 20000; i++) {
+          let w = screen.width;
+          if (typeof w !== "number") wrongType++;
+          if (sourceOf(w) !== "Screen.width") lost++;
+        }
+        is(wrongType, 0, "hot Screen.width keeps typeof number");
+        is(lost, 0, "hot Screen.width keeps its taint");
+      });
+
+      add_task(async function test_source_pref() {
+        await SpecialPowers.pushPrefEnv({ set: [["tainting.source.Screen.width", false]] });
+        is(sourceOf(screen.width), undefined, "Screen.width untainted when its pref is off");
+        is(sourceOf(screen.height), "Screen.height", "other sources unaffected");
+        await SpecialPowers.popPrefEnv();
+        is(sourceOf(screen.width), "Screen.width", "Screen.width tainted again");
+      });
+
+      add_task(async function test_number_flow_reaches_sink() {
+        let report = new Promise(resolve => {
+          let listener = r => {
+            let sources = r.detail.str.taint.flatMap(range =>
+              (range.sources || []).concat(range.flow).map(op => op.operation));
+            if (sources.includes("Screen.width")) {
+              removeEventListener("__taintreport", listener);
+              resolve(true);
+            }
+          };
+          addEventListener("__taintreport", listener);
+        });
+        document.createElement("div").innerHTML = "<b>" + (screen.width * 2) + "</b>";
+        ok(await report, "number source reaches innerHTML sink");
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

@@ -7944,6 +7944,7 @@ def getWrapTemplateForType(
     exceptionCode,
     spiderMonkeyInterfacesAreStructs,
     isConstructorRetval=False,
+    taintSource=None
 ):
     """
     Reflect a C++ value stored in "result", of IDL type "type" into JS.  The
@@ -8023,6 +8024,17 @@ def getWrapTemplateForType(
                 exceptionCode=exceptionCode,
                 successCode=successCode,
             )
+        # Attach taint metadata to the return value if it is a source
+        if taintSource is not None:
+            taintHandler = dedent(
+                (
+                    """
+                    // Add taint source
+                    MarkTaintSource(cx, ${jsvalRef}, "%s");
+                    """
+                    % (taintSource))
+            )
+            tail = taintHandler + tail
         return ("${jsvalRef}.%s(%s);\n" % (setter, value)) + tail
 
     def wrapAndSetPtr(wrapCall, failureCode=None):
@@ -8032,16 +8044,30 @@ def getWrapTemplateForType(
         """
         if failureCode is None:
             failureCode = exceptionCode
+
+        # TaintFox: create source code for tainting wrapped return value
+        markTaintSnippet = ""
+        if taintSource is not None:
+            markTaintSnippet = dedent(
+                f"""
+                // Add taint source for wrapped value
+                MarkTaintSource(cx, args.rval(), "{taintSource}");"""
+            )
+
         return fill(
             """
             if (!${wrapCall}) {
               $*{failureCode}
             }
+
+            ${markTaintSnippet}
+
             $*{successCode}
             """,
             wrapCall=wrapCall,
             failureCode=failureCode,
             successCode=successCode,
+            markTaintSnippet=markTaintSnippet,
         )
 
     if type is None or type.isUndefined():
@@ -8463,7 +8489,7 @@ def getWrapTemplateForType(
         raise TypeError("Need to learn to wrap primitive: %s" % type)
 
 
-def wrapForType(type, descriptorProvider, templateValues):
+def wrapForType(type, descriptorProvider, templateValues, taintSource = None):
     """
     Reflect a C++ value of IDL type "type" into JS.  TemplateValues is a dict
     that should contain:
@@ -8506,6 +8532,7 @@ def wrapForType(type, descriptorProvider, templateValues):
         templateValues.get("exceptionCode", "return false;\n"),
         templateValues.get("spiderMonkeyInterfacesAreStructs", False),
         isConstructorRetval=templateValues.get("isConstructorRetval", False),
+        taintSource=taintSource
     )[0]
 
     defaultValues = {"obj": "obj"}
@@ -9254,6 +9281,10 @@ class CGPerSignatureCall(CGThing):
         self.setSlot = (
             not dontSetSlot and idlNode.isAttr() and idlNode.slotIndices is not None
         )
+
+        # Taintfox: create a label for the taint source
+        self.taintSource = GetLabelForErrorReporting(descriptor, idlNode, isConstructor) if  memberIsTaintSource(self.idlNode) else None
+
         cgThings = []
 
         deprecated = idlNode.getExtendedAttribute("Deprecated") or (
@@ -9754,7 +9785,7 @@ class CGPerSignatureCall(CGThing):
             "obj": "conversionScope" if self.setSlot else "obj",
         }
 
-        wrapCode += wrapForType(self.returnType, self.descriptor, resultTemplateValues)
+        wrapCode += wrapForType(self.returnType, self.descriptor, resultTemplateValues, self.taintSource)
 
         if self.setSlot:
             if self.idlNode.isStatic():
@@ -11261,6 +11292,11 @@ class CGSpecializedGetterCommon(CGAbstractStaticMethod):
         errorReportingLabel=None,
         additionalArg=None,
     ):
+
+        # TaintFox: Check if return value should de marked as taint source and
+        # get name for taint source if needed
+        self.taintSource = errorReportingLabel if  memberIsTaintSource(attr) else None
+
         self.nativeName = nativeName
         self.errorReportingLabel = errorReportingLabel
         self.additionalArgs = [] if additionalArg is None else [additionalArg]
@@ -11388,6 +11424,16 @@ class CGSpecializedGetterCommon(CGAbstractStaticMethod):
                     """
                 )
 
+            # Foxhound: taint the cached return value if this is a taint source
+            markTaintSnippet = ""
+            if self.taintSource is not None:
+                markTaintSnippet = dedent(
+                    f"""
+                    // Foxhound: add taint source for cached value
+                    MarkTaintSource(cx, args.rval(), "{self.taintSource}");
+                    """
+                )
+
             if self.attr.getExtendedAttribute(
                 "ReflectedHTMLAttributeReturningFrozenArray"
             ):
@@ -11414,6 +11460,7 @@ class CGSpecializedGetterCommon(CGAbstractStaticMethod):
                     MOZ_ASSERT_IF(useCachedValue, hasCachedValue);
                     if (hasCachedValue && useCachedValue) {
                       args.rval().set(cachedVal);
+                      $*{markTaintSnippet}
                       // The cached value is in the compartment of slotStorage,
                       // so wrap into the caller compartment as needed.
                       return ${maybeWrap}(cx, args.rval());
@@ -11422,6 +11469,7 @@ class CGSpecializedGetterCommon(CGAbstractStaticMethod):
                     ${clearCachedValue}(self);
 
                     """,
+                    markTaintSnippet=markTaintSnippet,
                     maybeWrap=getMaybeWrapValueFuncForType(self.attr.type),
                     clearCachedValue=MakeClearCachedValueNativeName(self.attr),
                 )
@@ -11455,6 +11503,7 @@ class CGSpecializedGetterCommon(CGAbstractStaticMethod):
                       JS::Value cachedVal = ${getReservedSlot}(slotStorage, slotIndex);
                       if (!cachedVal.isUndefined()) {
                         args.rval().set(cachedVal);
+                        $*{markTaintSnippet}
                         // The cached value is in the compartment of slotStorage,
                         // so wrap into the caller compartment as needed.
                         return ${maybeWrap}(cx, args.rval());
@@ -11463,6 +11512,7 @@ class CGSpecializedGetterCommon(CGAbstractStaticMethod):
 
                     """,
                     getReservedSlot=getReservedSlot,
+                    markTaintSnippet=markTaintSnippet,
                     maybeWrap=getMaybeWrapValueFuncForType(self.attr.type),
                 )
 
@@ -12041,6 +12091,9 @@ class CGSpecializedLenientSetter(CGSpecializedSetter):
 def memberReturnsNewObject(member):
     return member.getExtendedAttribute("NewObject") is not None
 
+def memberIsTaintSource(member):
+    # Taintfox: check if this function is marked as a taint source:
+    return member.getExtendedAttribute("TaintSource") is not None
 
 class CGMemberJITInfo(CGThing):
     """
@@ -12113,8 +12166,15 @@ class CGMemberJITInfo(CGThing):
                 name=self.descriptor.name,
                 opType=opType,
                 aliasSet=aliasSet,
-                returnType=functools.reduce(
-                    CGMemberJITInfo.getSingleReturnType, returnTypes, ""
+                # Foxhound: taint sources may box their result (tainted
+                # numbers are NumberObjects), so the JITs must not trust the
+                # IDL return type.
+                returnType=(
+                    "JSVAL_TYPE_UNKNOWN"
+                    if memberIsTaintSource(self.member)
+                    else functools.reduce(
+                        CGMemberJITInfo.getSingleReturnType, returnTypes, ""
+                    )
                 ),
                 isInfallible=toStringBool(infallible),
                 isMovable=toStringBool(movable),
@@ -19597,8 +19657,18 @@ class CGBindingRoot(CGThing):
                 for m in descriptor.interface.members
             )
 
+        def hasAtLeastOneTaintsource(descriptor):
+            return any(
+                (m.isAttr() or m.isMethod()) and m.getExtendedAttribute("TaintSource")
+                for m in descriptor.interface.members
+            )
+
         bindingHeaders["nsJSUtils.h"] = any(
             descriptorClearsPropsInSlots(d) for d in descriptors
+        )
+        
+        bindingHeaders["nsTaintingUtils.h"] = any(
+            hasAtLeastOneTaintsource(d) for d in descriptors
         )
 
         # Make sure we can sanely use binding_detail in generated code.
