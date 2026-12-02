@@ -18,6 +18,7 @@
 #include "js/experimental/BindingAllocs.h"
 #include "js/experimental/JitInfo.h"  // JSJitGetterOp, JSJitInfo
 #include "js/friend/WindowProxy.h"  // js::IsWindow, js::IsWindowProxy, js::ToWindowProxyIfWindow
+#include "jsapi.h"
 #include "jsfriendapi.h"
 #include "mozilla/Array.h"
 #include "mozilla/Assertions.h"
@@ -432,8 +433,13 @@ MOZ_ALWAYS_INLINE nsresult UnwrapNonWrapperObject(JSObject* obj, U& value) {
       obj, value, PrototypeID, PrototypeTraits<PrototypeID>::Depth, nullptr);
 }
 
+// Foxhound: tainted numbers are NumberObjects, but convert like numbers.
+MOZ_ALWAYS_INLINE bool IsObjectNotTaintedNumber(JS::Handle<JS::Value> val) {
+  return val.isObject() && !JS_IsTaintedNumber(val);
+}
+
 MOZ_ALWAYS_INLINE bool IsConvertibleToDictionary(JS::Handle<JS::Value> val) {
-  return val.isNullOrUndefined() || val.isObject();
+  return val.isNullOrUndefined() || IsObjectNotTaintedNumber(val);
 }
 
 // The items in the protoAndIfaceCache are indexed by the prototypes::id::ID,

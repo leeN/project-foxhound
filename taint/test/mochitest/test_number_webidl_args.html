@@ -1,0 +1,48 @@
+<!DOCTYPE HTML>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Tainted numbers as WebIDL arguments</title>
+    <script src="/tests/SimpleTest/SimpleTest.js"></script>
+    <link rel="stylesheet" href="/tests/SimpleTest/test.css"/>
+    <script>
+      // Tainted numbers are boxed internally. WebIDL unions and overloads must
+      // still pick their numeric member, not a dictionary or object member.
+      const t = v => Number.tainted(v);
+
+      add_task(async function test_union_numeric_member() {
+        const div = document.createElement("div");
+        document.body.appendChild(div);
+        const anim = div.animate([{ opacity: 0 }, { opacity: 1 }], t(1000));
+        is(anim.effect.getTiming().duration, 1000,
+           "(double or KeyframeAnimationOptions) picks the number");
+        anim.cancel();
+        div.remove();
+      });
+
+      add_task(async function test_numeric_arguments() {
+        const c = document.createElement("canvas");
+        c.width = t(20);
+        is(c.width, 20, "unsigned long attribute");
+        const ctx = c.getContext("2d");
+        is(ctx.createImageData(t(4), t(2)).data.length, 32, "createImageData");
+        is(new ImageData(t(3), t(1)).data.length, 12, "ImageData constructor");
+        is(new DOMPoint(t(1), t(2)).y, 2, "DOMPoint constructor");
+        is(new DOMRect(t(1), t(2), t(3), t(4)).width, 3, "DOMRect constructor");
+        is(new Blob([new Uint8Array(t(5))]).size, 5, "typed array of tainted length");
+      });
+
+      add_task(async function test_dictionary_argument() {
+        let threw = false;
+        try {
+          new Blob([], t(5));
+        } catch (e) {
+          threw = e instanceof TypeError;
+        }
+        ok(threw, "a tainted number is not a dictionary, like the primitive");
+      });
+    </script>
+  </head>
+  <body>
+  </body>
+</html>

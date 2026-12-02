@@ -10372,7 +10372,9 @@ class CGMethodCall(CGThing):
                 # also allow the unwrapping test to skip having to do codegen
                 # for the null-or-undefined case, which we already handled
                 # above.
-                caseBody.append(CGGeneric("if (%s.isObject()) {\n" % distinguishingArg))
+                caseBody.append(
+                    CGGeneric("if (IsObjectNotTaintedNumber(%s)) {\n" % distinguishingArg)
+                )
                 for sig in objectSigs:
                     caseBody.append(CGIndenter(CGGeneric("do {\n")))
                     # Indent by 4, since we need to indent further
@@ -13223,7 +13225,7 @@ def getUnionConversionTemplate(type):
         if recordObject:
             templateBody = CGList([templateBody, CGIfWrapper(recordObject, "!done")])
 
-        templateBody = CGIfWrapper(templateBody, "${val}.isObject()")
+        templateBody = CGIfWrapper(templateBody, "IsObjectNotTaintedNumber(${val})")
     else:
         templateBody = CGGeneric()
 
