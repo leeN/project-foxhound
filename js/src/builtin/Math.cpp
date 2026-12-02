@@ -18,6 +18,7 @@
 
 #include "fdlibm.h"
 #include "jsapi.h"
+#include "jstaint.h"
 #include "jstypes.h"
 
 #include "jit/InlinableNatives.h"
@@ -30,10 +31,12 @@
 #include "vm/Float16.h"
 #include "vm/Interpreter.h"
 #include "vm/JSContext.h"
+#include "vm/NumberObject.h"
 #include "vm/Realm.h"
 #include "xsum/xsum.h"
 
 #include "vm/JSObject-inl.h"
+#include "vm/NumberObject-inl.h"
 
 using namespace js;
 
@@ -49,6 +52,48 @@ using mozilla::NumberEqualsInt32;
 using mozilla::NumberEqualsInt64;
 using mozilla::PositiveInfinity;
 using mozilla::WrappingMultiply;
+
+// Foxhound: number taint propagation for Math functions.
+//
+// Tainted numbers are NumberObjects (see JS::isTaintedNumber). The JIT inlines
+// Math functions only for primitive number arguments, so tainted arguments
+// always end up in these natives.
+
+// Combined taint of all tainted number values in [begin, end): the flow of a
+// single tainted value, or binary |name| nodes joining several. Empty if no
+// value is tainted.
+static TaintFlow MathArgsTaint(const Value* begin, const Value* end,
+                               const char* name) {
+  TaintFlow flow;
+  for (const Value* v = begin; v != end; v++) {
+    if (MOZ_LIKELY(!v->isObject()) || !isTaintedNumber(*v)) {
+      continue;
+    }
+    const TaintFlow& vflow = getNumberTaint(*v);
+    flow = flow ? TaintFlow::append(flow, vflow, TaintOperation(name)) : vflow;
+  }
+  return flow;
+}
+
+static TaintFlow MathArgsTaint(const CallArgs& args, const char* name) {
+  return MathArgsTaint(args.array(), args.array() + args.length(), name);
+}
+
+// If |flow| is non-empty, replace the numeric result in |rval| with a tainted
+// NumberObject carrying |flow|.
+static bool MaybeTaintMathResult(JSContext* cx, const TaintFlow& flow,
+                                 MutableHandleValue rval) {
+  if (MOZ_LIKELY(!flow)) {
+    return true;
+  }
+  MOZ_ASSERT(rval.isNumber());
+  NumberObject* obj = NumberObject::createTainted(cx, rval.toNumber(), flow);
+  if (!obj) {
+    return false;
+  }
+  rval.setObject(*obj);
+  return true;
+}
 
 bool js::math_use_fdlibm_for_sin_cos_tan() {
   return JS::Prefs::use_fdlibm_for_sin_cos_tan();
@@ -89,6 +134,10 @@ static bool math_function(JSContext* cx, CallArgs& args) {
   // through MMathFunction.
   double z = F(x);
   args.rval().setDoubleAssumeCanonicalNaN(z);
+  // Foxhound: propagate number taint.
+  if (!MaybeTaintMathResult(cx, MathArgsTaint(args, "Math"), args.rval())) {
+    return false;
+  }
   return true;
 }
 
@@ -108,6 +157,10 @@ static bool math_abs(JSContext* cx, unsigned argc, Value* vp) {
   }
 
   args.rval().setNumberAssumeCanonicalNaN(math_abs_impl(x));
+  // Foxhound: propagate number taint.
+  if (!MaybeTaintMathResult(cx, MathArgsTaint(args, "Math.abs"), args.rval())) {
+    return false;
+  }
   return true;
 }
 
@@ -161,6 +214,10 @@ static bool math_atan2(JSContext* cx, unsigned argc, Value* vp) {
 
   double z = ecmaAtan2(y, x);
   args.rval().setDoubleAssumeCanonicalNaN(z);
+  // Foxhound: propagate number taint.
+  if (!MaybeTaintMathResult(cx, MathArgsTaint(args, "Math.atan2"), args.rval())) {
+    return false;
+  }
   return true;
 }
 
@@ -184,6 +241,10 @@ static bool math_ceil(JSContext* cx, unsigned argc, Value* vp) {
   }
 
   args.rval().setNumberAssumeCanonicalNaN(math_ceil_impl(x));
+  // Foxhound: propagate number taint.
+  if (!MaybeTaintMathResult(cx, MathArgsTaint(args, "Math.ceil"), args.rval())) {
+    return false;
+  }
   return true;
 }
 
@@ -201,6 +262,10 @@ static bool math_clz32(JSContext* cx, unsigned argc, Value* vp) {
   }
 
   args.rval().setInt32(std::countl_zero(n));
+  // Foxhound: propagate number taint.
+  if (!MaybeTaintMathResult(cx, MathArgsTaint(args, "Math.clz32"), args.rval())) {
+    return false;
+  }
   return true;
 }
 
@@ -253,6 +318,10 @@ static bool math_floor(JSContext* cx, unsigned argc, Value* vp) {
   }
 
   args.rval().setNumberAssumeCanonicalNaN(math_floor_impl(x));
+  // Foxhound: propagate number taint.
+  if (!MaybeTaintMathResult(cx, MathArgsTaint(args, "Math.floor"), args.rval())) {
+    return false;
+  }
   return true;
 }
 
@@ -267,6 +336,13 @@ bool js::math_imul_handle(JSContext* cx, HandleValue lhs, HandleValue rhs,
   }
 
   res.setInt32(WrappingMultiply(a, b));
+  // Foxhound: propagate number taint.
+  const Value operands[] = {lhs, rhs};
+  if (!MaybeTaintMathResult(
+          cx, MathArgsTaint(std::begin(operands), std::end(operands), "Math.imul"),
+          res)) {
+    return false;
+  }
   return true;
 }
 
@@ -306,7 +382,12 @@ static bool math_fround(JSContext* cx, unsigned argc, Value* vp) {
     return true;
   }
 
-  return RoundFloat32(cx, args[0], args.rval());
+  if (!RoundFloat32(cx, args[0], args.rval())) {
+    return false;
+  }
+  // Foxhound: propagate number taint.
+  return MaybeTaintMathResult(cx, MathArgsTaint(args, "Math.fround"),
+                              args.rval());
 }
 
 double js::RoundFloat16(double d) {
@@ -346,6 +427,10 @@ static bool math_f16round(JSContext* cx, unsigned argc, Value* vp) {
 
   // Steps 2-6.
   args.rval().setDoubleAssumeCanonicalNaN(RoundFloat16(d));
+  // Foxhound: propagate number taint.
+  if (!MaybeTaintMathResult(cx, MathArgsTaint(args, "Math.f16round"), args.rval())) {
+    return false;
+  }
   return true;
 }
 
@@ -372,6 +457,7 @@ double js::math_max_impl(double x, double y) {
 bool js::math_max(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
 
+  mozilla::Maybe<unsigned> winner;
   double maxval = NegativeInfinity<double>();
   for (unsigned i = 0; i < args.length(); i++) {
     double x;
@@ -379,8 +465,19 @@ bool js::math_max(JSContext* cx, unsigned argc, Value* vp) {
       return false;
     }
     maxval = math_max_impl(x, maxval);
+    // Foxhound: the result carries the taint of the argument that produced
+    // it (the last one equal to the running result).
+    if (maxval == x) {
+      winner = mozilla::Some(i);
+    }
   }
   args.rval().setNumberAssumeCanonicalNaN(maxval);
+  // Foxhound: propagate number taint.
+  if (winner && isTaintedNumber(args[*winner])) {
+    if (!MaybeTaintMathResult(cx, getNumberTaint(args[*winner]), args.rval())) {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -397,6 +494,7 @@ double js::math_min_impl(double x, double y) {
 bool js::math_min(JSContext* cx, unsigned argc, Value* vp) {
   CallArgs args = CallArgsFromVp(argc, vp);
 
+  mozilla::Maybe<unsigned> winner;
   double minval = PositiveInfinity<double>();
   for (unsigned i = 0; i < args.length(); i++) {
     double x;
@@ -404,8 +502,19 @@ bool js::math_min(JSContext* cx, unsigned argc, Value* vp) {
       return false;
     }
     minval = math_min_impl(x, minval);
+    // Foxhound: the result carries the taint of the argument that produced
+    // it (the last one equal to the running result).
+    if (minval == x) {
+      winner = mozilla::Some(i);
+    }
   }
   args.rval().setNumberAssumeCanonicalNaN(minval);
+  // Foxhound: propagate number taint.
+  if (winner && isTaintedNumber(args[*winner])) {
+    if (!MaybeTaintMathResult(cx, getNumberTaint(args[*winner]), args.rval())) {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -527,6 +636,10 @@ static bool math_pow(JSContext* cx, unsigned argc, Value* vp) {
 
   double z = ecmaPow(x, y);
   args.rval().setNumberAssumeCanonicalNaN(z);
+  // Foxhound: propagate number taint.
+  if (!MaybeTaintMathResult(cx, MathArgsTaint(args, "Math.pow"), args.rval())) {
+    return false;
+  }
   return true;
 }
 
@@ -591,6 +704,10 @@ static bool math_round(JSContext* cx, unsigned argc, Value* vp) {
   }
 
   args.rval().setNumberAssumeCanonicalNaN(math_round_impl(x));
+  // Foxhound: propagate number taint.
+  if (!MaybeTaintMathResult(cx, MathArgsTaint(args, "Math.round"), args.rval())) {
+    return false;
+  }
   return true;
 }
 
@@ -805,6 +922,10 @@ bool js::math_hypot_handle(JSContext* cx, HandleValueArray args,
 
     double result = ecmaHypot(x, y);
     res.setDoubleAssumeCanonicalNaN(result);
+    // Foxhound: propagate number taint.
+    if (!MaybeTaintMathResult(cx, MathArgsTaint(args.begin(), args.begin() + args.length(), "Math.hypot"), res)) {
+      return false;
+    }
     return true;
   }
 
@@ -833,6 +954,10 @@ bool js::math_hypot_handle(JSContext* cx, HandleValueArray args,
                   : isNaN    ? GenericNaN()
                              : scale * std::sqrt(sumsq);
   res.setDoubleAssumeCanonicalNaN(result);
+  // Foxhound: propagate number taint.
+  if (!MaybeTaintMathResult(cx, MathArgsTaint(args.begin(), args.begin() + args.length(), "Math.hypot"), res)) {
+    return false;
+  }
   return true;
 }
 
@@ -855,6 +980,10 @@ bool js::math_trunc(JSContext* cx, unsigned argc, Value* vp) {
   }
 
   args.rval().setNumberAssumeCanonicalNaN(math_trunc_impl(x));
+  // Foxhound: propagate number taint.
+  if (!MaybeTaintMathResult(cx, MathArgsTaint(args, "Math.trunc"), args.rval())) {
+    return false;
+  }
   return true;
 }
 
@@ -881,6 +1010,10 @@ static bool math_sign(JSContext* cx, unsigned argc, Value* vp) {
   }
 
   args.rval().setNumberAssumeCanonicalNaN(math_sign_impl(x));
+  // Foxhound: propagate number taint.
+  if (!MaybeTaintMathResult(cx, MathArgsTaint(args, "Math.sign"), args.rval())) {
+    return false;
+  }
   return true;
 }
 
