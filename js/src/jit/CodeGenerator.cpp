@@ -13900,6 +13900,11 @@ static void AllocateThinOrFatInlineString(MacroAssembler& masm, Register output,
   masm.storePtr(ImmPtr(nullptr), Address(output, JSString::offsetOfTaint()));
 }
 
+// Foxhound: the SIMD fast path in ConcatInlineString hardcodes upstream's
+// inline string capacities, which Foxhound enlarges (see NUM_INLINE_CHARS_* in
+// vm/StringType.h), so it stays disabled.
+#define FOXHOUND_CONCAT_INLINE_FAST_PATH 0
+
 static void ConcatInlineString(MacroAssembler& masm, Register lhs, Register rhs,
                                Register output, Register andedFlags,
                                Register temp2, Register temp3,
@@ -13930,7 +13935,8 @@ static void ConcatInlineString(MacroAssembler& masm, Register lhs, Register rhs,
   // Load chars pointer in temp2.
   masm.loadInlineStringCharsForStore(output, temp2);
 
-#if defined(JS_64BIT) && defined(ENABLE_WASM_SIMD)
+#if FOXHOUND_CONCAT_INLINE_FAST_PATH && defined(JS_64BIT) && \
+    defined(ENABLE_WASM_SIMD)
   Label fastPath, done;
   masm.branchTest32(Assembler::NonZero, andedFlags,
                     Imm32(StringFlags::INLINE_CHARS_BIT), &fastPath);
@@ -13959,7 +13965,8 @@ static void ConcatInlineString(MacroAssembler& masm, Register lhs, Register rhs,
   // 16 bytes, so while it's possible to write a faster version for 32-bit,
   // we elect to just leave 32-bit platforms behind with a little bit slower
   // string copying.
-#if defined(JS_64BIT) && defined(ENABLE_WASM_SIMD)
+#if FOXHOUND_CONCAT_INLINE_FAST_PATH && defined(JS_64BIT) && \
+    defined(ENABLE_WASM_SIMD)
   masm.jump(&done);
   masm.bind(&fastPath);
 
