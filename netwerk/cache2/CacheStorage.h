@@ -5,10 +5,9 @@
 #ifndef CacheStorage_h_
 #define CacheStorage_h_
 
-#include "nsICacheStorage.h"
 #include "CacheEntry.h"
 #include "LoadContextInfo.h"
-
+#include "nsICacheStorage.h"
 #include "nsILoadContextInfo.h"
 #include "nsTArray.h"
 #include "nsTHashMap.h"
@@ -54,7 +53,11 @@ class CacheEntryTable : public TCacheEntryTable {
 
   void NoteNoVarySearchEntry(const nsACString& aBasePath,
                              const nsACString& aFullKey) {
-    mNoVarySearchIndex.LookupOrInsert(aBasePath).AppendElement(aFullKey);
+    auto& keys = mNoVarySearchIndex.LookupOrInsert(aBasePath);
+    // Only append if the key is not already present
+    if (!keys.Contains(aFullKey)) {
+      keys.AppendElement(aFullKey);
+    }
   }
 
   void RemoveNoVarySearchEntry(const nsACString& aBasePath,
@@ -66,6 +69,17 @@ class CacheEntryTable : public TCacheEntryTable {
     entry->RemoveElement(aFullKey);
     if (entry->IsEmpty()) {
       mNoVarySearchIndex.Remove(aBasePath);
+    }
+  }
+
+  void RemoveNoVarySearchEntryByKey(const nsACString& aFullKey) {
+    for (auto iter = mNoVarySearchIndex.Iter(); !iter.Done(); iter.Next()) {
+      if (iter.Data().RemoveElement(aFullKey)) {
+        if (iter.Data().IsEmpty()) {
+          iter.Remove();
+        }
+        break;
+      }
     }
   }
 

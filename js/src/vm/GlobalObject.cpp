@@ -10,15 +10,11 @@
 #include "jsapi.h"
 #include "jsfriendapi.h"
 
-#ifdef ENABLE_EXPLICIT_RESOURCE_MANAGEMENT
-#  include "builtin/AsyncDisposableStackObject.h"
-#endif
+#include "builtin/AsyncDisposableStackObject.h"
 #include "builtin/AtomicsObject.h"
 #include "builtin/BigInt.h"
 #include "builtin/DataViewObject.h"
-#ifdef ENABLE_EXPLICIT_RESOURCE_MANAGEMENT
-#  include "builtin/DisposableStackObject.h"
-#endif
+#include "builtin/DisposableStackObject.h"
 #ifdef JS_HAS_INTL_API
 #  include "builtin/intl/Collator.h"
 #  include "builtin/intl/DateTimeFormat.h"
@@ -76,6 +72,7 @@
 #include "vm/StringObject.h"
 #include "wasm/WasmFeatures.h"
 #include "wasm/WasmJS.h"
+
 #include "gc/GCContext-inl.h"
 #include "vm/JSObject-inl.h"
 #include "vm/Realm-inl.h"
@@ -182,6 +179,7 @@ bool GlobalObject::skipDeselectedConstructor(JSContext* cx, JSProtoKey key) {
     case JSProto_WasmModule:
 #ifdef ENABLE_WASM_COMPONENTS
     case JSProto_WasmComponent:
+    case JSProto_WasmComponentInstance:
 #endif
     case JSProto_WasmInstance:
     case JSProto_WasmMemory:
@@ -233,12 +231,10 @@ bool GlobalObject::skipDeselectedConstructor(JSContext* cx, JSProtoKey key) {
     case JSProto_AsyncIterator:
       return !IsAsyncIteratorHelpersEnabled();
 
-#ifdef ENABLE_EXPLICIT_RESOURCE_MANAGEMENT
     case JSProto_SuppressedError:
     case JSProto_DisposableStack:
     case JSProto_AsyncDisposableStack:
-      return !JS::Prefs::experimental_explicit_resource_management();
-#endif
+      return false;
 
     case JSProto_AbstractModuleSource:
       return !JS::Prefs::experimental_source_phase_imports();
@@ -609,8 +605,8 @@ GlobalObject* GlobalObject::createInternal(JSContext* cx,
     objectFlags.setFlag(ObjectFlag::HasObjectFuse);
   }
 
-  JSObject* obj =
-      NewTenuredObjectWithGivenProto(cx, clasp, nullptr, objectFlags);
+  JSObject* obj = NewObjectWithGivenProto(
+      cx, clasp, nullptr, {.newKind = TenuredObject, .flags = objectFlags});
   if (!obj) {
     return nullptr;
   }
@@ -778,10 +774,11 @@ static NativeObject* CreateBlankProto(JSContext* cx, const JSClass* clasp,
     // NOTE: There should be no reason currently to support this. It could
     // however be added later if needed.
     MOZ_ASSERT(objFlags.isEmpty());
-    return NewPlainObjectWithProto(cx, proto, TenuredObject);
+    return NewPlainObjectWithProto(cx, proto, {.newKind = TenuredObject});
   }
 
-  return NewTenuredObjectWithGivenProto(cx, clasp, proto, objFlags);
+  return NewObjectWithGivenProto(cx, clasp, proto,
+                                 {.newKind = TenuredObject, .flags = objFlags});
 }
 
 /* static */
@@ -870,7 +867,7 @@ RegExpStatics* GlobalObject::getRegExpStatics(JSContext* cx,
 bool GlobalObject::createIntrinsicsHolder(JSContext* cx,
                                           Handle<GlobalObject*> global) {
   NativeObject* intrinsicsHolder =
-      NewPlainObjectWithProto(cx, nullptr, TenuredObject);
+      NewPlainObjectWithProto(cx, nullptr, {.newKind = TenuredObject});
   if (!intrinsicsHolder) {
     return false;
   }

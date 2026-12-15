@@ -6,10 +6,10 @@
 
 use crate::derives::*;
 use crate::parser::{Parse, ParserContext};
-use crate::typed_om::{NumericValue, ToTyped, TypedValue, UnitValue};
+use crate::typed_om::{NumericType, NumericValue, ToTyped, TypedValue, UnitValue};
 use crate::values::computed::angle::Angle as ComputedAngle;
 use crate::values::computed::{Context, ToComputedValue};
-use crate::values::specified::calc::{CalcNode, CalcNumeric, Leaf};
+use crate::values::specified::calc::{CalcNode, CalcNumeric, Leaf, PercentageContext};
 use crate::values::tagged_numeric::{Extracted, NumericUnion, Unpacked};
 use crate::values::CSSFloat;
 use crate::Zero;
@@ -100,9 +100,11 @@ impl ToCss for NoCalcAngle {
 
 impl ToTyped for NoCalcAngle {
     fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+        let numeric_type = NumericType::angle();
         let value = self.unitless_value();
         let unit = CssString::from(self.unit());
         dest.push(TypedValue::Numeric(NumericValue::Unit(UnitValue {
+            numeric_type,
             value,
             unit,
         })));
@@ -380,7 +382,7 @@ impl Angle {
             },
             Token::Function(ref name) => {
                 let function = CalcNode::math_function(context, name, location)?;
-                CalcNode::parse_angle(context, input, function)
+                CalcNode::parse_angle(context, input, function, PercentageContext::not_allowed())
                     .map(Box::new)
                     .map(Self::new_calc)
             },

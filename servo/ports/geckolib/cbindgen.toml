@@ -95,6 +95,7 @@ exclude = [
   "LockedNestedDeclarationsRule",
 ]
 include = [
+  "ContainerAttributeDependencyKind",
   "AlignmentBaseline",
   "AnchorName",
   "ScopedName",
@@ -128,8 +129,8 @@ include = [
   "FontVariantLigatures",
   "FontVariantNumeric",
   "ComputedMozPrefFeatureValue",
-  "ComputedFontStretchRange",
-  "ComputedFontStyleDescriptor",
+  "ComputedFontWidthRange",
+  "ComputedFontStyleRange",
   "ComputedFontWeightRange",
   "ComputedTimingFunction",
   "ComputedValueFlags",
@@ -235,6 +236,7 @@ include = [
   "LineClamp",
   "WordBreak",
   "Contain",
+  "MarginTrim",
   "ContainerType",
   "ContainerName",
   "ContentVisibility",
@@ -333,6 +335,7 @@ include = [
   "PageOrientation",
   "PageSize",
   "DProperty",
+  "ImageDecoding",
   "ImageRendering",
   "PrintColorAdjust",
   "ForcedColorAdjust",
@@ -1139,8 +1142,8 @@ renaming_overrides_prefixing = true
                                    // normal/italic as well as explicit oblique
 """
 
-"FontStretch" = """
- SERVO_FIXED_POINT_HELPERS(StyleFontStretch, uint16_t, StyleFONT_STRETCH_FRACTION_BITS);
+"FontWidth" = """
+ SERVO_FIXED_POINT_HELPERS(StyleFontWidth, uint16_t, StyleFONT_WIDTH_FRACTION_BITS);
  bool IsNormal() const { return *this == NORMAL; }
 """
 
@@ -1183,12 +1186,6 @@ renaming_overrides_prefixing = true
 "Time" = """
  float ToSeconds() const { return seconds; }
  float ToMilliseconds() const { return seconds * 1000.0f; }
-"""
-
-"ComputedFontStyleDescriptor" = """
-  inline static StyleComputedFontStyleDescriptor Normal() {
-    return StyleComputedFontStyleDescriptor::Oblique(0, 0);
-  }
 """
 
 "FontFaceSourceTechFlags" = """
@@ -1327,11 +1324,47 @@ renaming_overrides_prefixing = true
   inline Span<const mozilla::StyleAtom> AsSpan() const;
 """
 
+"Optional" = """
+  explicit operator bool() const { return IsSome(); }
+
+  const T& operator*() const { return AsSome(); }
+
+  const T* operator->() const {
+    return &AsSome();
+  }
+"""
+
 "NumericType" = """
   static_assert(static_cast<size_t>(StyleNumericBaseType::Percent) + 1 ==
                 StyleNUMERIC_BASE_TYPE_COUNT);
 
   inline StyleNumericType();
+
+ private:
+  inline static StyleNumericType Empty();
+
+  // Keep in sync with NumericType::with_base_type() in Stylo.
+  // This is a manual C++ duplicate to avoid FFI calls.
+  inline static StyleNumericType WithBaseType(StyleNumericBaseType aBaseType);
+
+ public:
+  inline static StyleNumericType Number();
+  inline static StyleNumericType Percent();
+  inline static StyleNumericType Length();
+  inline static StyleNumericType Angle();
+  inline static StyleNumericType Time();
+  inline static StyleNumericType Frequency();
+  inline static StyleNumericType Resolution();
+  inline static StyleNumericType Flex();
+
+  inline int32_t Exponent(StyleNumericBaseType aBaseType) const;
+
+  inline bool MatchesLength() const;
+  inline bool MatchesAngle() const;
+  inline bool MatchesLengthPercentage() const;
+  inline bool MatchesNumber() const;
+
+  inline bool operator==(const StyleNumericType& aOther) const;
 """
 
 "PropertyTypedValueList" = """

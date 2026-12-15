@@ -5,17 +5,16 @@
  * Modifications Copyright SAP SE. 2019-2021.  All rights reserved.
  */
 
-#include "mozilla/Bootstrap.h"
-
-#include "nsXPCOMPrivate.h"
-#include <stdlib.h>
 #include <stdio.h>
+#include <stdlib.h>
 
+#include "mozilla/Bootstrap.h"
 #include "mozilla/FileUtils.h"
 #include "mozilla/ScopeExit.h"
 #include "mozilla/Try.h"
 #include "mozilla/UniquePtr.h"
 #include "mozilla/UniquePtrExtensions.h"
+#include "nsXPCOMPrivate.h"
 
 #if defined(XP_WIN) && defined(_M_X64) && defined(MOZ_DIAGNOSTIC_ASSERT_ENABLED)
 #  include "mozilla/WindowsDiagnostics.h"
@@ -44,6 +43,7 @@ using LibHandleResult = ::mozilla::Result<LibHandleType, DLErrorType>;
 
 #if defined(XP_WIN)
 #  include <mbstring.h>
+
 #  include "mozilla/PreXULSkeletonUI.h"
 
 static LibHandleResult GetLibHandle(pathstr_t aDependentLib) {

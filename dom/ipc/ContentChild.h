@@ -11,6 +11,7 @@
 #include "mozilla/UniquePtr.h"
 #include "mozilla/dom/BlobImpl.h"
 #include "mozilla/dom/GetFilesHelper.h"
+#include "mozilla/dom/LoadedOriginSet.h"
 #include "mozilla/dom/PContentChild.h"
 #include "mozilla/dom/ProcessActor.h"
 #include "mozilla/dom/RemoteType.h"
@@ -143,6 +144,29 @@ class ContentChild final : public PContentChild,
   bool IsAlive() const;
 
   bool IsShuttingDown() const;
+
+  /**
+   * Early during startup, a content process has not yet loaded any untrusted
+   * content, so it can be considered "trusted" for the purposes of doing
+   * security-sensitive work (such as writing into the shared script cache).
+   *
+   * After a certain point during startup, most processes load untrusted
+   * content, becoming "untrusted". At this point, the flag will be flipped, and
+   * the parent process will be notified.
+   *
+   * Safe to call on any thread.
+   */
+  [[nodiscard]] static bool IsUntrusted();
+
+  /** Observer topic fired when the current process becomes untrusted. */
+  static constexpr nsLiteralCString kBecameUntrustedTopic =
+      "content-process-became-untrusted"_ns;
+
+  /**
+   * Called to mark the content process as untrusted on the main thread.
+   * No-op in non-content processes and the privilegedabout process.
+   */
+  static void MaybeBecomeUntrusted();
 
   ipc::SharedMap* SharedData() { return mSharedData; };
 
@@ -378,6 +402,8 @@ class ContentChild final : public PContentChild,
   // this for telemetry.
   const nsACString& GetRemoteType() const override;
 
+  mozilla::ipc::IPCResult RecvAddLoadedOrigin(nsIPrincipal* aPrincipal);
+
   mozilla::ipc::IPCResult RecvInitRemoteWorkerService(
       Endpoint<PRemoteWorkerServiceChild>&& aEndpoint,
       Endpoint<PRemoteWorkerDebuggerManagerChild>&& aDebuggerChildEp);
@@ -588,6 +614,10 @@ class ContentChild final : public PContentChild,
   mozilla::ipc::IPCResult RecvUpdateMediaControlAction(
       const MaybeDiscarded<BrowsingContext>& aContext,
       const MediaControlAction& aAction);
+
+  mozilla::ipc::IPCResult RecvUpdateMediaSessionInterrupt(
+      const MaybeDiscarded<BrowsingContext>& aContext,
+      const AudioFocusInterruptAction& aAction);
 
   // See `BrowsingContext::mEpochs` for an explanation of this field.
   uint64_t GetBrowsingContextFieldEpoch() const {
@@ -831,6 +861,9 @@ class ContentChild final : public PContentChild,
 
  private:
   void AddProfileToProcessName(const nsACString& aProfile);
+  mozilla::ipc::IPCResult RecvCreateFOGTransport(
+      Endpoint<PFOGTransportChild>&& aChildEndpoint);
+
   mozilla::ipc::IPCResult RecvFlushFOGData(FlushFOGDataResolver&& aResolver);
 
   mozilla::ipc::IPCResult RecvSystemPermissionChanged(PermissionName aName,
@@ -928,6 +961,9 @@ inline nsISupports* ToSupports(mozilla::dom::ContentChild* aContentChild) {
 
 // Threadsafe getter for the current process's RemoteType.
 nsCString CurrentRemoteType();
+
+// Threadsafe getter for the current process's loaded origins.
+already_AddRefed<LoadedOriginSet> CurrentLoadedOriginSet();
 
 }  // namespace dom
 }  // namespace mozilla

@@ -64,7 +64,7 @@ async function pickHistoryResult(url) {
     if (
       !d.autofill &&
       d.result.payload.url === url &&
-      d.result.type === UrlbarUtils.RESULT_TYPE.URL
+      d.result.type === UrlbarShared.RESULT_TYPE.URL
     ) {
       historyIndex = i;
       break;
@@ -79,6 +79,8 @@ async function pickHistoryResult(url) {
   EventUtils.synthesizeKey("KEY_Enter");
   await loadPromise;
   await TestUtils.waitForTick();
+  // pickResult() fires re-integration without awaiting it.
+  await UrlbarParentController._lastAutofillReintegrationPromise;
 }
 
 // Picking a non-blocked URL as a history result should not record telemetry.

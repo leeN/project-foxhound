@@ -5,27 +5,28 @@
  * Modifications Copyright SAP SE. 2019-2021.  All rights reserved.
  */
 
-#include "mozilla/Mutex.h"
+#include "nsStreamUtils.h"
+
+#include "NonBlockingAsyncInputStream.h"
 #include "mozilla/Attributes.h"
 #include "mozilla/InputStreamLengthWrapper.h"
-#include "nsIInputStreamLength.h"
-#include "nsStreamUtils.h"
+#include "mozilla/Mutex.h"
 #include "nsCOMPtr.h"
-#include "nsICloneableInputStream.h"
-#include "nsIEventTarget.h"
-#include "nsICancelableRunnable.h"
-#include "nsISafeOutputStream.h"
-#include "nsString.h"
 #include "nsIAsyncInputStream.h"
 #include "nsIAsyncOutputStream.h"
 #include "nsIBufferedStreams.h"
+#include "nsICancelableRunnable.h"
+#include "nsICloneableInputStream.h"
+#include "nsIEventTarget.h"
+#include "nsIInputStreamLength.h"
 #include "nsIPipe.h"
+#include "nsISafeOutputStream.h"
+#include "nsIStreamTransportService.h"
+#include "nsITransport.h"
 #include "nsNetCID.h"
 #include "nsServiceManagerUtils.h"
+#include "nsString.h"
 #include "nsThreadUtils.h"
-#include "nsITransport.h"
-#include "nsIStreamTransportService.h"
-#include "NonBlockingAsyncInputStream.h"
 
 using namespace mozilla;
 

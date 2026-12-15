@@ -119,9 +119,26 @@ class HeaderWord {
     setAtomic(value);
   }
 
+  // Bitwise operations. Like set() these are atomic.
+  void setBit(uintptr_t flag) {
+    MOZ_ASSERT((flag & RESERVED_MASK) == 0);
+    __atomic_fetch_or(&value_, flag, __ATOMIC_RELAXED);
+  }
+  void clearBit(uintptr_t flag) {
+    MOZ_ASSERT((flag & RESERVED_MASK) == 0);
+    __atomic_fetch_and(&value_, ~flag, __ATOMIC_RELAXED);
+  }
+  void toggleBit(uintptr_t flag) {
+    MOZ_ASSERT((flag & RESERVED_MASK) == 0);
+    __atomic_fetch_xor(&value_, flag, __ATOMIC_RELAXED);
+  }
+
   // Accessors for GC data.
   uintptr_t flags() const { return getAtomic() & RESERVED_MASK; }
   bool isForwarded() const { return flags() & FORWARD_BIT; }
+  // Non-atomic variant. Only safe when no other thread can be mutating the
+  // header concurrently.
+  bool isForwardedNonAtomic() const { return value_ & FORWARD_BIT; }
   void setForwardingAddress(uintptr_t ptr) {
     MOZ_ASSERT((ptr & RESERVED_MASK) == 0);
     setAtomic(ptr | FORWARD_BIT);
@@ -159,6 +176,7 @@ class Cell {
   void operator=(const Cell&) = delete;
 
   bool isForwarded() const { return header_.isForwarded(); }
+  bool isForwardedNonAtomic() const { return header_.isForwardedNonAtomic(); }
   uintptr_t flags() const { return header_.flags(); }
 
   MOZ_ALWAYS_INLINE bool isTenured() const { return !IsInsideNursery(this); }
@@ -686,15 +704,17 @@ class alignas(gc::CellAlignBytes) CellWithLengthAndFlags : public Cell {
     return uint32_t(header_.getAtomic());
   }
 
-  void setHeaderFlagBit(uint32_t flag) {
-    header_.set(header_.get() | uintptr_t(flag));
+#if JS_GC_CONCURRENT_MARKING
+  uintptr_t headerFlagsFieldForTracing() const {
+    return headerFlagsFieldAtomic();
   }
-  void clearHeaderFlagBit(uint32_t flag) {
-    header_.set(header_.get() & ~uintptr_t(flag));
-  }
-  void toggleHeaderFlagBit(uint32_t flag) {
-    header_.set(header_.get() ^ uintptr_t(flag));
-  }
+#else
+  uintptr_t headerFlagsFieldForTracing() const { return headerFlagsField(); }
+#endif
+
+  void setHeaderFlagBit(uint32_t flag) { header_.setBit(flag); }
+  void clearHeaderFlagBit(uint32_t flag) { header_.clearBit(flag); }
+  void toggleHeaderFlagBit(uint32_t flag) { header_.toggleBit(flag); }
 
   void setHeaderLengthAndFlags(uint32_t len, uint32_t flags) {
 #if JS_BITS_PER_WORD == 32
@@ -763,6 +783,15 @@ class alignas(gc::CellAlignBytes) TenuredCellWithNonGCPointer
     return reinterpret_cast<PtrT*>(uintptr_t(header_.get()));
   }
 
+#if JS_GC_CONCURRENT_MARKING
+  PtrT* headerPtrForTracing() const {
+    MOZ_ASSERT(flags() == 0);
+    return reinterpret_cast<PtrT*>(uintptr_t(header_.getAtomic()));
+  }
+#else
+  PtrT* headerPtrForTracing() const { return headerPtr(); }
+#endif
+
   void setHeaderPtr(PtrT* newValue) {
     // As above, no flags are expected to be set here.
     uintptr_t data = uintptr_t(newValue);
@@ -790,6 +819,15 @@ class alignas(gc::CellAlignBytes) TenuredCellWithFlags : public TenuredCell {
     MOZ_ASSERT(flags() == 0);
     return header_.get();
   }
+
+#if JS_GC_CONCURRENT_MARKING
+  uintptr_t headerFlagsFieldForTracing() const {
+    MOZ_ASSERT(flags() == 0);
+    return header_.getAtomic();
+  }
+#else
+  uintptr_t headerFlagsFieldForTracing() const { return headerFlagsField(); }
+#endif
 
   void setHeaderFlagBits(uintptr_t flags) {
     header_.set(header_.get() | flags);
@@ -850,6 +888,12 @@ class alignas(gc::CellAlignBytes) CellWithTenuredGCPointer : public BaseCell {
     MOZ_ASSERT(this->flags() == 0);
     return reinterpret_cast<PtrT*>(uintptr_t(this->header_.getAtomic()));
   }
+
+#if JS_GC_CONCURRENT_MARKING
+  PtrT* headerPtrForTracing() const { return headerPtrAtomic(); }
+#else
+  PtrT* headerPtrForTracing() const { return headerPtr(); }
+#endif
 
   void unbarrieredSetHeaderPtr(PtrT* newValue) {
     uintptr_t data = uintptr_t(newValue);

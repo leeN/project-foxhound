@@ -18,7 +18,7 @@ import mozilla.components.concept.sync.Avatar
 import mozilla.components.concept.sync.DeviceCapability
 import mozilla.components.concept.sync.DeviceType
 import mozilla.components.concept.sync.OAuthScopedKey
-import mozilla.components.concept.sync.SyncAuthInfo
+import mozilla.components.concept.sync.SyncEngine
 import mozilla.components.concept.sync.TabPrivacy
 import mozilla.appservices.fxaclient.DeviceCapability as RustDeviceCapability
 import mozilla.appservices.fxaclient.DevicePushSubscription as RustDevicePushSubscription
@@ -44,7 +44,8 @@ fun String?.toAuthType(): AuthType {
  * @property authType Type of authentication which caused this object to be created.
  * @property code OAuth code.
  * @property state OAuth state.
- * @property declinedEngines An optional list of [SyncEngine]s that user declined to sync.
+ * @property declinedEngines An optional list of [mozilla.components.concept.sync.SyncEngine]s
+ * that user declined to sync.
  */
 data class FxaAuthData(
     val authType: AuthType,
@@ -84,25 +85,6 @@ fun AttachedClient.into(): mozilla.components.concept.sync.AttachedClient {
         createdTime = this.createdTime,
         lastAccessTime = this.lastAccessTime,
         scope = this.scope,
-    )
-}
-
-/**
- * Converts a generic [AccessTokenInfo] into a Firefox Sync-friendly [SyncAuthInfo] instance which
- * may be used for data synchronization.
- *
- * @return An [SyncAuthInfo] which is guaranteed to have a sync key.
- * @throws IllegalStateException if [AccessTokenInfo] didn't have key information.
- */
-fun mozilla.components.concept.sync.AccessTokenInfo.asSyncAuthInfo(tokenServerUrl: String): SyncAuthInfo {
-    val keyInfo = this.key ?: throw AccessTokenUnexpectedlyWithoutKey()
-
-    return SyncAuthInfo(
-        kid = keyInfo.kid,
-        fxaAccessToken = this.token,
-        fxaAccessTokenExpiresAt = this.expiresAt,
-        syncKey = keyInfo.k,
-        tokenServerUrl = tokenServerUrl,
     )
 }
 

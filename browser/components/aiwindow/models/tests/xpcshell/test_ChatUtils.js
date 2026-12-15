@@ -10,12 +10,13 @@ const {
   constructRealTimeInfoInjectionMessage,
   getLocalIsoTime,
   getCurrentTabMetadata,
-  constructRelevantMemoriesContextMessage,
   parseContentWithTokens,
   detectTokens,
   sanitizeUntrustedContent,
   expandUrlTokens,
+  expandUrlTokensInToolParams,
   replaceUrlsWithTokens,
+  resolveMentionUrls,
 } = ChromeUtils.importESModule(
   "moz-src:///browser/components/aiwindow/models/ChatUtils.sys.mjs"
 );
@@ -23,46 +24,9 @@ const {
 const { ChatConversation } = ChromeUtils.importESModule(
   "moz-src:///browser/components/aiwindow/ui/modules/ChatConversation.sys.mjs"
 );
-const { MemoriesManager } = ChromeUtils.importESModule(
-  "moz-src:///browser/components/aiwindow/models/memories/MemoriesManager.sys.mjs"
-);
-const { MemoryStore } = ChromeUtils.importESModule(
-  "moz-src:///browser/components/aiwindow/services/MemoryStore.sys.mjs"
-);
 const { sinon } = ChromeUtils.importESModule(
   "resource://testing-common/Sinon.sys.mjs"
 );
-
-/**
- * Constants for test memories
- */
-const TEST_MEMORIES = [
-  {
-    memory_summary: "Loves drinking coffee",
-    category: "Food & Drink",
-    intent: "Plan / Organize",
-    score: 3,
-  },
-  {
-    memory_summary: "Buys dog food online",
-    category: "Pets & Animals",
-    intent: "Buy / Acquire",
-    score: 4,
-  },
-];
-
-/**
- * Helper function bulk-add memories
- */
-async function clearAndAddMemories() {
-  const memories = await MemoryStore.getMemories();
-  for (const memory of memories) {
-    await MemoryStore.hardDeleteMemory(memory.id);
-  }
-  for (const memory of TEST_MEMORIES) {
-    await MemoryStore.addMemory(memory);
-  }
-}
 
 /**
  * Constants for preference keys and test values
@@ -211,91 +175,6 @@ add_task(
       Assert.ok(mapping.todayDate, "Should still include date");
     } finally {
       clock.restore();
-      sb.restore();
-    }
-  }
-);
-
-add_task(async function test_constructRelevantMemoriesContextMessage() {
-  await clearAndAddMemories();
-  MemoriesManager._clearEmbeddingsCache();
-
-  const sb = sinon.createSandbox();
-  try {
-    // Mock getRelevantMemories to return coffee memory
-    const stub = sb.stub(MemoriesManager, "getRelevantMemories").resolves([
-      {
-        id: "food_drink.16ec1838",
-        memory_summary: "Loves drinking coffee",
-        category: "Food & Drink",
-        intent: "Plan / Organize",
-        score: 3,
-        similarity: 0.95,
-      },
-    ]);
-
-    const relevantMemoriesContextMessage =
-      await constructRelevantMemoriesContextMessage(
-        "I love drinking coffee",
-        {}
-      );
-    Assert.ok(stub.calledOnce, "getRelevantMemories should be called once");
-
-    // Check relevantMemoriesContextMessage's top level structure
-    Assert.strictEqual(
-      typeof relevantMemoriesContextMessage,
-      "object",
-      "Should return an object"
-    );
-    Assert.equal(
-      Object.keys(relevantMemoriesContextMessage).length,
-      2,
-      "Should have 2 keys"
-    );
-
-    // Check specific fields
-    Assert.equal(
-      relevantMemoriesContextMessage.role,
-      "system",
-      "Should have role 'system'"
-    );
-    Assert.ok(
-      relevantMemoriesContextMessage.content.includes("# Existing Memories"),
-      "Should include prompt template text"
-    );
-    Assert.ok(
-      relevantMemoriesContextMessage.content.includes("Loves drinking coffee"),
-      "Should include memory content about coffee"
-    );
-  } finally {
-    sb.restore();
-  }
-});
-
-add_task(
-  async function test_constructRelevantMemoriesContextMessage_no_relevant_memories() {
-    await clearAndAddMemories();
-    MemoriesManager._clearEmbeddingsCache();
-
-    const sb = sinon.createSandbox();
-    try {
-      // Mock getRelevantMemories to return empty array (no matches)
-      const stub = sb.stub(MemoriesManager, "getRelevantMemories").resolves([]);
-
-      const relevantMemoriesContextMessage =
-        await constructRelevantMemoriesContextMessage(
-          "I love drinking coffee",
-          {}
-        );
-      Assert.ok(stub.calledOnce, "getRelevantMemories should be called once");
-
-      // No relevant memories, so returned value should be null
-      Assert.equal(
-        relevantMemoriesContextMessage,
-        null,
-        "Should return null when there are no relevant memories"
-      );
-    } finally {
       sb.restore();
     }
   }
@@ -605,6 +484,44 @@ add_task(function test_expandUrlTokens_wrong_tag_name() {
   );
 });
 
+add_task(function test_expandUrlTokensInToolParams_array_trailing_comma() {
+  const mapping = new Map([["FACEBOOK_COM_1", "https://www.facebook.com/"]]);
+  const toolParams = { url_tokens: ["§url_token: FACEBOOK_COM_1§,"] };
+  expandUrlTokensInToolParams(toolParams, mapping);
+  Assert.deepEqual(
+    toolParams.url_tokens,
+    ["https://www.facebook.com/"],
+    "Trailing comma around a token should be dropped so the URL still matches"
+  );
+});
+
+add_task(function test_expandUrlTokensInToolParams_array_unmapped_token() {
+  const mapping = new Map([["GITHUB_COM_1", "https://github.com/foo"]]);
+  const toolParams = { url_tokens: ["§url_token: UNKNOWN_1§,"] };
+  expandUrlTokensInToolParams(toolParams, mapping);
+  Assert.deepEqual(
+    toolParams.url_tokens,
+    ["§url_token: UNKNOWN_1§,"],
+    "An unmapped token should be left untouched"
+  );
+});
+
+add_task(function test_expandUrlTokensInToolParams_array_multiple_tokens() {
+  const mapping = new Map([
+    ["GITHUB_COM_1", "https://github.com/foo"],
+    ["GITHUB_COM_2", "https://github.com/bar"],
+  ]);
+  const toolParams = {
+    url_tokens: ["§url_token: GITHUB_COM_1§ and §url_token: GITHUB_COM_2§"],
+  };
+  expandUrlTokensInToolParams(toolParams, mapping);
+  Assert.deepEqual(
+    toolParams.url_tokens,
+    ["https://github.com/foo and https://github.com/bar"],
+    "Entries with multiple tokens should fall back to plain expansion"
+  );
+});
+
 add_task(function test_replaceUrlsWithTokens_serp_content_format() {
   const conversation = new ChatConversation({});
 
@@ -627,6 +544,58 @@ add_task(function test_replaceUrlsWithTokens_serp_content_format() {
   );
 });
 
+add_task(function test_replaceUrlsWithTokens_assistant_tool_calls() {
+  const conversation = new ChatConversation({});
+  const contentUrl = "https://github.com/mozilla/gecko-dev";
+  const toolOnlyUrl = "https://www.facebook.com/";
+  const plainText = "no url here";
+  const messages = [
+    {
+      role: "tool",
+      content: `See ${contentUrl} for the source.`,
+    },
+    {
+      role: "assistant",
+      content: "",
+      tool_calls: [
+        {
+          id: "call_1",
+          type: "function",
+          function: {
+            name: "get_page_content",
+            arguments: JSON.stringify({
+              url_list: [contentUrl, toolOnlyUrl, plainText],
+            }),
+          },
+        },
+      ],
+    },
+  ];
+  replaceUrlsWithTokens(conversation, messages);
+
+  const contentToken = conversation.urlToToken.get(contentUrl);
+  const toolOnlyToken = conversation.urlToToken.get(toolOnlyUrl);
+  Assert.ok(
+    contentToken,
+    "URL from the tool message content should be tokenized"
+  );
+  Assert.ok(
+    toolOnlyToken,
+    "URL present only in tool call arguments should be extracted into a token"
+  );
+  Assert.equal(
+    messages[1].tool_calls[0].function.arguments,
+    JSON.stringify({
+      url_list: [
+        `§url_token: ${contentToken}§`,
+        `§url_token: ${toolOnlyToken}§`,
+        plainText,
+      ],
+    }),
+    "URLs should be replaced with tokens while a list item containing no URL is left unchanged"
+  );
+});
+
 add_task(function test_replaceUrlsWithTokens_runExtraction_content_format() {
   const conversation = new ChatConversation({});
 
@@ -646,5 +615,49 @@ add_task(function test_replaceUrlsWithTokens_runExtraction_content_format() {
   Assert.ok(
     conversation.urlToToken.has(inlineUrl),
     "URL in extracted page content body should also be extracted"
+  );
+});
+
+add_task(function test_resolveMentionUrls_resolves_single_mention() {
+  const url = "https://example.com/1";
+  const result = resolveMentionUrls(
+    `Summarize [@Page 1](mention:?href=${encodeURIComponent(url)})`
+  );
+  Assert.equal(
+    result,
+    `Summarize [@Page 1](${url})`,
+    "Inline @mention URL should be correctly rewritten"
+  );
+});
+
+add_task(function test_resolveMentionUrls_resolves_multiple_mentions() {
+  const url1 = "https://example.com/1";
+  const url2 = "https://example.com/2?a=b";
+  const result = resolveMentionUrls(
+    `[@One](mention:?href=${encodeURIComponent(url1)}) and [@Two](mention:?href=${encodeURIComponent(url2)})`
+  );
+  Assert.equal(
+    result,
+    `[@One](${url1}) and [@Two](${url2})`,
+    "All inline @mention URLs preserve their query strings"
+  );
+});
+
+add_task(function test_resolveMentionUrls_does_not_change_non_mention_urls() {
+  const text = "See [docs](https://example.com/docs) for more.";
+  Assert.equal(
+    resolveMentionUrls(text),
+    text,
+    "Non-mention URLs are unchanged"
+  );
+});
+
+add_task(function test_resolveMentionUrls_invalid_mentions() {
+  const text =
+    "These [@One](mention:?foo=bar) are [@Two](mention:?href=) invalid [@Three](mention:?) mentions.";
+  Assert.equal(
+    resolveMentionUrls(text),
+    text,
+    "Invalid mentions are unchanged"
   );
 });

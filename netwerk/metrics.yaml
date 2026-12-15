@@ -361,7 +361,6 @@ networking:
       - necko@mozilla.com
       - acreskey@mozilla.com
     expires: never
-    telemetry_mirror: DNS_LOOKUP_TIME
 
   trr_dns_start: &trr_dns_start
     type: labeled_timing_distribution
@@ -657,7 +656,6 @@ networking:
       - necko@mozilla.com
       - acreskey@mozilla.com
     expires: never
-    telemetry_mirror: NETWORKING_DOWNLOAD_THROUGHPUT_HTTP_2
 
   http_2_download_throughput_10_50: &http_2_download_throughput_10_50
     type: custom_distribution
@@ -707,7 +705,6 @@ networking:
       - necko@mozilla.com
       - acreskey@mozilla.com
     expires: never
-    telemetry_mirror: NETWORKING_DOWNLOAD_THROUGHPUT_HTTP_3
 
   http_3_download_throughput_10_50: &http_3_download_throughput_10_50
     type: custom_distribution
@@ -1033,7 +1030,43 @@ networking:
   http_3_ecn_ce_ect0_ratio_received:
     <<: *http_3_ecn_ce_ect0_ratio_sent
     description: >
-      HTTP3: ECN CE to ECT0 ratio (multiply by 10000) received.
+      HTTP3: ECN CE to ECT0 ratio (multiply by 10000) received. As of
+      https://bugzilla.mozilla.org/show_bug.cgi?id=2056075, only recorded for
+      connections that observed ECT(0) without ever observing ECT(1), since a
+      CE mark on a connection that saw both cannot be attributed to either
+      type.
+    bugs:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=1902065
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2056075
+    data_reviews:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=1902065
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2056075
+
+  http_3_ecn_ect_received:
+    type: labeled_counter
+    description: >
+      HTTP3: Which ECN codepoints were observed on received (server->browser)
+      packets, recorded once per connection that completed its handshake. Used
+      to measure how many servers mark ECN on the traffic they send us and,
+      among those, the adoption of ECT(1) (L4S) versus ECT(0) (classic ECN).
+    bugs:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2056075
+    data_reviews:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2056075
+    data_sensitivity:
+      - technical
+    notification_emails:
+      - necko@mozilla.com
+      - omansfeld@mozilla.com
+    expires: never
+    labels:
+      - none            # no ECT(0)/ECT(1)/CE received (server not marking)
+      - ect0            # ECT(0) present, ECT(1) absent
+      - ect1            # ECT(1) present, ECT(0) absent
+      - ect0-and-ce     # ECT(0) present, CE present
+      - ect1-and-ce     # ECT(1) present, CE present
+      - ect0-and-ect1   # both ECT(0) and ECT(1) observed
+      - ce-only         # CE present but no ECT(0)/ECT(1) (origin ambiguous)
 
   http_3_ecn_path_capability:
     type: labeled_counter
@@ -1054,6 +1087,27 @@ networking:
       - black-hole
       - bleaching
       - received-unsent-ect-1
+
+  http_3_quic_version:
+    type: labeled_counter
+    description: >
+      The QUIC version negotiated for an HTTP/3 connection, recorded once per
+      connection that completes its handshake. Used to track the effect of
+      enabling compatible version negotiation (RFC 9368/9369), i.e. how often
+      connections end up on QUIC v2 versus v1.
+    bugs:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2040450
+    data_reviews:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2040450
+    data_sensitivity:
+      - technical
+    notification_emails:
+      - necko@mozilla.com
+      - minden@mozilla.com
+    expires: never
+    labels:
+      - v1
+      - v2
 
   http_3_loss_ratio:
     type: custom_distribution
@@ -1585,6 +1639,66 @@ networking:
       - omansfeld@mozilla.com
     expires: 157
 
+  http_3_rtt:
+    type: custom_distribution
+    range_min: 1
+    range_max: 10000
+    bucket_count: 100
+    histogram_type: exponential
+    unit: ms
+    description: >
+      HTTP3: The smoothed round-trip time estimate in milliseconds on the connection's primary path, sampled at connection close.
+    bugs:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2050587
+    data_reviews:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2050587
+    data_sensitivity:
+      - technical
+    notification_emails:
+      - necko@mozilla.com
+      - minden@mozilla.com
+    expires: never
+
+  http_3_rtt_var:
+    type: custom_distribution
+    range_min: 1
+    range_max: 10000
+    bucket_count: 100
+    histogram_type: exponential
+    unit: ms
+    description: >
+      HTTP3: The round-trip time variation in milliseconds on the connection's primary path, sampled at connection close.
+    bugs:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2050587
+    data_reviews:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2050587
+    data_sensitivity:
+      - technical
+    notification_emails:
+      - necko@mozilla.com
+      - minden@mozilla.com
+    expires: never
+
+  http_3_min_rtt:
+    type: custom_distribution
+    range_min: 1
+    range_max: 10000
+    bucket_count: 100
+    histogram_type: exponential
+    unit: ms
+    description: >
+      HTTP3: The minimum round-trip time in milliseconds observed on the connection's primary path, sampled at connection close.
+    bugs:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2050587
+    data_reviews:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2050587
+    data_sensitivity:
+      - technical
+    notification_emails:
+      - necko@mozilla.com
+      - minden@mozilla.com
+    expires: never
+
   http_3_congestion_event_count:
     type: custom_distribution
     range_min: 0
@@ -1795,11 +1909,13 @@ networking:
       at shutdown by a background task process.
     bugs:
       - https://bugzilla.mozilla.org/1848542
+      - https://bugzilla.mozilla.org/2057073
     data_reviews:
       - https://bugzilla.mozilla.org/show_bug.cgi?id=1848542
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2057073
     notification_emails:
       - vgosu@mozilla.com
-    expires: 156
+    expires: 168
 
   residual_cache_folder_removal:
     type: labeled_counter
@@ -1809,12 +1925,14 @@ networking:
     bugs:
       - https://bugzilla.mozilla.org/1848542
       - https://bugzilla.mozilla.org/1989190
+      - https://bugzilla.mozilla.org/2057073
     data_reviews:
       - https://bugzilla.mozilla.org/show_bug.cgi?id=1848542
       - https://bugzilla.mozilla.org/show_bug.cgi?id=1989190
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2057073
     notification_emails:
       - vgosu@mozilla.com
-    expires: 156
+    expires: 168
     labels:
       - success
       - failure
@@ -2233,13 +2351,14 @@ networking:
     bugs:
     - https://bugzilla.mozilla.org/show_bug.cgi?id=1960582
     - https://bugzilla.mozilla.org/show_bug.cgi?id=2010463
+    - https://bugzilla.mozilla.org/show_bug.cgi?id=2048455
     data_reviews:
     - https://bugzilla.mozilla.org/show_bug.cgi?id=1960582
     notification_emails:
      - smayya@mozilla.com
      - vgosu@mozilla.com
      - necko@gmail.com
-    expires: 155
+    expires: 160
     labels:
       - private_to_local_http
       - private_to_local_https
@@ -2259,13 +2378,14 @@ networking:
     bugs:
       - https://bugzilla.mozilla.org/show_bug.cgi?id=1960582
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2010463
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2048459
     data_reviews:
       - https://bugzilla.mozilla.org/show_bug.cgi?id=1960582
     notification_emails:
       - smayya@mozilla.com
       - vgosu@mozilla.com
       - necko@mozilla.com
-    expires: 155
+    expires: 160
     labels:
       - localhost
       - local_network
@@ -2293,6 +2413,7 @@ networking:
     bugs:
       - https://bugzilla.mozilla.org/show_bug.cgi?id=1989916
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2010465
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2048457
     data_reviews:
       - https://bugzilla.mozilla.org/show_bug.cgi?id=1989916#c5
     data_sensitivity:
@@ -2303,7 +2424,7 @@ networking:
       - necko@mozilla.com
     send_in_pings:
       - local-network-access
-    expires: 155
+    expires: 160
     extra_keys:
       top_level_site:
         description: The base domain (eTLD+1) of the top-level document/main window.
@@ -2830,7 +2951,6 @@ network:
     notification_emails:
       - necko@mozilla.com
     expires: never
-    telemetry_mirror: h#NETWORK_ID_ONLINE
 
   backgroundfilesaver_thread_count:
     type: custom_distribution
@@ -2911,7 +3031,6 @@ network:
       - necko@mozilla.com
       - kershaw@mozilla.com
     expires: never
-    telemetry_mirror: h#REL_PRELOAD_MISS_RATIO
 
   urlclassifier_harmful_addon_block:
     type: event

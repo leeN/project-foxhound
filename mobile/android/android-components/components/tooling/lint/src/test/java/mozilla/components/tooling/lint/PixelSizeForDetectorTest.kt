@@ -38,10 +38,43 @@ class PixelSizeForDetectorTest : LintDetectorTest() {
         """,
     ).indented()
 
+    private val viewStub = TestFiles.java(
+        """
+        package android.view;
+        import android.content.res.Resources;
+        public class View {
+            public Resources getResources() { return null; }
+        }
+        """,
+    ).indented()
+
     @Test
-    fun `getDimensionPixelSize in fenix package reports warning`() {
+    fun `getDimensionPixelSize on a View receiver reports warning`() {
         lint()
-            .allowMissingSdk()
+            .files(
+                resourcesStub,
+                viewStub,
+                TestFiles.kotlin(
+                    """
+                    package mozilla.components.browser.toolbar
+                    import android.view.View
+
+                    class MyView(private val view: View) {
+                        fun foo() {
+                            view.resources.getDimensionPixelSize(42)
+                        }
+                    }
+                    """,
+                ).indented(),
+            )
+            .run()
+            .expectWarningCount(1)
+            .expectContains("Use the pixelSizeFor() extension on Context/View/Fragment")
+    }
+
+    @Test
+    fun `getDimensionPixelSize reports warning`() {
+        lint()
             .files(
                 resourcesStub,
                 contextStub,
@@ -64,9 +97,8 @@ class PixelSizeForDetectorTest : LintDetectorTest() {
     }
 
     @Test
-    fun `getDimensionPixelSize outside fenix package is clean`() {
+    fun `getDimensionPixelSize outside fenix package also reports warning`() {
         lint()
-            .allowMissingSdk()
             .files(
                 resourcesStub,
                 contextStub,
@@ -84,13 +116,13 @@ class PixelSizeForDetectorTest : LintDetectorTest() {
                 ).indented(),
             )
             .run()
-            .expectClean()
+            .expectWarningCount(1)
+            .expectContains("Use the pixelSizeFor() extension on Context/View/Fragment")
     }
 
     @Test
     fun `getDimension on resources is clean`() {
         lint()
-            .allowMissingSdk()
             .files(
                 resourcesStub,
                 contextStub,
@@ -114,7 +146,6 @@ class PixelSizeForDetectorTest : LintDetectorTest() {
     @Test
     fun `getDimensionPixelSize on unrelated class is clean`() {
         lint()
-            .allowMissingSdk()
             .files(
                 TestFiles.kotlin(
                     """
@@ -137,7 +168,6 @@ class PixelSizeForDetectorTest : LintDetectorTest() {
     @Test
     fun `getDimensionPixelSize from Java in fenix package reports warning`() {
         lint()
-            .allowMissingSdk()
             .files(
                 resourcesStub,
                 contextStub,

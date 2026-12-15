@@ -567,7 +567,7 @@ bool BaseCompiler::beginFunction() {
   OutOfLineCode* oolStackOverflowTrap =
       addOutOfLineCode(new (alloc_) OutOfLineTrap(
           Trap::StackOverflow,
-          TrapSiteDesc(BytecodeOffset(func_.lineOrBytecode)), nullptr));
+          TrapSiteDesc(BytecodeOffset(func_.bytecodeOffset)), nullptr));
   if (!oolStackOverflowTrap) {
     return false;
   }
@@ -2052,7 +2052,6 @@ bool BaseCompiler::callIndirect(uint32_t funcTypeIndex, uint32_t tableIndex,
                                 CodeOffset* slowCallOffset) {
   CallIndirectId callIndirectId =
       CallIndirectId::forFuncType(codeMeta_, funcTypeIndex);
-  MOZ_ASSERT(callIndirectId.kind() != CallIndirectIdKind::AsmJS);
 
   const TableDesc& table = codeMeta_.tables[tableIndex];
   CallSiteDesc desc(bytecodeOffset(), CallSiteKind::Indirect);
@@ -4614,6 +4613,24 @@ bool BaseCompiler::emitTryTable() {
     return true;
   }
 
+  // The block params are consumed by the try body, so keep them off the value
+  // stack while emitting the landing pad and restore them for the body, the way
+  // endTryCatch does for its results. sync() above spilled them, so the saved
+  // entries hold no registers.
+  MOZ_ASSERT(stk_.length() >= controlItem().stackSize);
+  StkVector savedParams;
+  if (!savedParams.append(stk_.begin() + controlItem().stackSize, stk_.end())) {
+    return false;
+  }
+  for (const Stk& v : savedParams) {
+    MOZ_ASSERT(v.kind() < Stk::RegFirst || v.kind() > Stk::RegLast);
+    if (v.kind() == Stk::MemRef) {
+      stackMapGenerator_.memRefsOnStk--;
+    }
+  }
+  stk_.shrinkTo(controlItem().stackSize);
+  MOZ_ASSERT(stk_.length() == controlItem().stackSize);
+
   // Emit a landing pad that exceptions will jump into. Jump over it for now.
   Label skipLandingPad;
   masm.jump(&skipLandingPad);
@@ -4804,6 +4821,16 @@ bool BaseCompiler::emitTryTable() {
   // Reset stack height for skipLandingPad, and bind it
   fr.setStackHeight(prePadHeight);
   masm.bind(&skipLandingPad);
+
+  // Restore the block params removed above, for the try body.
+  if (!stk_.appendAll(savedParams)) {
+    return false;
+  }
+  for (const Stk& v : savedParams) {
+    if (v.kind() == Stk::MemRef) {
+      stackMapGenerator_.memRefsOnStk++;
+    }
+  }
 
   // Start the try note for this try block, after the landing pad
   if (!startTryNote(&controlItem().tryNoteIndex)) {
@@ -7634,11 +7661,11 @@ void BaseCompiler::SignalNullCheck::emitNullCheck(BaseCompiler* bc, RegRef rp) {
 
 /* static */
 void BaseCompiler::SignalNullCheck::emitTrapSite(BaseCompiler* bc,
-                                                 FaultingCodeOffset fco,
+                                                 FaultingCodeRange fcr,
                                                  TrapMachineInsn tmi) {
   MacroAssembler& masm = bc->masm;
-  masm.append(wasm::Trap::NullPointerDereference, tmi, fco.get(),
-              bc->trapSiteDesc());
+  masm.appendAndVerify(wasm::Trap::NullPointerDereference, tmi, fcr,
+                       bc->trapSiteDesc());
 }
 
 template <typename NullCheckPolicy>
@@ -7646,9 +7673,9 @@ RegPtr BaseCompiler::emitGcArrayGetData(RegRef rp) {
   // `rp` points at a WasmArrayObject.  Return a reg holding the value of its
   // `data_` field.
   RegPtr rdata = needPtr();
-  FaultingCodeOffset fco =
+  FaultingCodeRange fcr =
       masm.loadPtr(Address(rp, WasmArrayObject::offsetOfData()), rdata);
-  NullCheckPolicy::emitTrapSite(this, fco, TrapMachineInsnForLoadWord());
+  NullCheckPolicy::emitTrapSite(this, fcr, TrapMachineInsnForLoadWord());
   return rdata;
 }
 
@@ -7658,9 +7685,9 @@ RegI32 BaseCompiler::emitGcArrayGetNumElements(RegRef rp) {
   // `numElements_` field.
   STATIC_ASSERT_WASMARRAYELEMENTS_NUMELEMENTS_IS_U32;
   RegI32 numElements = needI32();
-  FaultingCodeOffset fco = masm.load32(
+  FaultingCodeRange fcr = masm.load32(
       Address(rp, WasmArrayObject::offsetOfNumElements()), numElements);
-  NullCheckPolicy::emitTrapSite(this, fco, TrapMachineInsn::Load32);
+  NullCheckPolicy::emitTrapSite(this, fcr, TrapMachineInsn::Load32);
   return numElements;
 }
 
@@ -7678,34 +7705,34 @@ void BaseCompiler::emitGcGet(StorageType type, FieldWideningOp wideningOp,
     case StorageType::I8: {
       MOZ_ASSERT(wideningOp != FieldWideningOp::None);
       RegI32 r = needI32();
-      FaultingCodeOffset fco;
+      FaultingCodeRange fcr;
       if (wideningOp == FieldWideningOp::Unsigned) {
-        fco = masm.load8ZeroExtend(src, r);
+        fcr = masm.load8ZeroExtend(src, r);
       } else {
-        fco = masm.load8SignExtend(src, r);
+        fcr = masm.load8SignExtend(src, r);
       }
-      NullCheckPolicy::emitTrapSite(this, fco, TrapMachineInsn::Load8);
+      NullCheckPolicy::emitTrapSite(this, fcr, TrapMachineInsn::Load8);
       pushI32(r);
       break;
     }
     case StorageType::I16: {
       MOZ_ASSERT(wideningOp != FieldWideningOp::None);
       RegI32 r = needI32();
-      FaultingCodeOffset fco;
+      FaultingCodeRange fcr;
       if (wideningOp == FieldWideningOp::Unsigned) {
-        fco = masm.load16ZeroExtend(src, r);
+        fcr = masm.load16ZeroExtend(src, r);
       } else {
-        fco = masm.load16SignExtend(src, r);
+        fcr = masm.load16SignExtend(src, r);
       }
-      NullCheckPolicy::emitTrapSite(this, fco, TrapMachineInsn::Load16);
+      NullCheckPolicy::emitTrapSite(this, fcr, TrapMachineInsn::Load16);
       pushI32(r);
       break;
     }
     case StorageType::I32: {
       MOZ_ASSERT(wideningOp == FieldWideningOp::None);
       RegI32 r = needI32();
-      FaultingCodeOffset fco = masm.load32(src, r);
-      NullCheckPolicy::emitTrapSite(this, fco, TrapMachineInsn::Load32);
+      FaultingCodeRange fcr = masm.load32(src, r);
+      NullCheckPolicy::emitTrapSite(this, fcr, TrapMachineInsn::Load32);
       pushI32(r);
       break;
     }
@@ -7713,12 +7740,12 @@ void BaseCompiler::emitGcGet(StorageType type, FieldWideningOp wideningOp,
       MOZ_ASSERT(wideningOp == FieldWideningOp::None);
       RegI64 r = needI64();
 #ifdef JS_64BIT
-      FaultingCodeOffset fco = masm.load64(src, r);
-      NullCheckPolicy::emitTrapSite(this, fco, TrapMachineInsn::Load64);
+      FaultingCodeRange fcr = masm.load64(src, r);
+      NullCheckPolicy::emitTrapSite(this, fcr, TrapMachineInsn::Load64);
 #else
-      FaultingCodeOffsetPair fcop = masm.load64(src, r);
-      NullCheckPolicy::emitTrapSite(this, fcop.first, TrapMachineInsn::Load32);
-      NullCheckPolicy::emitTrapSite(this, fcop.second, TrapMachineInsn::Load32);
+      FaultingCodeRangePair fcrp = masm.load64(src, r);
+      NullCheckPolicy::emitTrapSite(this, fcrp.first, TrapMachineInsn::Load32);
+      NullCheckPolicy::emitTrapSite(this, fcrp.second, TrapMachineInsn::Load32);
 #endif
       pushI64(r);
       break;
@@ -7726,16 +7753,16 @@ void BaseCompiler::emitGcGet(StorageType type, FieldWideningOp wideningOp,
     case StorageType::F32: {
       MOZ_ASSERT(wideningOp == FieldWideningOp::None);
       RegF32 r = needF32();
-      FaultingCodeOffset fco = masm.loadFloat32(src, r);
-      NullCheckPolicy::emitTrapSite(this, fco, TrapMachineInsn::Load32);
+      FaultingCodeRange fcr = masm.loadFloat32(src, r);
+      NullCheckPolicy::emitTrapSite(this, fcr, TrapMachineInsn::Load32);
       pushF32(r);
       break;
     }
     case StorageType::F64: {
       MOZ_ASSERT(wideningOp == FieldWideningOp::None);
       RegF64 r = needF64();
-      FaultingCodeOffset fco = masm.loadDouble(src, r);
-      NullCheckPolicy::emitTrapSite(this, fco, TrapMachineInsn::Load64);
+      FaultingCodeRange fcr = masm.loadDouble(src, r);
+      NullCheckPolicy::emitTrapSite(this, fcr, TrapMachineInsn::Load64);
       pushF64(r);
       break;
     }
@@ -7743,8 +7770,8 @@ void BaseCompiler::emitGcGet(StorageType type, FieldWideningOp wideningOp,
     case StorageType::V128: {
       MOZ_ASSERT(wideningOp == FieldWideningOp::None);
       RegV128 r = needV128();
-      FaultingCodeOffset fco = masm.loadUnalignedSimd128(src, r);
-      NullCheckPolicy::emitTrapSite(this, fco, TrapMachineInsn::Load128);
+      FaultingCodeRange fcr = masm.loadUnalignedSimd128(src, r);
+      NullCheckPolicy::emitTrapSite(this, fcr, TrapMachineInsn::Load128);
       pushV128(r);
       break;
     }
@@ -7752,8 +7779,8 @@ void BaseCompiler::emitGcGet(StorageType type, FieldWideningOp wideningOp,
     case StorageType::Ref: {
       MOZ_ASSERT(wideningOp == FieldWideningOp::None);
       RegRef r = needRef();
-      FaultingCodeOffset fco = masm.loadPtr(src, r);
-      NullCheckPolicy::emitTrapSite(this, fco, TrapMachineInsnForLoadWord());
+      FaultingCodeRange fcr = masm.loadPtr(src, r);
+      NullCheckPolicy::emitTrapSite(this, fcr, TrapMachineInsnForLoadWord());
       pushRef(r);
       break;
     }
@@ -7768,46 +7795,46 @@ void BaseCompiler::emitGcSetScalar(const T& dst, StorageType type,
                                    AnyReg value) {
   switch (type.kind()) {
     case StorageType::I8: {
-      FaultingCodeOffset fco = masm.store8(value.i32(), dst);
-      NullCheckPolicy::emitTrapSite(this, fco, TrapMachineInsn::Store8);
+      FaultingCodeRange fcr = masm.store8(value.i32(), dst);
+      NullCheckPolicy::emitTrapSite(this, fcr, TrapMachineInsn::Store8);
       break;
     }
     case StorageType::I16: {
-      FaultingCodeOffset fco = masm.store16(value.i32(), dst);
-      NullCheckPolicy::emitTrapSite(this, fco, TrapMachineInsn::Store16);
+      FaultingCodeRange fcr = masm.store16(value.i32(), dst);
+      NullCheckPolicy::emitTrapSite(this, fcr, TrapMachineInsn::Store16);
       break;
     }
     case StorageType::I32: {
-      FaultingCodeOffset fco = masm.store32(value.i32(), dst);
-      NullCheckPolicy::emitTrapSite(this, fco, TrapMachineInsn::Store32);
+      FaultingCodeRange fcr = masm.store32(value.i32(), dst);
+      NullCheckPolicy::emitTrapSite(this, fcr, TrapMachineInsn::Store32);
       break;
     }
     case StorageType::I64: {
 #ifdef JS_64BIT
-      FaultingCodeOffset fco = masm.store64(value.i64(), dst);
-      NullCheckPolicy::emitTrapSite(this, fco, TrapMachineInsn::Store64);
+      FaultingCodeRange fcr = masm.store64(value.i64(), dst);
+      NullCheckPolicy::emitTrapSite(this, fcr, TrapMachineInsn::Store64);
 #else
-      FaultingCodeOffsetPair fcop = masm.store64(value.i64(), dst);
-      NullCheckPolicy::emitTrapSite(this, fcop.first, TrapMachineInsn::Store32);
-      NullCheckPolicy::emitTrapSite(this, fcop.second,
+      FaultingCodeRangePair fcrp = masm.store64(value.i64(), dst);
+      NullCheckPolicy::emitTrapSite(this, fcrp.first, TrapMachineInsn::Store32);
+      NullCheckPolicy::emitTrapSite(this, fcrp.second,
                                     TrapMachineInsn::Store32);
 #endif
       break;
     }
     case StorageType::F32: {
-      FaultingCodeOffset fco = masm.storeFloat32(value.f32(), dst);
-      NullCheckPolicy::emitTrapSite(this, fco, TrapMachineInsn::Store32);
+      FaultingCodeRange fcr = masm.storeFloat32(value.f32(), dst);
+      NullCheckPolicy::emitTrapSite(this, fcr, TrapMachineInsn::Store32);
       break;
     }
     case StorageType::F64: {
-      FaultingCodeOffset fco = masm.storeDouble(value.f64(), dst);
-      NullCheckPolicy::emitTrapSite(this, fco, TrapMachineInsn::Store64);
+      FaultingCodeRange fcr = masm.storeDouble(value.f64(), dst);
+      NullCheckPolicy::emitTrapSite(this, fcr, TrapMachineInsn::Store64);
       break;
     }
 #ifdef ENABLE_WASM_SIMD
     case StorageType::V128: {
-      FaultingCodeOffset fco = masm.storeUnalignedSimd128(value.v128(), dst);
-      NullCheckPolicy::emitTrapSite(this, fco, TrapMachineInsn::Store128);
+      FaultingCodeRange fcr = masm.storeUnalignedSimd128(value.v128(), dst);
+      NullCheckPolicy::emitTrapSite(this, fcr, TrapMachineInsn::Store128);
       break;
     }
 #endif
@@ -8127,9 +8154,9 @@ bool BaseCompiler::emitStructGet(FieldWideningOp wideningOp) {
     // The path has two components, of which the first (the IL component) is
     // the offset where the OOL pointer is stored.  Hence `path.ilOffset()`.
     RegPtr outlineBase = needPtr();
-    FaultingCodeOffset fco =
+    FaultingCodeRange fcr =
         masm.loadPtr(Address(object, path.ilOffset()), outlineBase);
-    SignalNullCheck::emitTrapSite(this, fco, TrapMachineInsnForLoadWord());
+    SignalNullCheck::emitTrapSite(this, fcr, TrapMachineInsnForLoadWord());
     // Load the value
     emitGcGet<Address, NoNullCheck>(fieldType, wideningOp,
                                     Address(outlineBase, path.oolOffset()));
@@ -8181,9 +8208,9 @@ bool BaseCompiler::emitStructSet() {
     // Make `outlineBase` point at the first byte of the relevant area.
     // The path has two components, of which the first (the IL component) is
     // the offset where the OOL pointer is stored.  Hence `path.ilOffset()`.
-    FaultingCodeOffset fco =
+    FaultingCodeRange fcr =
         masm.loadPtr(Address(object, path.ilOffset()), outlineBase);
-    SignalNullCheck::emitTrapSite(this, fco, TrapMachineInsnForLoadWord());
+    SignalNullCheck::emitTrapSite(this, fcr, TrapMachineInsnForLoadWord());
     // Consumes `value`. `object` is unchanged by this call.
     if (!emitGcStructSet<NoNullCheck>(object, outlineBase, path.oolOffset(),
                                       fieldType, value,
@@ -9153,13 +9180,14 @@ bool BaseCompiler::emitRefCast(bool nullable) {
 
   BranchIfRefSubtypeRegisters regs =
       allocRegistersForBranchIfRefSubtype(destType);
-  FaultingCodeOffset fco = masm.branchWasmRefIsSubtype(
+  FaultingCodeRange fcr = masm.branchWasmRefIsSubtype(
       ref, MaybeRefType(sourceType), destType, ool->entry(),
       /*onSuccess=*/false, /*signalNullChecks=*/true, regs.superSTV,
       regs.scratch1, regs.scratch2);
-  if (fco.isValid()) {
-    masm.append(wasm::Trap::BadCast, wasm::TrapMachineInsnForLoadWord(),
-                fco.get(), trapSiteDesc());
+  if (fcr.isValid()) {
+    masm.appendAndVerify(wasm::Trap::BadCast,
+                         wasm::TrapMachineInsnForLoadWord(), fcr,
+                         trapSiteDesc());
   }
   freeRegistersForBranchIfRefSubtype(regs);
 
@@ -12325,7 +12353,7 @@ bool BaseCompiler::emitBody() {
         break;
       }
 
-      // asm.js and other private operations
+      // Other private operations
       case uint16_t(Op::MozPrefix): {
         if (op.b1 != uint32_t(MozOp::CallBuiltinModuleFunc) ||
             !codeMeta_.isBuiltinModule()) {
@@ -12584,10 +12612,6 @@ bool BaseCompiler::init() {
     MOZ_ASSERT_IF(isMem64(memoryIndex),
                   !codeMeta_.hugeMemoryEnabled(memoryIndex));
   }
-  // asm.js is not supported in baseline
-  MOZ_ASSERT(!codeMeta_.isAsmJS());
-  // Only asm.js modules have call site line numbers
-  MOZ_ASSERT(func_.callSiteLineNums.empty());
 
   ra.init(this);
 
@@ -12645,7 +12669,6 @@ bool js::wasm::BaselineCompileFunctions(const CodeMetadata& codeMeta,
                                         CompiledCode* code,
                                         UniqueChars* error) {
   MOZ_ASSERT(compilerEnv.tier() == Tier::Baseline);
-  MOZ_ASSERT(codeMeta.kind == ModuleKind::Wasm);
 
   // The MacroAssembler will sometimes access the jitContext.
 
@@ -12674,7 +12697,7 @@ bool js::wasm::BaselineCompileFunctions(const CodeMetadata& codeMeta,
   }
 
   for (const FuncCompileInput& func : inputs) {
-    Decoder d(func.begin, func.end, func.lineOrBytecode, error);
+    Decoder d(func.begin, func.end, func.bytecodeOffset, error);
 
     // Build the local types vector.
 

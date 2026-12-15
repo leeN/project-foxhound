@@ -337,8 +337,8 @@ sccache:
     fetch:
         type: git
         repo: https://github.com/mozilla/sccache
-        # 0.15.0 release
-        revision: c2e4b4ca035f91f8b63978afc8e2c71f174fe306
+        # 0.17.0 release
+        revision: c037e117c7625a2668633574028a6addf2a96a6e
 
 fxc2:
     description: fxc2 source code
@@ -352,7 +352,7 @@ mingw-w64:
     fetch:
         type: git
         repo: https://git.code.sf.net/p/mingw-w64/mingw-w64
-        revision: 00349888007fef589c2604bf60d0ea14c0e2d606
+        revision: f91a6c237774954bce1018572dfda796eed4f8db
 
 mingw-w64-trunk:
     description: mingw-w64 master branch source code
@@ -405,11 +405,11 @@ clang-21:
         revision: 2078da43e25a4623cab2d0d60decddf709aaea28
 
 clang-22:
-    description: clang 22.1.6 source code
+    description: clang 22.1.8 source code
     fetch:
         type: git
         repo: https://github.com/llvm/llvm-project
-        revision: fc4aad7b5db3fff421df9a9637605b9ca5667881
+        revision: ca7933e47d3a3451d81e72ac174dcb5aa28b59d1
 
 clang-trunk:
     description: clang main branch source code
@@ -495,7 +495,7 @@ dump-syms:
     fetch:
         type: git
         repo: https://github.com/mozilla/dump_syms/
-        revision: 01b3559d5b3692e731d768d94e2eef42984c737b
+        revision: 34e934c8d0aefad43e6d9d9352667b6d36140264
 
 rust-minidump:
     description: rust-minidump 0.25.0 source code (for minidump-stackwalk)
@@ -574,7 +574,7 @@ samply:
     fetch:
         type: git
         repo: https://github.com/mstange/samply
-        revision: c947d6339a9bea6c5659c6317796c5061d0fd7e6
+        revision: 49c072db1a88165c9ba92b7b0ee0d425bb6e7231
 
 nodejs-12-linux64:
     description: nodejs 12 for x64 linux
@@ -638,6 +638,17 @@ nodejs-22-win64:
         url: https://nodejs.org/dist/v22.16.0/node-v22.16.0-win-x64.zip
         sha256: 21c2d9735c80b8f86dab19305aa6a9f6f59bbc808f68de3eef09d5832e3bfbbd
         size: 35466975
+        artifact-name: nodejs.tar.zst
+        strip-components: 1
+        add-prefix: node/
+
+nodejs-22-win-arm64:
+    description: nodejs 22 for arm64 Windows
+    fetch:
+        type: static-url
+        url: https://nodejs.org/dist/v22.16.0/node-v22.16.0-win-arm64.zip
+        sha256: 31e885dcd06355f67b4be8cca86464270d83d0f5b8d4e3d4369c16ed22a5f4fa
+        size: 31373500
         artifact-name: nodejs.tar.zst
         strip-components: 1
         add-prefix: node/
@@ -712,7 +723,7 @@ symbol-scrapers:
     fetch:
         type: git
         repo: https://github.com/mozilla/symbol-scrapers
-        revision: 54402d045d400f79f10de9163c0071d64c449f3e
+        revision: 7070f9a4fa7a71413d84c80b3a53ae233e72ee55
 
 xz:
     description: xz 5.8.3 source code
@@ -802,11 +813,11 @@ xmlstarlet-1.6.1:
         artifact-name: xmlstarlet.deb
 
 uv:
-    description: uv 0.7.2 source code
+    description: uv 0.11.28 source code
     fetch:
         type: git
         repo: https://github.com/astral-sh/uv
-        revision: 481d05d8dfb8627612dec72840a02c17b926b263
+        revision: ebf0f43d7c4267876fc256f5fce75982c33f4399
 
 dxc-src:
     description: Source code for mozilla's DXC fork
@@ -816,18 +827,75 @@ dxc-src:
         revision: 9c26d96149925760ca86cd43610d9d32b6ec70c2
 
 jj:
+    # Keep minimum supported version in sync:
+    # https://searchfox.org/firefox-main/rev/d154a3eb431156b2bd63d3d5f96c82655b4e782d/python/mozversioncontrol/mozversioncontrol/repo/jj.py#20
     description: jj 0.38.0 source code
     fetch:
         type: git
         repo: https://github.com/jj-vcs/jj
         revision: 2508982cde5c7e4db0933e0b6469f9e778e71e28
 
+searchfox-cli:
+    description: searchfox-cli 0.19.0 source code
+    fetch:
+        type: static-url
+        url: https://crates.io/api/v1/crates/searchfox-cli/0.19.0/download
+        sha256: 25612ec327e523e8e253f009a55157eae079431bdc8a93d1015c59dada4f6b3f
+        size: 26768
+        artifact-name: searchfox-cli.tar.zst
+        strip-components: 1
+        add-prefix: searchfox-cli/
+
+socorro-cli:
+    description: socorro-cli 0.6.0 source code
+    fetch:
+        type: static-url
+        url: https://crates.io/api/v1/crates/socorro-cli/0.6.0/download
+        sha256: 44536ae58eb5a3c612becd0859f1e83ed0d0c4345f429e0380aed17995aecaf4
+        size: 72287
+        artifact-name: socorro-cli.tar.zst
+        strip-components: 1
+        add-prefix: socorro-cli/
+
+stmo-cli:
+    description: stmo-cli 0.9.1 source code
+    fetch:
+        type: static-url
+        url: https://crates.io/api/v1/crates/stmo-cli/0.9.1/download
+        sha256: c76a2f976d24294c145a8d7a22ee9e7e048b054d29d397c43d5007144badd7e8
+        size: 88219
+        artifact-name: stmo-cli.tar.zst
+        strip-components: 1
+        add-prefix: stmo-cli/
+
+treeherder-cli:
+    description: treeherder-cli 0.2.16 source code
+    fetch:
+        type: static-url
+        url: https://crates.io/api/v1/crates/treeherder-cli/0.2.16/download
+        sha256: 918230aacff5e5b71a42290a2d2d8ad82480b7c3dca565cfe4abd63abafde6ff
+        size: 126790
+        artifact-name: treeherder-cli.tar.zst
+        strip-components: 1
+        add-prefix: treeherder-cli/
+
+webspec-index:
+    description: webspec-index 0.12.0 source code
+    fetch:
+        type: static-url
+        url: https://crates.io/api/v1/crates/webspec-index/0.12.0/download
+        sha256: 1a82dc18333061cf11092ebf7f8f509ca36ae682b525ed3e8701c9b9c8f8ad2f
+        size: 184601
+        artifact-name: webspec-index.tar.zst
+        strip-components: 1
+        add-prefix: webspec-index/
+
 firefox-profiler:
     description: firefox profiler source code
     fetch:
         type: git
         repo: https://github.com/firefox-devtools/profiler
-        revision: 8c0afb1f47190487b08ea2561ae3cc0f7a5d31e9
+        revision: a04f7ea013f28042d203b2c2db3fc632506d2903
 
 # See https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/downloads
 # We can't catch regressions from these updates in CI. Testing should focus on

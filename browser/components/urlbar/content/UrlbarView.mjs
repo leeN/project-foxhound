@@ -2,28 +2,16 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-/**
- * @import {ProvidersManager} from "moz-src:///browser/components/urlbar/UrlbarProvidersManager.sys.mjs"
- */
-
+import UrlbarPrefs from "chrome://browser/content/urlbar/UrlbarContentPrefs.mjs";
+import { UrlbarResult } from "chrome://browser/content/urlbar/UrlbarResult.mjs";
 import { UrlbarShared } from "chrome://browser/content/urlbar/UrlbarShared.mjs";
+import { L10nCache } from "chrome://browser/content/urlbar/L10nCache.mjs";
 
 const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
   ContextualIdentityService:
-    "resource://gre/modules/ContextualIdentityService.sys.mjs",
-  L10nCache: "moz-src:///browser/components/urlbar/UrlbarUtils.sys.mjs",
-  ObjectUtils: "resource://gre/modules/ObjectUtils.sys.mjs",
-  SearchService: "moz-src:///toolkit/components/search/SearchService.sys.mjs",
-  UrlbarProviderOpenTabs:
-    "moz-src:///browser/components/urlbar/UrlbarProviderOpenTabs.sys.mjs",
-  UrlbarPrefs: "moz-src:///browser/components/urlbar/UrlbarPrefs.sys.mjs",
-  UrlbarProviderQuickSuggest:
-    "moz-src:///browser/components/urlbar/UrlbarProviderQuickSuggest.sys.mjs",
-  UrlbarProviderTopSites:
-    "moz-src:///browser/components/urlbar/UrlbarProviderTopSites.sys.mjs",
-  UrlbarResult: "chrome://browser/content/urlbar/UrlbarResult.mjs",
+    "moz-src:///toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs",
   UrlbarSearchOneOffs:
     "moz-src:///browser/components/urlbar/UrlbarSearchOneOffs.sys.mjs",
   UrlbarUtils: "moz-src:///browser/components/urlbar/UrlbarUtils.sys.mjs",
@@ -76,8 +64,8 @@ export class UrlbarView {
     this.#rows.addEventListener("overflow", this);
     this.#rows.addEventListener("underflow", this);
 
-    this.resultMenu.addEventListener("command", this);
-    this.resultMenu.addEventListener("popupshowing", this);
+    this.resultMenu.addEventListener("click", this);
+    this.resultMenu.addEventListener("showing", this);
 
     this.input.toggleAttribute("noresults", true);
 
@@ -88,7 +76,7 @@ export class UrlbarView {
     this.queryContextCache = new QueryContextCache(5);
 
     // We cache l10n strings to avoid Fluent's async lookup.
-    this.#l10nCache = new lazy.L10nCache(this.document.l10n);
+    this.#l10nCache = new L10nCache();
 
     this.input.addEventListener("contextmenu", this);
   }
@@ -117,12 +105,47 @@ export class UrlbarView {
   }
 
   /**
+   * @returns {?string}
+   *   The URL of the currently selected tab, as recorded in the `currentPage`
+   *   property of query contexts. Not set outside of browser windows, and
+   *   while `currentURI` is transiently null during a tab-drag docshell swap
+   *   (Bug 2025776).
+   */
+  get #currentPage() {
+    return this.chromeWindow.gBrowser?.currentURI?.spec;
+  }
+
+  /**
+   * Whether the results of a query can still be shown, that is whether they
+   * were fetched for the current search string and the currently selected tab.
+   * Results depend on the page the user is on, so results fetched for another
+   * page must not be reused.
+   *
+   * @param {UrlbarQueryContext} queryContext
+   *   The context of the query the results belong to.
+   * @returns {boolean}
+   */
+  #canReuseResults(queryContext) {
+    return (
+      queryContext.searchString == this.input.value &&
+      queryContext.currentPage == this.#currentPage
+    );
+  }
+
+  /**
    * Whether the panel is open.
    *
    * @returns {boolean}
    */
   get isOpen() {
     return this.input.hasAttribute("open");
+  }
+
+  /**
+   * @returns {UrlbarQueryContext} The context of the most recent query.
+   */
+  get queryContext() {
+    return this.#queryContext;
   }
 
   get allowEmptySelection() {
@@ -207,13 +230,6 @@ export class UrlbarView {
   }
 
   /**
-   * @returns {ProvidersManager}
-   */
-  get #providersManager() {
-    return this.controller.manager;
-  }
-
-  /**
    * @returns {boolean}
    *   Whether the SPACE key should activate the selected element (if any)
    *   instead of adding to the input value.
@@ -272,6 +288,136 @@ export class UrlbarView {
     return element?.classList.contains("urlbarView-result-menuitem")
       ? this.#resultMenuResult
       : this.#getRowFromElement(element)?.result;
+  }
+
+  /**
+   * Extracts a telemetry type from a result and the element being interacted
+   * with for event telemetry.
+   *
+   * @param {UrlbarResult} result The result to analyze.
+   * @param {HTMLElement} element The element to analyze.
+   * @returns {string} A string type for telemetry.
+   */
+  telemetryTypeFromElement(result, element) {
+    if (!element) {
+      return "none";
+    }
+    if (
+      element.dataset.command == "help" ||
+      element.dataset.l10nName == "learn-more-link"
+    ) {
+      return "help";
+    }
+    if (element.dataset.command == "dismiss") {
+      return "block";
+    }
+    if (element.classList?.contains("urlbarView-action-btn")) {
+      return "action";
+    }
+    return this.telemetryTypeFromResult(result);
+  }
+
+  /**
+   * Extracts a telemetry type from a result, used by event telemetry.
+   *
+   * @param {UrlbarResult} result The result to analyze.
+   * @returns {string} A string type for telemetry.
+   */
+  telemetryTypeFromResult(result) {
+    if (!result) {
+      return "unknown";
+    }
+    switch (result.type) {
+      case UrlbarShared.RESULT_TYPE.TAB_SWITCH:
+        return "switchtab";
+      case UrlbarShared.RESULT_TYPE.SEARCH:
+        if (result.providerName == "UrlbarProviderRecentSearches") {
+          return "recent_search";
+        }
+        if (result.source == UrlbarShared.RESULT_SOURCE.HISTORY) {
+          return "formhistory";
+        }
+        if (result.providerName == "UrlbarProviderTabToSearch") {
+          return "tabtosearch";
+        }
+        if (result.providerName == "UrlbarProviderAiChat") {
+          return "ai_search_fallback";
+        }
+        if (result.payload.suggestion) {
+          let type = result.payload.trending ? "trending" : "searchsuggestion";
+          if (result.isRichSuggestion) {
+            type += "_rich";
+          }
+          return type;
+        }
+        return "searchengine";
+      case UrlbarShared.RESULT_TYPE.URL:
+        if (result.autofill) {
+          let { type } = result.autofill;
+          if (!type) {
+            type = "other";
+            console.error(
+              new Error(
+                "`result.autofill.type` not set, falling back to 'other'"
+              )
+            );
+          }
+          return `autofill_${type}`;
+        }
+        if (
+          result.source == UrlbarShared.RESULT_SOURCE.OTHER_LOCAL &&
+          result.heuristic
+        ) {
+          return "visiturl";
+        }
+        if (result.providerName == "UrlbarProviderQuickSuggest") {
+          return "quicksuggest";
+        }
+        if (result.providerName == "UrlbarProviderClipboard") {
+          return "clipboard";
+        }
+        {
+          let type =
+            result.source == UrlbarShared.RESULT_SOURCE.BOOKMARKS
+              ? "bookmark"
+              : "history";
+          if (result.providerName == "UrlbarProviderInputHistory") {
+            return type + "adaptive";
+          }
+          return type;
+        }
+      case UrlbarShared.RESULT_TYPE.KEYWORD:
+        return "keyword";
+      case UrlbarShared.RESULT_TYPE.OMNIBOX:
+        return "extension";
+      case UrlbarShared.RESULT_TYPE.REMOTE_TAB:
+        return "remotetab";
+      case UrlbarShared.RESULT_TYPE.TIP:
+        return "tip";
+      case UrlbarShared.RESULT_TYPE.DYNAMIC:
+        if (result.providerName == "UrlbarProviderTabToSearch") {
+          // This is the onboarding result.
+          return "tabtosearch";
+        }
+        return "dynamic";
+      case UrlbarShared.RESULT_TYPE.RESTRICT:
+        if (result.payload.keyword === UrlbarShared.RESTRICT_TOKENS.BOOKMARK) {
+          return "restrict_keyword_bookmarks";
+        }
+        if (result.payload.keyword === UrlbarShared.RESTRICT_TOKENS.OPENPAGE) {
+          return "restrict_keyword_tabs";
+        }
+        if (result.payload.keyword === UrlbarShared.RESTRICT_TOKENS.HISTORY) {
+          return "restrict_keyword_history";
+        }
+        if (result.payload.keyword === UrlbarShared.RESTRICT_TOKENS.ACTION) {
+          return "restrict_keyword_actions";
+        }
+        break;
+      case UrlbarShared.RESULT_TYPE.AI_CHAT:
+        return "ai_chat";
+    }
+    return "unknown";
   }
 
   /**
@@ -374,7 +520,7 @@ export class UrlbarView {
       let skipAnnouncement =
         result?.providerName == "UrlbarProviderTabToSearch" &&
         !this.#announceTabToSearchOnSelection &&
-        lazy.UrlbarPrefs.get("accessibility.tabToSearch.announceResults");
+        UrlbarPrefs.get("accessibility.tabToSearch.announceResults");
       if (skipAnnouncement) {
         // Once we skip setting aria-activedescendant once, we should not skip
         // it again if the user returns to that result.
@@ -433,14 +579,16 @@ export class UrlbarView {
   }
 
   async acknowledgeFeedback(result) {
-    let row = this.#rows.children[result.rowIndex];
+    let row = this.#getRowByResultId(result.id);
     if (!row) {
       return;
     }
 
     let l10n = { id: "urlbar-feedback-acknowledgment" };
     await this.#l10nCache.ensure(l10n);
-    if (row.result != result) {
+    // Confirm the row still holds the dismissed result: a re-query may have
+    // swapped it during the async l10n fetch above.
+    if (row.result?.id != result.id) {
       return;
     }
 
@@ -458,8 +606,8 @@ export class UrlbarView {
    *   The localization object shown as dismissed feedback.
    */
   #acknowledgeDismissal(result, titleL10n) {
-    let row = this.#rows.children[result.rowIndex];
-    if (!row || row.result != result) {
+    let row = this.#getRowByResultId(result.id);
+    if (!row) {
       return;
     }
 
@@ -474,9 +622,9 @@ export class UrlbarView {
     this.#setRowSelectable(row, false);
 
     // Replace the row with a dismissal acknowledgment tip.
-    let tip = new lazy.UrlbarResult({
-      type: lazy.UrlbarUtils.RESULT_TYPE.TIP,
-      source: lazy.UrlbarUtils.RESULT_SOURCE.OTHER_LOCAL,
+    let tip = new UrlbarResult({
+      type: UrlbarShared.RESULT_TYPE.TIP,
+      source: UrlbarShared.RESULT_SOURCE.OTHER_LOCAL,
       payload: {
         type: "dismissalAcknowledgment",
         titleL10n,
@@ -544,10 +692,10 @@ export class UrlbarView {
     // implicitly unselected.
     if (this.input.searchMode?.isPreview) {
       this.input.searchMode = null;
-      this.chromeWindow.gBrowser.userTypedValue = null;
+      this.input.userTypedValue = null;
     }
 
-    this.resultMenu.hidePopup();
+    this.resultMenu.hide?.();
     this.removeAccessibleFocus();
     this.input.inputField.setAttribute("aria-expanded", "false");
     this.#openPanelInstance = null;
@@ -567,7 +715,7 @@ export class UrlbarView {
     this.window.removeEventListener("resize", this);
     this.window.removeEventListener("blur", this);
 
-    this.controller.notify(this.controller.NOTIFICATIONS.VIEW_CLOSE);
+    this.controller.notify(UrlbarShared.NOTIFICATIONS.VIEW_CLOSE);
 
     // Revoke icon blob URLs that were created while the view was open.
     if (this.#blobUrlsByResultUrl) {
@@ -701,15 +849,16 @@ export class UrlbarView {
       return false;
     }
 
-    // We can reuse the current rows as they are if the input value and width
-    // haven't changed since the view was closed. The width check is related to
-    // row overflow: If we reuse the current rows, overflow and underflow events
-    // won't fire even if the view's width has changed and there are rows that
-    // do actually overflow or underflow. That means previously overflowed rows
-    // may unnecessarily show the overflow gradient, for example.
+    // We can reuse the current rows as they are if the search string, the page
+    // and the width haven't changed since the view was closed. The width check
+    // is related to row overflow: If we reuse the current rows, overflow and
+    // underflow events won't fire even if the view's width has changed and
+    // there are rows that do actually overflow or underflow. That means
+    // previously overflowed rows may unnecessarily show the overflow gradient,
+    // for example.
     if (
       this.#rows.firstElementChild &&
-      this.#queryContext.searchString == this.input.value &&
+      this.#canReuseResults(this.#queryContext) &&
       this.#containerWidthOnLastClose ==
         getBoundsWithoutFlushing(this.input.parentElement).width
     ) {
@@ -720,7 +869,10 @@ export class UrlbarView {
       // overflow problem is addressed in this case because `onQueryResults()`
       // starts the regular view-update process, during which the overflow state
       // is reset on all rows.
-      let cachedQueryContext = this.queryContextCache.get(this.input.value);
+      let cachedQueryContext = this.queryContextCache.get(
+        this.input.value,
+        this.#currentPage
+      );
       if (cachedQueryContext) {
         this.onQueryResults(cachedQueryContext);
       }
@@ -740,17 +892,16 @@ export class UrlbarView {
     this.controller.engagementEvent.discard();
     queryOptions.searchString = this.input.value;
     queryOptions.autofillIgnoresSelection = true;
-    queryOptions.event.interactionType = "returned";
+    queryOptions.interactionType = "returned";
 
     // Opening the panel now will show the rows from the previous query, so to
-    // avoid flicker, open it only if the search string hasn't changed. Also
-    // check for a tip to avoid search tip flicker (bug 1812261). If we don't
-    // open the panel here, we'll open it when the view receives results from
-    // the new query.
+    // avoid flicker, open it only if those results still apply. Also check for a
+    // tip to avoid search tip flicker (bug 1812261). If we don't open the panel
+    // here, we'll open it when the view receives results from the new query.
     if (
       this.#queryContext?.results?.length &&
-      this.#queryContext.searchString == this.input.value &&
-      this.#queryContext.results[0].type != lazy.UrlbarUtils.RESULT_TYPE.TIP
+      this.#canReuseResults(this.#queryContext) &&
+      this.#queryContext.results[0].type != UrlbarShared.RESULT_TYPE.TIP
     ) {
       this.#openPanel();
     }
@@ -764,7 +915,7 @@ export class UrlbarView {
     return true;
   }
 
-  // UrlbarController listener methods.
+  // UrlbarChildController listener methods.
   onQueryStarted(queryContext) {
     this.#queryWasCancelled = false;
     this.#queryUpdatedResults = false;
@@ -839,9 +990,7 @@ export class UrlbarView {
     // Set the actionmode atttribute if we are in actions search mode.
     // We do this before updating the result rows so that there is no flicker
     // after the actions are initially displayed.
-    if (
-      this.input.searchMode?.source == lazy.UrlbarUtils.RESULT_SOURCE.ACTIONS
-    ) {
+    if (this.input.searchMode?.source == UrlbarShared.RESULT_SOURCE.ACTIONS) {
       this.#rows.toggleAttribute("actionmode", true);
     }
 
@@ -880,7 +1029,7 @@ export class UrlbarView {
           this.#selectElement(this.getFirstSelectableElement(), {
             updateInput: false,
             setAccessibleFocus:
-              this.controller._userSelectionBehavior == "arrow",
+              this.controller.userSelectionBehavior == "arrow",
           });
         } else {
           this.input.setResultForCurrentValue(firstResult);
@@ -903,7 +1052,7 @@ export class UrlbarView {
     let secondResult = queryContext.results[1];
     if (
       secondResult?.providerName == "UrlbarProviderTabToSearch" &&
-      lazy.UrlbarPrefs.get("accessibility.tabToSearch.announceResults") &&
+      UrlbarPrefs.get("accessibility.tabToSearch.announceResults") &&
       this.#previousTabToSearchEngine != secondResult.payload.engine
     ) {
       let engine = secondResult.payload.engine;
@@ -948,7 +1097,7 @@ export class UrlbarView {
       });
     }
 
-    if (lazy.UrlbarPrefs.get("unifiedSearchButton.always")) {
+    if (UrlbarPrefs.get("unifiedSearchButton.always")) {
       // Update the search mode switcher icon to reflect what pressing Enter will do after new results show.
       this.input.searchModeSwitcher?.updateSearchIcon();
     }
@@ -958,17 +1107,34 @@ export class UrlbarView {
    * Handles removing a result from the view when it is removed from the query,
    * and attempts to select the new result on the same row.
    *
-   * This assumes that the result rows are in index order.
-   *
-   * @param {number} index The index of the result that has been removed.
+   * @param {number} id The id of the UrlbarResult that has been removed.
+   * @param {object} [acknowledgeDismissalL10n]
+   *   The dismissal-acknowledgment l10n the dismissing provider set on the
+   *   result, supplied by the caller. It isn't read from this row's result
+   *   because the provider sets it after the results were serialized to this
+   *   process, so this row's result -- a query-time snapshot -- never received
+   *   it. Undefined when the row is removed without acknowledgment.
    */
-  onQueryResultRemoved(index) {
-    let rowToRemove = this.#rows.children[index];
+  onQueryResultRemoved(id, acknowledgeDismissalL10n) {
+    let removedIndex = -1;
+    let rowToRemove = null;
+    for (let i = 0; i < this.#rows.children.length; i++) {
+      if (this.#rows.children[i].result?.id === id) {
+        removedIndex = i;
+        rowToRemove = this.#rows.children[i];
+        break;
+      }
+    }
+    if (!rowToRemove) {
+      // The row is already gone, e.g. a re-query replaced the results before
+      // this notification arrived over the actor.
+      return;
+    }
 
     let { result } = rowToRemove;
-    if (result.acknowledgeDismissalL10n) {
+    if (acknowledgeDismissalL10n) {
       // Replace the result's row with a dismissal acknowledgment tip.
-      this.#acknowledgeDismissal(result, result.acknowledgeDismissalL10n);
+      this.#acknowledgeDismissal(result, acknowledgeDismissalL10n);
       return;
     }
 
@@ -979,45 +1145,44 @@ export class UrlbarView {
     if (!updateSelection) {
       return;
     }
-    // Select the row at the same index, if possible.
-    let newSelectionIndex = index;
-    if (index >= this.#queryContext.results.length) {
-      newSelectionIndex = this.#queryContext.results.length - 1;
-    }
-    if (newSelectionIndex >= 0) {
-      this.selectedRowIndex = newSelectionIndex;
-    }
+    // Select the row that shifted into the removed row's position, clamping to
+    // the last remaining row when the last row was removed. A negative index
+    // clears the selection, which resets the input value when no results
+    // remain.
+    let newSelectionIndex = Math.min(
+      removedIndex,
+      this.#rows.children.length - 1
+    );
+    this.selectedRowIndex = newSelectionIndex;
   }
 
   openResultMenu(result, anchor) {
     this.#resultMenuResult = result;
-
     let event = new CustomEvent("ResultMenuTriggered", {
       detail: { target: anchor },
     });
-
-    this.resultMenu.openPopup(anchor, {
-      position: "bottomright topright",
-      triggerEvent: event,
-    });
-
-    anchor.toggleAttribute("open", true);
-    let listener = event => {
-      if (event.target == this.resultMenu) {
-        anchor.removeAttribute("open");
-        this.resultMenu.removeEventListener("popuphidden", listener);
-      }
-    };
-    this.resultMenu.addEventListener("popuphidden", listener);
+    this.resultMenu.toggle(event, anchor);
   }
 
   /**
-   * Clears the result menu commands cache, removing the cached commands for all
-   * results. This is useful when the commands for one or more results change
-   * while the results remain in the view.
+   * Refreshes a result's menu commands while it stays in the view (e.g. a "show
+   * less frequently" cap is reached, removing that command), replacing the baked
+   * commands and dropping the stale cache entry so the menu rebuilds from them.
+   * The UrlbarResult is located by id so this works on the message path, where
+   * the provider runs against a different result instance than the view's row.
+   *
+   * @param {number} resultId
+   *   The id of the UrlbarResult whose commands changed.
+   * @param {?UrlbarResultCommand[]} commands
+   *   The UrlbarResult's new menu commands.
    */
-  invalidateResultMenuCommands() {
-    this.#resultMenuCommands = new WeakMap();
+  updateResultMenuCommands(resultId, commands) {
+    let row = this.#getRowByResultId(resultId);
+    if (!row) {
+      return;
+    }
+    row.result.commands = commands;
+    this.#resultMenuCommands.delete(row.result);
   }
 
   /**
@@ -1068,11 +1233,27 @@ export class UrlbarView {
       : null;
   }
 
+  /**
+   * Whether rows show action labels, e.g. "Search with Google". This doesn't
+   * apply to secondary action buttons.
+   *
+   * @returns {boolean}
+   */
+  get #showsActionLabels() {
+    return this.input.sapName != "searchbar";
+  }
+
   #createElement(tag) {
     return this.document.createElementNS("http://www.w3.org/1999/xhtml", tag);
   }
 
   #openPanel() {
+    // The Smart Window sidebar deliberately hides the suggestions dropdown to
+    // reduce visual disruption; queries (and the intent classifier) still run
+    // so Enter routes to chat/search/navigate correctly on the first turn.
+    if (this.input.isSidebarMode) {
+      return;
+    }
     if (this.isOpen) {
       this.input.updateLayoutExtend();
       return;
@@ -1091,7 +1272,7 @@ export class UrlbarView {
     this.window.addEventListener("resize", this);
     this.window.addEventListener("blur", this);
 
-    this.controller.notify(this.controller.NOTIFICATIONS.VIEW_OPEN);
+    this.controller.notify(UrlbarShared.NOTIFICATIONS.VIEW_OPEN);
 
     this.maybeRollupPopups();
   }
@@ -1103,7 +1284,7 @@ export class UrlbarView {
    */
   maybeRollupPopups() {
     if (
-      lazy.UrlbarPrefs.get("closeOtherPanelsOnOpen") &&
+      UrlbarPrefs.get("closeOtherPanelsOnOpen") &&
       !this.input.inOverflowPanel
     ) {
       this.window.docShell.treeOwner
@@ -1118,8 +1299,8 @@ export class UrlbarView {
       throw new Error("A heuristic result must be given");
     }
     return (
-      !lazy.UrlbarPrefs.get("experimental.hideHeuristic") ||
-      result.type == lazy.UrlbarUtils.RESULT_TYPE.TIP
+      !UrlbarPrefs.get("experimental.hideHeuristic") ||
+      result.type == UrlbarShared.RESULT_TYPE.TIP
     );
   }
 
@@ -1132,7 +1313,7 @@ export class UrlbarView {
   #resultIsSearchSuggestion(result) {
     return Boolean(
       result &&
-      result.type == lazy.UrlbarUtils.RESULT_TYPE.SEARCH &&
+      result.type == UrlbarShared.RESULT_TYPE.SEARCH &&
       result.payload.suggestion
     );
   }
@@ -1223,7 +1404,7 @@ export class UrlbarView {
     while (rowIndex < this.#rows.children.length && resultsToInsert.length) {
       let row = this.#rows.children[rowIndex];
       if (this.#isElementVisible(row)) {
-        visibleSpanCount += lazy.UrlbarUtils.getSpanForResult(row.result);
+        visibleSpanCount += UrlbarShared.getSpanForResult(row.result);
       }
 
       if (!seenMisplacedResult) {
@@ -1272,7 +1453,7 @@ export class UrlbarView {
       let row = this.#rows.children[rowIndex];
       row.setAttribute("stale", "true");
       if (this.#isElementVisible(row)) {
-        visibleSpanCount += lazy.UrlbarUtils.getSpanForResult(row.result);
+        visibleSpanCount += UrlbarShared.getSpanForResult(row.result);
       }
     }
 
@@ -1309,7 +1490,7 @@ export class UrlbarView {
       }
       let newSpanCount =
         visibleSpanCount +
-        lazy.UrlbarUtils.getSpanForResult(result, {
+        UrlbarShared.getSpanForResult(result, {
           includeHiddenExposures: true,
         });
       let canBeVisible =
@@ -1438,15 +1619,94 @@ export class UrlbarView {
     item._content.appendChild(url);
     item._elements.set("url", url);
 
-    if (lazy.UrlbarPrefs.get("resultExplanationsFeatureGate")) {
-      let explanation = this.#createElement("span");
-      explanation.classList.add(
-        "urlbarView-explanation",
-        "urlbarView-overflowable"
-      );
-      item._content.appendChild(explanation);
-      item._elements.set("explanation", explanation);
+    this.#createExplanation(item._content, item);
+  }
+
+  #createExplanation(parentNode, item) {
+    if (!UrlbarPrefs.get("resultExplanationsFeatureGate")) {
+      return;
     }
+
+    let explanation = this.#createElement("span");
+    explanation.classList.add(
+      "urlbarView-explanation",
+      "urlbarView-overflowable"
+    );
+    parentNode.appendChild(explanation);
+    item._elements.set("explanation", explanation);
+
+    let bookmarked = this.#createElement("span");
+    bookmarked.className = "urlbarView-explanation-bookmarked";
+    explanation.appendChild(bookmarked);
+    item._elements.set("explanationBookmarked", bookmarked);
+
+    let lastVisited = this.#createElement("span");
+    lastVisited.className = "urlbarView-explanation-last-visited";
+    explanation.appendChild(lastVisited);
+    item._elements.set("explanationLastVisited", lastVisited);
+  }
+
+  /**
+   * Updates the "last visited" and "bookmarked" explanation of a row.
+   *
+   * @param {Element} item
+   *   The row.
+   * @param {UrlbarResult} result
+   *   The row's result.
+   * @param {boolean} setURL
+   *   Whether the row is showing its URL.
+   */
+  #updateExplanation(item, result, setURL) {
+    let explanation = item._elements.get("explanation");
+    if (!explanation) {
+      return;
+    }
+
+    let bookmarked = item._elements.get("explanationBookmarked");
+    let hasBookmark = !!result.payload.bookmarkDateMs;
+    if (hasBookmark) {
+      let { formattedDate } = UrlbarShared.formatDate(
+        new Date(result.payload.bookmarkDateMs),
+        { forceAbsoluteDate: true }
+      );
+      this.document.l10n.setAttributes(
+        bookmarked,
+        "urlbar-result-explanation-bookmarked",
+        { date: formattedDate }
+      );
+    } else {
+      this.#l10nCache.removeElementL10n(bookmarked);
+    }
+
+    let lastVisited = item._elements.get("explanationLastVisited");
+    let hasLastVisit = setURL && !!result.payload.lastVisit;
+    if (hasLastVisit) {
+      let { formattedDate, dateFormatType } = UrlbarShared.formatDate(
+        new Date(result.payload.lastVisit)
+      );
+      let l10nId;
+      switch (dateFormatType) {
+        case UrlbarShared.DATE_FORMAT_TYPE.YESTERDAY_TODAY_TOMORROW:
+          l10nId = "urlbar-result-explanation-last-visited-relative-2";
+          break;
+        case UrlbarShared.DATE_FORMAT_TYPE.DAYS_WEEKS_MONTHS_AGO:
+          l10nId =
+            "urlbar-result-explanation-last-visited-days-weeks-months-ago";
+          break;
+        case UrlbarShared.DATE_FORMAT_TYPE.ABSOLUTE:
+          l10nId = "urlbar-result-explanation-last-visited-absolute-2";
+          break;
+        default:
+          throw new Error("Unhandled date format type: " + dateFormatType);
+      }
+      this.document.l10n.setAttributes(lastVisited, l10nId, {
+        date: formattedDate,
+      });
+    } else {
+      this.#l10nCache.removeElementL10n(lastVisited);
+    }
+
+    item.toggleAttribute("has-explanation", hasLastVisit || hasBookmark);
   }
 
   /**
@@ -1533,8 +1793,7 @@ export class UrlbarView {
 
   #createRowContentForDynamicType(item, result) {
     let { dynamicType } = result.payload;
-    let provider = this.#providersManager.getProvider(result.providerName);
-    let viewTemplate = provider.getViewTemplate(result);
+    let viewTemplate = result.viewTemplate;
     if (!viewTemplate) {
       console.error(`No viewTemplate found for ${result.providerName}`);
       return;
@@ -1547,7 +1806,10 @@ export class UrlbarView {
       item
     );
     item.toggleAttribute("has-url", classes.has("urlbarView-url"));
-    item.toggleAttribute("has-action", classes.has("urlbarView-action"));
+    item.toggleAttribute(
+      "has-action",
+      this.#showsActionLabels && classes.has("urlbarView-action")
+    );
     this.#setRowSelectable(item, item._content.hasAttribute("selectable"));
   }
 
@@ -1674,6 +1936,34 @@ export class UrlbarView {
     noWrap.appendChild(titleSeparator);
     item._elements.set("titleSeparator", titleSeparator);
 
+    if (Services.prefs.getBoolPref("browser.nova.enabled", false)) {
+      let userContext = this.#createElement("span");
+      userContext.classList.add(
+        "urlbarView-user-context",
+        "urlbarView-switchToTab-accessory"
+      );
+      noWrap.appendChild(userContext);
+      item._elements.set("userContext", userContext);
+
+      let tabGroupContainer = this.#createElement("span");
+      tabGroupContainer.classList.add(
+        "urlbarView-tab-group-container",
+        "urlbarView-switchToTab-accessory"
+      );
+      noWrap.appendChild(tabGroupContainer);
+      item._elements.set("tabGroupContainer", tabGroupContainer);
+
+      let tabGroupLabelFull = this.#createElement("span");
+      tabGroupLabelFull.classList.add("urlbarView-tab-group-label-full");
+      tabGroupContainer.appendChild(tabGroupLabelFull);
+      item._elements.set("tabGroupLabelFull", tabGroupLabelFull);
+
+      let tabGroupLabelShort = this.#createElement("span");
+      tabGroupLabelShort.classList.add("urlbarView-tab-group-label-short");
+      tabGroupContainer.appendChild(tabGroupLabelShort);
+      item._elements.set("tabGroupLabelShort", tabGroupLabelShort);
+    }
+
     let action = this.#createElement("span");
     action.className = "urlbarView-action";
     noWrap.appendChild(action);
@@ -1684,15 +1974,7 @@ export class UrlbarView {
     bodyTop.appendChild(url);
     item._elements.set("url", url);
 
-    if (lazy.UrlbarPrefs.get("resultExplanationsFeatureGate")) {
-      let explanation = this.#createElement("span");
-      explanation.classList.add(
-        "urlbarView-explanation",
-        "urlbarView-overflowable"
-      );
-      bodyTop.appendChild(explanation);
-      item._elements.set("explanation", explanation);
-    }
+    this.#createExplanation(bodyTop, item);
 
     let description = this.#createElement("div");
     description.classList.add("urlbarView-row-body-description");
@@ -1790,7 +2072,7 @@ export class UrlbarView {
 
     if (
       oldResult.payload.buttons?.length != newResult.payload.buttons?.length ||
-      !lazy.ObjectUtils.deepEqual(
+      !UrlbarShared.deepEqual(
         oldResult.payload.buttons,
         newResult.payload.buttons
       )
@@ -1842,14 +2124,16 @@ export class UrlbarView {
       item._buttons.get("tip").textContent = result.payload.buttonText;
     }
 
-    if (this.#getResultMenuCommands(result)) {
+    let hasResultMenu = !!this.#getResultMenuCommands(result);
+    item.toggleAttribute("has-menu-button", hasResultMenu);
+    if (hasResultMenu) {
       this.#addRowButton(item, {
         name: "result-menu",
         classList: ["urlbarView-button-menu"],
         l10n: result.showFeedbackMenu
           ? { id: "urlbar-result-menu-button-feedback" }
           : { id: "urlbar-result-menu-button" },
-        attributes: lazy.UrlbarPrefs.get("resultMenu.keyboardAccessible")
+        attributes: UrlbarPrefs.get("resultMenu.keyboardAccessible")
           ? null
           : {
               "keyboard-inaccessible": true,
@@ -1972,15 +2256,15 @@ export class UrlbarView {
     }
 
     if (
-      (oldResult.type == lazy.UrlbarUtils.RESULT_TYPE.DYNAMIC) !=
-      (newResult.type == lazy.UrlbarUtils.RESULT_TYPE.DYNAMIC)
+      (oldResult.type == UrlbarShared.RESULT_TYPE.DYNAMIC) !=
+      (newResult.type == UrlbarShared.RESULT_TYPE.DYNAMIC)
     ) {
       return true;
     }
 
     if (
-      oldResult.type == lazy.UrlbarUtils.RESULT_TYPE.DYNAMIC &&
-      newResult.type == lazy.UrlbarUtils.RESULT_TYPE.DYNAMIC &&
+      oldResult.type == UrlbarShared.RESULT_TYPE.DYNAMIC &&
+      newResult.type == UrlbarShared.RESULT_TYPE.DYNAMIC &&
       oldResult.payload.dynamicType != newResult.payload.dynamicType
     ) {
       return true;
@@ -2002,34 +2286,30 @@ export class UrlbarView {
     // present in other result types, so reusing them has higher risk of leaving
     // stale DOM.
     if (
-      oldResult.type == lazy.UrlbarUtils.RESULT_TYPE.TAB_SWITCH &&
+      oldResult.type == UrlbarShared.RESULT_TYPE.TAB_SWITCH &&
       newResult.type != oldResult.type
     ) {
       return true;
     }
 
     if (
-      newResult.providerName == lazy.UrlbarProviderQuickSuggest.name &&
+      newResult.providerName == "UrlbarProviderQuickSuggest" &&
       // Check if the `RESULT_TYPE` is `DYNAMIC` because otherwise the
       // `suggestionType` and `items` checks aren't relevant.
-      newResult.type == lazy.UrlbarUtils.RESULT_TYPE.DYNAMIC &&
+      newResult.type == UrlbarShared.RESULT_TYPE.DYNAMIC &&
       (oldResult.payload.suggestionType != newResult.payload.suggestionType ||
         oldResult.payload.items?.length != newResult.payload.items?.length)
     ) {
       return true;
     }
 
-    if (newResult.type == lazy.UrlbarUtils.RESULT_TYPE.DYNAMIC) {
+    if (newResult.type == UrlbarShared.RESULT_TYPE.DYNAMIC) {
       if (oldResult.providerName != newResult.providerName) {
         return true;
       }
 
-      let provider = this.#providersManager.getProvider(newResult.providerName);
       if (
-        !lazy.ObjectUtils.deepEqual(
-          provider.getViewTemplate(oldResult),
-          provider.getViewTemplate(newResult)
-        )
+        !UrlbarShared.deepEqual(oldResult.viewTemplate, newResult.viewTemplate)
       ) {
         return true;
       }
@@ -2074,13 +2354,13 @@ export class UrlbarView {
         }
       }
 
-      if (item.result.type == lazy.UrlbarUtils.RESULT_TYPE.DYNAMIC) {
+      if (item.result.type == UrlbarShared.RESULT_TYPE.DYNAMIC) {
         this.#createRowContentForDynamicType(item, result);
       } else if (result.isBottomUrlSuggestion) {
         this.#createRowContentForBottomUrl(item, result);
       } else if (
         result.isRichSuggestion ||
-        Services.prefs.getBoolPref("browser.nova.enabled", false)
+        UrlbarPrefs.get("browser.nova.enabled")
       ) {
         this.#createRowContentForRichSuggestion(item, result);
       } else {
@@ -2125,20 +2405,20 @@ export class UrlbarView {
     item.removeAttribute("feedback-acknowledgment");
 
     if (
-      result.type == lazy.UrlbarUtils.RESULT_TYPE.SEARCH &&
+      result.type == UrlbarShared.RESULT_TYPE.SEARCH &&
       !result.payload.providesSearchMode &&
       !result.payload.inPrivateWindow &&
-      result.providerName != lazy.UrlbarProviderQuickSuggest.name
+      result.providerName != "UrlbarProviderQuickSuggest"
     ) {
       item.setAttribute(
         "type",
         result.isRichSuggestion ? "rich-search" : "search"
       );
-    } else if (result.type == lazy.UrlbarUtils.RESULT_TYPE.REMOTE_TAB) {
+    } else if (result.type == UrlbarShared.RESULT_TYPE.REMOTE_TAB) {
       item.setAttribute("type", "remotetab");
-    } else if (result.type == lazy.UrlbarUtils.RESULT_TYPE.TAB_SWITCH) {
+    } else if (result.type == UrlbarShared.RESULT_TYPE.TAB_SWITCH) {
       item.setAttribute("type", "switchtab");
-    } else if (result.type == lazy.UrlbarUtils.RESULT_TYPE.TIP) {
+    } else if (result.type == UrlbarShared.RESULT_TYPE.TIP) {
       item.setAttribute("type", "tip");
       item.setAttribute("tip-type", result.payload.type);
 
@@ -2165,9 +2445,9 @@ export class UrlbarView {
           result.payload.titleL10n.args
         );
       }
-    } else if (result.source == lazy.UrlbarUtils.RESULT_SOURCE.BOOKMARKS) {
+    } else if (result.source == UrlbarShared.RESULT_SOURCE.BOOKMARKS) {
       item.setAttribute("type", "bookmark");
-    } else if (result.type == lazy.UrlbarUtils.RESULT_TYPE.DYNAMIC) {
+    } else if (result.type == UrlbarShared.RESULT_TYPE.DYNAMIC) {
       item.setAttribute("type", "dynamic");
       this.#updateRowForDynamicType(item, result);
       return;
@@ -2177,10 +2457,15 @@ export class UrlbarView {
       item.setAttribute("type", "semantic-history");
     } else if (result.providerName == "UrlbarProviderInputHistory") {
       item.setAttribute("type", "adaptive-history");
+    } else if (
+      result.providerName == "UrlbarProviderTopSites" &&
+      result.source == UrlbarShared.RESULT_SOURCE.HISTORY
+    ) {
+      item.setAttribute("type", "history");
     } else {
       item.setAttribute(
         "type",
-        lazy.UrlbarUtils.searchEngagementTelemetryType(result)
+        UrlbarShared.searchEngagementTelemetryType(result)
       );
     }
 
@@ -2220,7 +2505,7 @@ export class UrlbarView {
           ...tags.map((tag, i) => {
             const element = this.#createElement("span");
             element.className = "urlbarView-tag";
-            lazy.UrlbarUtils.addTextContentWithHighlights(
+            UrlbarShared.addTextContentWithHighlights(
               element,
               tag,
               highlights[i]
@@ -2237,30 +2522,30 @@ export class UrlbarView {
     let setURL = false;
     let isRowSelectable = true;
     switch (result.type) {
-      case lazy.UrlbarUtils.RESULT_TYPE.TAB_SWITCH:
+      case UrlbarShared.RESULT_TYPE.TAB_SWITCH:
         // Hide chiclet when showing secondaryActions.
-        if (!lazy.UrlbarPrefs.get("secondaryActions.switchToTab")) {
+        if (!UrlbarPrefs.get("secondaryActions.switchToTab")) {
           actionSetter = () => {
-            this.#setSwitchTabActionChiclet(result, action);
+            this.#setSwitchTabActionChiclet(item, result, action);
           };
         }
         setURL = true;
         break;
-      case lazy.UrlbarUtils.RESULT_TYPE.REMOTE_TAB:
+      case UrlbarShared.RESULT_TYPE.REMOTE_TAB:
         actionSetter = () => {
           this.#l10nCache.removeElementL10n(action);
           action.textContent = result.payload.device;
         };
         setURL = true;
         break;
-      case lazy.UrlbarUtils.RESULT_TYPE.AI_CHAT:
+      case UrlbarShared.RESULT_TYPE.AI_CHAT:
         actionSetter = () => {
           this.#l10nCache.setElementL10n(action, {
             id: "urlbar-result-action-ai-chat",
           });
         };
         break;
-      case lazy.UrlbarUtils.RESULT_TYPE.SEARCH:
+      case UrlbarShared.RESULT_TYPE.SEARCH:
         if (
           result.payload.suggestionObject?.suggestionType == "important_dates"
         ) {
@@ -2302,19 +2587,19 @@ export class UrlbarView {
           };
         }
         break;
-      case lazy.UrlbarUtils.RESULT_TYPE.KEYWORD:
+      case UrlbarShared.RESULT_TYPE.KEYWORD:
         isVisitAction = result.payload.input.trim() == result.payload.keyword;
         break;
-      case lazy.UrlbarUtils.RESULT_TYPE.OMNIBOX:
+      case UrlbarShared.RESULT_TYPE.OMNIBOX:
         actionSetter = () => {
           this.#l10nCache.removeElementL10n(action);
           action.textContent = result.payload.content;
         };
         break;
-      case lazy.UrlbarUtils.RESULT_TYPE.TIP:
+      case UrlbarShared.RESULT_TYPE.TIP:
         isRowSelectable = false;
         break;
-      case lazy.UrlbarUtils.RESULT_TYPE.URL:
+      case UrlbarShared.RESULT_TYPE.URL:
         if (result.providerName == "UrlbarProviderClipboard") {
           actionSetter = () => {
             this.#l10nCache.setElementL10n(action, {
@@ -2345,7 +2630,7 @@ export class UrlbarView {
         ) {
           isVisitAction = true;
         } else if (
-          (result.providerName != lazy.UrlbarProviderQuickSuggest.name ||
+          (result.providerName != "UrlbarProviderQuickSuggest" ||
             result.payload.shouldShowUrl) &&
           !result.payload.providesSearchMode
         ) {
@@ -2365,8 +2650,8 @@ export class UrlbarView {
 
     let sponsored =
       result.payload.isSponsored &&
-      result.type != lazy.UrlbarUtils.RESULT_TYPE.TAB_SWITCH &&
-      result.providerName != lazy.UrlbarProviderQuickSuggest.name;
+      result.type != UrlbarShared.RESULT_TYPE.TAB_SWITCH &&
+      result.providerName != "UrlbarProviderQuickSuggest";
     item.toggleAttribute("sponsored", !!sponsored);
     if (sponsored) {
       actionSetter = () => {
@@ -2376,10 +2661,7 @@ export class UrlbarView {
       };
     }
 
-    if (
-      result.isRichSuggestion ||
-      Services.prefs.getBoolPref("browser.nova.enabled", false)
-    ) {
+    if (result.isRichSuggestion || UrlbarPrefs.get("browser.nova.enabled")) {
       this.#updateRowForRichSuggestion(item, result);
     }
 
@@ -2393,50 +2675,20 @@ export class UrlbarView {
         });
       this.#updateOverflowTooltip(url, displayedUrl);
 
-      if (lazy.UrlbarUtils.isTextDirectionRTL(displayedUrl, this.window)) {
+      if (this.controller.isTextDirectionRTL(displayedUrl)) {
         // Stripping the url prefix may change the initial text directionality,
         // causing parts of it to jump to the end. To prevent that we insert a
         // LRM character in place of the prefix.
         displayedUrl = "\u200e" + displayedUrl;
         highlights = this.#offsetHighlights(highlights, 1);
       }
-      lazy.UrlbarUtils.addTextContentWithHighlights(
-        url,
-        displayedUrl,
-        highlights
-      );
+      UrlbarShared.addTextContentWithHighlights(url, displayedUrl, highlights);
     } else {
       url.textContent = "";
       this.#updateOverflowTooltip(url, "");
     }
 
-    let explanation = item._elements.get("explanation");
-    if (explanation && setURL && result.payload.lastVisit) {
-      item.toggleAttribute("has-explanation", true);
-      let { isRelative, formattedDate } = lazy.UrlbarUtils.formatDate(
-        new Date(result.payload.lastVisit)
-      );
-      if (isRelative) {
-        this.document.l10n.setAttributes(
-          explanation,
-          "urlbar-result-explanation-last-visited-relative",
-          { date: formattedDate }
-        );
-      } else {
-        this.document.l10n.setAttributes(
-          explanation,
-          "urlbar-result-explanation-last-visited-absolute",
-          { date: formattedDate }
-        );
-      }
-    } else {
-      if (explanation) {
-        explanation.removeAttribute("data-l10n-id");
-        explanation.removeAttribute("data-l10n-args");
-        explanation.textContent = "";
-      }
-      item.toggleAttribute("has-explanation", false);
-    }
+    this.#updateExplanation(item, result, setURL);
 
     title.toggleAttribute("is-url", isVisitAction);
     if (isVisitAction) {
@@ -2447,16 +2699,18 @@ export class UrlbarView {
       };
     }
 
-    item.toggleAttribute("has-action", actionSetter);
-    if (actionSetter) {
-      actionSetter();
-      item._originalActionSetter = actionSetter;
-    } else {
-      item._originalActionSetter = () => {
-        this.#l10nCache.removeElementL10n(action);
-        action.textContent = "";
-      };
-      item._originalActionSetter();
+    if (this.#showsActionLabels) {
+      item.toggleAttribute("has-action", actionSetter);
+      if (actionSetter) {
+        actionSetter();
+        item._originalActionSetter = actionSetter;
+      } else {
+        item._originalActionSetter = () => {
+          this.#l10nCache.removeElementL10n(action);
+          action.textContent = "";
+        };
+        item._originalActionSetter();
+      }
     }
 
     if (!title.hasAttribute("is-url")) {
@@ -2482,11 +2736,11 @@ export class UrlbarView {
 
   #iconForResult(result, iconUrlOverride = null) {
     if (
-      result.source == lazy.UrlbarUtils.RESULT_SOURCE.HISTORY &&
-      (result.type == lazy.UrlbarUtils.RESULT_TYPE.SEARCH ||
-        result.type == lazy.UrlbarUtils.RESULT_TYPE.KEYWORD)
+      result.source == UrlbarShared.RESULT_SOURCE.HISTORY &&
+      (result.type == UrlbarShared.RESULT_TYPE.SEARCH ||
+        result.type == UrlbarShared.RESULT_TYPE.KEYWORD)
     ) {
-      return lazy.UrlbarUtils.ICON.HISTORY;
+      return UrlbarShared.ICON.HISTORY;
     }
 
     if (iconUrlOverride) {
@@ -2504,20 +2758,20 @@ export class UrlbarView {
     }
 
     if (
-      result.type == lazy.UrlbarUtils.RESULT_TYPE.SEARCH &&
+      result.type == UrlbarShared.RESULT_TYPE.SEARCH &&
       result.payload.trending
     ) {
-      return lazy.UrlbarUtils.ICON.TRENDING;
+      return UrlbarShared.ICON.TRENDING;
     }
 
     if (
-      result.type == lazy.UrlbarUtils.RESULT_TYPE.SEARCH ||
-      result.type == lazy.UrlbarUtils.RESULT_TYPE.KEYWORD
+      result.type == UrlbarShared.RESULT_TYPE.SEARCH ||
+      result.type == UrlbarShared.RESULT_TYPE.KEYWORD
     ) {
-      return lazy.UrlbarUtils.ICON.SEARCH_GLASS;
+      return UrlbarShared.ICON.SEARCH_GLASS;
     }
 
-    return lazy.UrlbarUtils.ICON.DEFAULT;
+    return UrlbarShared.ICON.DEFAULT;
   }
 
   #getBlobUrlForResult(result, blob) {
@@ -2542,6 +2796,22 @@ export class UrlbarView {
   }
 
   async #updateRowForDynamicType(item, result) {
+    // The update is applied asynchronously (getViewUpdate round-trips to
+    // another process on the message path), so expose a promise that resolves
+    // once it lands. Callers that read the updated DOM await it via
+    // UrlbarTestUtils.waitForAutocompleteResultAt.
+    let resolveViewUpdate;
+    item._dynamicViewUpdatePromise = new Promise(
+      resolve => (resolveViewUpdate = resolve)
+    );
+    try {
+      await this.#applyDynamicTypeViewUpdate(item, result);
+    } finally {
+      resolveViewUpdate();
+    }
+  }
+
+  async #applyDynamicTypeViewUpdate(item, result) {
     item.setAttribute("dynamicType", result.payload.dynamicType);
 
     let idsByName = new Map();
@@ -2551,9 +2821,8 @@ export class UrlbarView {
     }
 
     // Get the view update from the result's provider.
-    let provider = this.#providersManager.getProvider(result.providerName);
-    let viewUpdate = await provider.getViewUpdate(result, idsByName);
-    if (item.result != result) {
+    let viewUpdate = await this.controller.getViewUpdate(result, idsByName);
+    if (item.result != result || !viewUpdate) {
       return;
     }
 
@@ -2580,7 +2849,7 @@ export class UrlbarView {
         this.#l10nCache.setElementL10n(node, update.l10n);
       } else if (update.hasOwnProperty("textContent")) {
         this.#l10nCache.removeElementL10n(node);
-        lazy.UrlbarUtils.addTextContentWithHighlights(
+        UrlbarShared.addTextContentWithHighlights(
           node,
           update.textContent,
           update.highlights
@@ -2593,13 +2862,10 @@ export class UrlbarView {
     // The "rich-suggestion" attribute isn't used in Nova.
     item.toggleAttribute(
       "rich-suggestion",
-      !Services.prefs.getBoolPref("browser.nova.enabled", false)
+      !UrlbarPrefs.get("browser.nova.enabled")
     );
 
-    this.#setRowSelectable(
-      item,
-      result.type != lazy.UrlbarUtils.RESULT_TYPE.TIP
-    );
+    this.#setRowSelectable(item, result.type != UrlbarShared.RESULT_TYPE.TIP);
 
     let favicon = item._elements.get("favicon");
     if (result.richSuggestionIconSize) {
@@ -2655,16 +2921,17 @@ export class UrlbarView {
 
   #updateRowContentForBottomUrl(item, result) {
     item.classList.add("with-bottom-url");
+    item.toggleAttribute("has-url", true);
 
     // The "rich-suggestion" attribute isn't used in Nova.
     item.toggleAttribute(
       "rich-suggestion",
-      !Services.prefs.getBoolPref("browser.nova.enabled", false)
+      !UrlbarPrefs.get("browser.nova.enabled")
     );
 
     item.setAttribute(
       "type",
-      lazy.UrlbarUtils.searchEngagementTelemetryType(result)
+      UrlbarShared.searchEngagementTelemetryType(result)
     );
     item.toggleAttribute("sponsored", result.payload.isSponsored);
 
@@ -2700,7 +2967,7 @@ export class UrlbarView {
     this.#l10nCache.setElementL10n(bottomLabel, result.payload.bottomTextL10n);
 
     let url = item._elements.get("url");
-    url.textContent = lazy.UrlbarUtils.prepareUrlForDisplay(result.payload.url);
+    url.textContent = UrlbarShared.prepareUrlForDisplay(result.payload.url);
   }
 
   /**
@@ -2734,7 +3001,7 @@ export class UrlbarView {
         this.visibleResults.push(result);
         seenOnlyHeuristicOrSearchSuggestions &&=
           result.heuristic ||
-          (result.type == lazy.UrlbarUtils.RESULT_TYPE.SEARCH &&
+          (result.type == UrlbarShared.RESULT_TYPE.SEARCH &&
             result.payload.suggestion);
         if (result.exposureTelemetry) {
           this.controller.engagementEvent.addExposure(
@@ -2794,7 +3061,7 @@ export class UrlbarView {
       // Show the search suggestions label only if there are other visible
       // results before this one that aren't the heuristic or suggestions.
       !(
-        item.result.type == lazy.UrlbarUtils.RESULT_TYPE.SEARCH &&
+        item.result.type == UrlbarShared.RESULT_TYPE.SEARCH &&
         item.result.payload.suggestion &&
         seenOnlyHeuristicOrSearchSuggestions
       )
@@ -2812,7 +3079,7 @@ export class UrlbarView {
     if (
       !label ||
       item.result.hideRowLabel ||
-      lazy.ObjectUtils.deepEqual(label, lastVisibleLabel)
+      UrlbarShared.deepEqual(label, lastVisibleLabel)
     ) {
       this.#l10nCache.removeElementL10n(item, { attribute: "label" });
       if (groupAriaLabel) {
@@ -2857,7 +3124,7 @@ export class UrlbarView {
    *   returns an l10n object for the label's l10n string: `{ id, args }`
    */
   #rowLabel(row) {
-    if (!lazy.UrlbarPrefs.get("groupLabels.enabled")) {
+    if (!UrlbarPrefs.get("groupLabels.enabled")) {
       return null;
     }
 
@@ -2866,7 +3133,7 @@ export class UrlbarView {
     }
 
     let engineName =
-      row.result.payload.engine || lazy.SearchService.defaultEngine.name;
+      row.result.payload.engine || this.controller.engineStore.default?.name;
 
     if (row.result.payload.trending) {
       return {
@@ -2879,7 +3146,7 @@ export class UrlbarView {
       return { id: "urlbar-group-recent-searches" };
     }
 
-    if (row.result.providerName == lazy.UrlbarProviderQuickSuggest.name) {
+    if (row.result.providerName == "UrlbarProviderQuickSuggest") {
       return row.result.isBestMatch
         ? null
         : { id: "urlbar-group-firefox-suggest" };
@@ -2902,17 +3169,17 @@ export class UrlbarView {
     }
 
     switch (row.result.type) {
-      case lazy.UrlbarUtils.RESULT_TYPE.KEYWORD:
-      case lazy.UrlbarUtils.RESULT_TYPE.REMOTE_TAB:
-      case lazy.UrlbarUtils.RESULT_TYPE.TAB_SWITCH:
-      case lazy.UrlbarUtils.RESULT_TYPE.URL:
+      case UrlbarShared.RESULT_TYPE.KEYWORD:
+      case UrlbarShared.RESULT_TYPE.REMOTE_TAB:
+      case UrlbarShared.RESULT_TYPE.TAB_SWITCH:
+      case UrlbarShared.RESULT_TYPE.URL:
         return { id: "urlbar-group-firefox-suggest" };
-      case lazy.UrlbarUtils.RESULT_TYPE.SEARCH:
+      case UrlbarShared.RESULT_TYPE.SEARCH:
         return {
           id: "urlbar-group-search-suggestions",
           args: { engine: engineName },
         };
-      case lazy.UrlbarUtils.RESULT_TYPE.DYNAMIC:
+      case UrlbarShared.RESULT_TYPE.DYNAMIC:
         if (row.result.providerName == "quickactions") {
           return { id: "urlbar-group-quickactions" };
         }
@@ -2927,8 +3194,8 @@ export class UrlbarView {
 
     if (
       !visible &&
-      row.result.type != lazy.UrlbarUtils.RESULT_TYPE.TIP &&
-      row.result.type != lazy.UrlbarUtils.RESULT_TYPE.DYNAMIC
+      row.result.type != UrlbarShared.RESULT_TYPE.TIP &&
+      row.result.type != UrlbarShared.RESULT_TYPE.DYNAMIC
     ) {
       // Reset the overflow state of elements that can overflow in case their
       // content changes while they're hidden. When making the row visible
@@ -2938,6 +3205,10 @@ export class UrlbarView {
       let tagsContainer = row._elements.get("tagsContainer");
       if (tagsContainer) {
         this.#setElementOverflowing(tagsContainer, false);
+      }
+      let explanation = row._elements.get("explanation");
+      if (explanation) {
+        this.#setElementOverflowing(explanation, false);
       }
     }
   }
@@ -2984,8 +3255,8 @@ export class UrlbarView {
     // flicker, and the first visible result's source being an action doesn't
     // necessarily imply we are in actions mode, therefore we should check both.
     if (
-      this.input.searchMode?.source != lazy.UrlbarUtils.RESULT_SOURCE.ACTIONS &&
-      this.visibleResults[0]?.source != lazy.UrlbarUtils.RESULT_SOURCE.ACTIONS
+      this.input.searchMode?.source != UrlbarShared.RESULT_SOURCE.ACTIONS &&
+      this.visibleResults[0]?.source != UrlbarShared.RESULT_SOURCE.ACTIONS
     ) {
       this.#rows.toggleAttribute("actionmode", false);
     }
@@ -2996,10 +3267,14 @@ export class UrlbarView {
   }
 
   #startRemoveStaleRowsTimer() {
+    // A query that got superseded before it ended leaves its timer armed, and
+    // removing stale rows also accepts tentative exposures, so an outlived one
+    // would do both to the query starting here.
+    this.#cancelRemoveStaleRowsTimer();
     this.#removeStaleRowsTimer = this.window.setTimeout(() => {
       this.#removeStaleRowsTimer = null;
       this.#removeStaleRows();
-    }, lazy.UrlbarPrefs.get("removeStaleRowsTimeout"));
+    }, UrlbarPrefs.get("removeStaleRowsTimeout"));
   }
 
   #cancelRemoveStaleRowsTimer() {
@@ -3044,9 +3319,8 @@ export class UrlbarView {
     }
 
     let result = row?.result;
-    let provider = this.#providersManager.getProvider(result?.providerName);
-    if (provider) {
-      provider.tryMethod("onBeforeSelection", result, element);
+    if (result) {
+      this.controller.onBeforeSelection(result, element);
     }
 
     this.#setAccessibleFocus(setAccessibleFocus && element);
@@ -3063,8 +3337,8 @@ export class UrlbarView {
       this.input.setResultForCurrentValue(result);
     }
 
-    if (provider) {
-      provider.tryMethod("onSelection", result, element);
+    if (result) {
+      this.controller.onSelection(result, element);
     }
   }
 
@@ -3246,6 +3520,22 @@ export class UrlbarView {
     return element?.closest(".urlbarView-row");
   }
 
+  /**
+   * @param {number} id
+   *   A UrlbarResult id.
+   * @returns {Element|null}
+   *   The row currently displaying the result with that id, or null. A result
+   *   appears in the view at most once, so this matches at most one row.
+   */
+  #getRowByResultId(id) {
+    for (let row of this.#rows.children) {
+      if (row.result?.id === id) {
+        return row;
+      }
+    }
+    return null;
+  }
+
   #setAccessibleFocus(item) {
     if (item) {
       if (!item.id) {
@@ -3280,7 +3570,7 @@ export class UrlbarView {
     }
 
     if (result.payload.providesSearchMode) {
-      if (result.type == lazy.UrlbarUtils.RESULT_TYPE.RESTRICT) {
+      if (result.type == UrlbarShared.RESULT_TYPE.RESTRICT) {
         let localSearchMode =
           result.payload.l10nRestrictKeywords[0].toLowerCase();
         let keywords = result.payload.l10nRestrictKeywords
@@ -3296,9 +3586,7 @@ export class UrlbarView {
         });
       } else if (
         result.providerName == "UrlbarProviderTokenAliasEngines" &&
-        lazy.UrlbarPrefs.getScotchBonnetPref(
-          "searchRestrictKeywords.featureGate"
-        )
+        UrlbarPrefs.getScotchBonnetPref("searchRestrictKeywords.featureGate")
       ) {
         this.#l10nCache.setElementL10n(titleNode, {
           id: "urlbar-result-search-with-engine-keywords",
@@ -3326,7 +3614,7 @@ export class UrlbarView {
     let titleAndHighlights = result.getDisplayableValueAndHighlights("title", {
       tokens: this.#queryContext.tokens,
     });
-    lazy.UrlbarUtils.addTextContentWithHighlights(
+    UrlbarShared.addTextContentWithHighlights(
       titleNode,
       titleAndHighlights.value,
       titleAndHighlights.highlights
@@ -3336,12 +3624,15 @@ export class UrlbarView {
   /**
    * Offsets all highlight ranges by a given amount.
    *
-   * @param {Array} highlights The highlights which should be offset.
-   * @param {int} startOffset
+   * @param {Array|undefined} highlights The highlights which should be offset.
+   * @param {number} startOffset
    *    The number by which we want to offset the highlights range starts.
-   * @returns {Array} The offset highlights.
+   * @returns {Array|undefined} The offset highlights.
    */
   #offsetHighlights(highlights, startOffset) {
+    if (!highlights) {
+      return highlights;
+    }
     return highlights.map(highlight => [
       highlight[0] + startOffset,
       highlight[1],
@@ -3349,25 +3640,49 @@ export class UrlbarView {
   }
 
   /**
-   * Sets the content of the 'Switch To Tab' chiclet.
+   * Sets the content of the 'Switch To Tab' action chiclet and the related
+   * user-context and tab-group actions.
    *
+   * @param {Element} item
+   *   The result's row element.
    * @param {UrlbarResult} result
    *   The result for which the content is being set.
    * @param {Element} actionNode
-   *   The DOM node for the result's action.
+   *   The DOM node for the result's action (the switch-to-tab chiclet).
    */
-  #setSwitchTabActionChiclet(result, actionNode) {
+  #setSwitchTabActionChiclet(item, result, actionNode) {
     actionNode.classList.add("urlbarView-switchToTab");
 
+    let splitview = this.chromeWindow.gBrowser.selectedTab.splitview;
+    let shouldMoveTabToSplitView =
+      splitview &&
+      !splitview.tabs.some(
+        tab => tab.linkedBrowser.currentURI.spec === result.payload.url
+      );
+    this.#l10nCache.setElementL10n(actionNode, {
+      id: shouldMoveTabToSplitView
+        ? "urlbar-result-action-move-tab-to-split-view"
+        : "urlbar-result-action-switch-tab",
+    });
+
+    if (!Services.prefs.getBoolPref("browser.nova.enabled", false)) {
+      this.#updateOtherActionChicletsProton(result, actionNode);
+      return;
+    }
+
+    this.#updateUserContextAction(item, result);
+    this.#updateTabGroupAction(item, result);
+  }
+
+  // Proton only
+  #updateOtherActionChicletsProton(result, actionNode) {
     let contextualIdentityAction = actionNode.parentNode.querySelector(
       ".action-contextualidentity"
     );
 
     if (
-      result.type == lazy.UrlbarUtils.RESULT_TYPE.TAB_SWITCH &&
-      lazy.UrlbarProviderOpenTabs.isContainerUserContextId(
-        result.payload.userContextId
-      )
+      result.type == UrlbarShared.RESULT_TYPE.TAB_SWITCH &&
+      UrlbarShared.isContainerUserContextId(result.payload.userContextId)
     ) {
       if (!contextualIdentityAction) {
         contextualIdentityAction = actionNode.cloneNode(true);
@@ -3392,7 +3707,7 @@ export class UrlbarView {
     );
 
     if (
-      result.type == lazy.UrlbarUtils.RESULT_TYPE.TAB_SWITCH &&
+      result.type == UrlbarShared.RESULT_TYPE.TAB_SWITCH &&
       result.payload.tabGroup
     ) {
       if (!tabGroupAction) {
@@ -3405,19 +3720,9 @@ export class UrlbarView {
     } else {
       tabGroupAction?.remove();
     }
-    let splitview = this.chromeWindow.gBrowser.selectedTab.splitview;
-    let shouldMoveTabToSplitView =
-      splitview &&
-      !splitview.tabs.some(
-        tab => tab.linkedBrowser.currentURI.spec === result.payload.url
-      );
-    this.#l10nCache.setElementL10n(actionNode, {
-      id: shouldMoveTabToSplitView
-        ? "urlbar-result-action-move-tab-to-split-view"
-        : "urlbar-result-action-switch-tab",
-    });
   }
 
+  // Proton only
   #addContextualIdentityToSwitchTabChiclet(result, actionNode) {
     let label = lazy.ContextualIdentityService.getUserContextLabel(
       result.payload.userContextId
@@ -3470,6 +3775,7 @@ export class UrlbarView {
     }
   }
 
+  // Proton only
   #addGroupToSwitchTabChiclet(result, actionNode) {
     const group = this.chromeWindow.gBrowser.getTabGroupById(
       result.payload.tabGroup
@@ -3521,6 +3827,128 @@ export class UrlbarView {
       "--tab-group-text-color",
       group.style.getPropertyValue("--tab-group-text-color")
     );
+  }
+
+  #updateUserContextAction(item, result) {
+    let identity;
+    let iconUrl;
+    let label;
+    if (
+      result.type == UrlbarShared.RESULT_TYPE.TAB_SWITCH &&
+      result.payload.userContextId &&
+      UrlbarShared.isContainerUserContextId(result.payload.userContextId)
+    ) {
+      identity = lazy.ContextualIdentityService.getPublicIdentityFromId(
+        result.payload.userContextId
+      );
+      iconUrl = identity?.icon
+        ? lazy.ContextualIdentityService.getContainerIconURL(identity.icon)
+        : null;
+      label = lazy.ContextualIdentityService.getUserContextLabel(
+        result.payload.userContextId
+      ).trim();
+    }
+
+    let contextNode = item._elements.get("userContext");
+
+    if (!iconUrl && !label) {
+      contextNode.toggleAttribute("hidden", true);
+      this.#l10nCache.removeElementL10n(contextNode);
+      return;
+    }
+
+    if (iconUrl) {
+      contextNode.style.setProperty("--user-context-icon", `url(${iconUrl})`);
+    } else {
+      contextNode.textContent = label;
+      contextNode.style.removeProperty("--user-context-icon");
+    }
+
+    for (let n of contextNode.classList) {
+      if (n.startsWith("identity-color-")) {
+        contextNode.classList.remove(n);
+        break;
+      }
+    }
+    if (identity?.color) {
+      contextNode.classList.add("identity-color-" + identity.color);
+    }
+
+    if (label) {
+      contextNode.setAttribute("title", label);
+      contextNode.setAttribute("aria-label", label);
+    } else {
+      contextNode.removeAttribute("title");
+      contextNode.removeAttribute("aria-label");
+    }
+
+    contextNode.toggleAttribute("hidden", false);
+  }
+
+  #updateTabGroupAction(item, result) {
+    let group;
+    if (
+      result.type == UrlbarShared.RESULT_TYPE.TAB_SWITCH &&
+      result.payload.tabGroup
+    ) {
+      group = this.chromeWindow.gBrowser.getTabGroupById(
+        result.payload.tabGroup
+      );
+    }
+
+    let containerNode = item._elements.get("tabGroupContainer");
+    let fullLabelNode = item._elements.get("tabGroupLabelFull");
+    let shortLabelNode = item._elements.get("tabGroupLabelShort");
+
+    if (!group) {
+      containerNode.toggleAttribute("hidden", true);
+      containerNode.removeAttribute("title");
+      containerNode.removeAttribute("aria-label");
+      this.#l10nCache.removeElementL10n(fullLabelNode);
+      this.#l10nCache.removeElementL10n(shortLabelNode);
+      return;
+    }
+
+    let label = group.label.trim();
+    if (label) {
+      this.#l10nCache.removeElementL10n(fullLabelNode);
+      this.#l10nCache.removeElementL10n(shortLabelNode);
+      fullLabelNode.textContent = label;
+      shortLabelNode.textContent = label[0];
+      containerNode.setAttribute("title", label);
+      containerNode.setAttribute("aria-label", label);
+    } else {
+      for (let node of [fullLabelNode, shortLabelNode]) {
+        this.#l10nCache.setElementL10n(node, {
+          id: `urlbar-result-action-tab-group-unnamed`,
+        });
+      }
+      containerNode.removeAttribute("title");
+      containerNode.removeAttribute("aria-label");
+    }
+
+    containerNode.style.setProperty(
+      "--tab-group-color",
+      group.style.getPropertyValue("--tab-group-color")
+    );
+    containerNode.style.setProperty(
+      "--tab-group-color-invert",
+      group.style.getPropertyValue("--tab-group-color-invert")
+    );
+    containerNode.style.setProperty(
+      "--tab-group-color-pale",
+      group.style.getPropertyValue("--tab-group-color-pale")
+    );
+    containerNode.style.setProperty(
+      "--tab-group-background-color",
+      group.style.getPropertyValue("--tab-group-background-color")
+    );
+    containerNode.style.setProperty(
+      "--tab-group-text-color",
+      group.style.getPropertyValue("--tab-group-text-color")
+    );
+
+    containerNode.toggleAttribute("hidden", false);
   }
 
   /**
@@ -3618,7 +4046,7 @@ export class UrlbarView {
       return false;
     }
     let result = this.#queryContext.results[0];
-    if (result.type != lazy.UrlbarUtils.RESULT_TYPE.TIP) {
+    if (result.type != UrlbarShared.RESULT_TYPE.TIP) {
       return false;
     }
     let buttons = this.#rows.firstElementChild._buttons;
@@ -3654,14 +4082,14 @@ export class UrlbarView {
       { id: "urlbar-result-action-move-tab-to-split-view" },
     ];
 
-    if (lazy.UrlbarPrefs.get("groupLabels.enabled")) {
+    if (UrlbarPrefs.get("groupLabels.enabled")) {
       idArgs.push({ id: "urlbar-group-firefox-suggest" });
       idArgs.push({ id: "urlbar-group-best-match" });
     }
 
     let suggestSponsoredEnabled =
-      lazy.UrlbarPrefs.get("quickSuggestEnabled") &&
-      lazy.UrlbarPrefs.get("suggest.quicksuggest.sponsored");
+      UrlbarPrefs.get("quickSuggestEnabled") &&
+      UrlbarPrefs.get("suggest.quicksuggest.sponsored");
     if (suggestSponsoredEnabled) {
       idArgs.push({ id: "urlbar-result-action-sponsored" });
     }
@@ -3686,23 +4114,13 @@ export class UrlbarView {
     // ongoing. Generally there's no reason for our string-caching paths to be
     // async and it may even be a bad idea (except for the final necessary
     // `this.#l10nCache.ensureAll()` call).
-    if (!lazy.SearchService.hasSuccessfullyInitialized) {
+    if (!this.controller.engineStore.initialized) {
       return [];
     }
 
     let idArgs = [];
 
-    let { defaultEngine, defaultPrivateEngine } = lazy.SearchService;
-    let engineNames = [defaultEngine?.name, defaultPrivateEngine?.name].filter(
-      engineName => engineName
-    );
-
-    if (defaultPrivateEngine) {
-      idArgs.push({
-        id: "urlbar-result-action-search-in-private-w-engine",
-        args: { engine: defaultPrivateEngine.name },
-      });
-    }
+    let defaultEngineName = this.controller.engineStore.default.name;
 
     let engineStringIDs = [
       "urlbar-result-action-tabtosearch-web",
@@ -3710,21 +4128,17 @@ export class UrlbarView {
       "urlbar-result-action-search-w-engine",
     ];
     for (let id of engineStringIDs) {
-      idArgs.push(
-        ...engineNames.map(engineName => ({
-          id,
-          args: { engine: engineName },
-        }))
-      );
+      idArgs.push({
+        id,
+        args: { engine: defaultEngineName },
+      });
     }
 
-    if (lazy.UrlbarPrefs.get("groupLabels.enabled")) {
-      idArgs.push(
-        ...engineNames.map(engineName => ({
-          id: "urlbar-group-search-suggestions",
-          args: { engine: engineName },
-        }))
-      );
+    if (UrlbarPrefs.get("groupLabels.enabled")) {
+      idArgs.push({
+        id: "urlbar-group-search-suggestions",
+        args: { engine: defaultEngineName },
+      });
     }
 
     return idArgs;
@@ -3744,9 +4158,7 @@ export class UrlbarView {
     /**
      * @type {?UrlbarResultCommand[]}
      */
-    let commands = this.#providersManager
-      .getProvider(result.providerName)
-      ?.tryMethod("getResultCommands", result, this.#queryContext?.isPrivate);
+    let commands = result.commands;
     if (commands) {
       this.#resultMenuCommands.set(result, commands);
       return commands;
@@ -3757,7 +4169,7 @@ export class UrlbarView {
       commands.push({
         name: RESULT_MENU_COMMANDS.DISMISS,
         l10n: result.payload.blockL10n || {
-          id: "urlbar-result-menu-dismiss-suggestion",
+          id: "urlbar-result-menu-dismiss-suggestion2",
         },
       });
     }
@@ -3765,7 +4177,7 @@ export class UrlbarView {
       commands.push({
         name: RESULT_MENU_COMMANDS.HELP,
         l10n: result.payload.helpL10n || {
-          id: "urlbar-result-menu-learn-more",
+          id: "urlbar-result-menu-learn-more2",
         },
       });
     }
@@ -3773,7 +4185,7 @@ export class UrlbarView {
       commands.push({
         name: RESULT_MENU_COMMANDS.MANAGE,
         l10n: {
-          id: "urlbar-result-menu-manage-firefox-suggest",
+          id: "urlbar-result-menu-manage-firefox-suggest2",
         },
       });
     }
@@ -3787,33 +4199,22 @@ export class UrlbarView {
    * Popuplates the result menu with commands.
    *
    * @param {object} options
-   * @param {XULTextElement} options.menupopup
+   * @param {PanelList} options.panel
    * @param {UrlbarResultCommand[]} options.commands
    */
-  #populateResultMenu({ menupopup = this.resultMenu, commands }) {
-    menupopup.textContent = "";
+  async #populateResultMenu({ panel = this.resultMenu, commands }) {
+    panel.textContent = "";
+    await this.#l10nCache.ensureAll(commands.map(e => e.l10n).filter(e => e));
     for (let data of commands) {
-      if (data.children) {
-        let popup = this.document.createXULElement("menupopup");
-        this.#populateResultMenu({
-          menupopup: popup,
-          commands: data.children,
-        });
-        let menu = this.document.createXULElement("menu");
-        this.#l10nCache.setElementL10n(menu, data.l10n);
-        menu.appendChild(popup);
-        menupopup.appendChild(menu);
-        continue;
-      }
       if (data.name == "separator") {
-        menupopup.appendChild(this.document.createXULElement("menuseparator"));
+        panel.appendChild(this.document.createElement("separator"));
         continue;
       }
-      let menuitem = this.document.createXULElement("menuitem");
+      let menuitem = this.document.createElement("panel-item");
       menuitem.dataset.command = data.name;
       menuitem.classList.add("urlbarView-result-menuitem");
       this.#l10nCache.setElementL10n(menuitem, data.l10n);
-      menupopup.appendChild(menuitem);
+      panel.appendChild(menuitem);
     }
   }
 
@@ -3830,7 +4231,7 @@ export class UrlbarView {
 
     let localSearchMode;
     if (source) {
-      localSearchMode = lazy.UrlbarUtils.LOCAL_SEARCH_MODES.find(
+      localSearchMode = UrlbarShared.LOCAL_SEARCH_MODES.find(
         m => m.source == source
       );
     }
@@ -3841,8 +4242,8 @@ export class UrlbarView {
       let isPrivateSearchWithoutPrivateEngine =
         result.payload.inPrivateWindow && !result.payload.isPrivateEngine;
       let isSearchHistory =
-        result.type == lazy.UrlbarUtils.RESULT_TYPE.SEARCH &&
-        result.source == lazy.UrlbarUtils.RESULT_SOURCE.HISTORY;
+        result.type == UrlbarShared.RESULT_TYPE.SEARCH &&
+        result.source == UrlbarShared.RESULT_SOURCE.HISTORY;
       let isSearchSuggestion = result.payload.suggestion && !isSearchHistory;
 
       // For one-off buttons having a source, we update the action for the
@@ -3888,7 +4289,7 @@ export class UrlbarView {
 
       // If an engine is selected, update search results to use that engine.
       // Otherwise, restore their original engines.
-      if (result.type == lazy.UrlbarUtils.RESULT_TYPE.SEARCH) {
+      if (result.type == UrlbarShared.RESULT_TYPE.SEARCH) {
         if (engine) {
           if (!result.payload.originalEngine) {
             result.payload.originalEngine = result.payload.engine;
@@ -3928,7 +4329,7 @@ export class UrlbarView {
           history: "urlbar-result-action-search-history",
           tabs: "urlbar-result-action-search-tabs",
         };
-        let sourceName = lazy.UrlbarUtils.getResultSourceName(
+        let sourceName = UrlbarShared.getResultSourceName(
           localSearchMode.source
         );
         this.#l10nCache.setElementL10n(action, {
@@ -3949,7 +4350,7 @@ export class UrlbarView {
         if (item._originalActionSetter) {
           item._originalActionSetter();
           if (result.heuristic) {
-            favicon.src = result.payload.icon || lazy.UrlbarUtils.ICON.DEFAULT;
+            favicon.src = result.payload.icon || UrlbarShared.ICON.DEFAULT;
           }
         } else {
           console.error("An item is missing the action setter");
@@ -3970,7 +4371,7 @@ export class UrlbarView {
       if (!iconOverride && (localSearchMode || engine)) {
         // For one-offs without an icon, do not allow restyled URL results to
         // use their own icons.
-        iconOverride = lazy.UrlbarUtils.ICON.SEARCH_GLASS;
+        iconOverride = UrlbarShared.ICON.SEARCH_GLASS;
       }
       if (
         result.heuristic ||
@@ -3989,7 +4390,7 @@ export class UrlbarView {
     // If the view is open without the input being focused, it will not close
     // automatically when the window loses focus. We might be in this state
     // after a Search Tip is shown on an engine homepage.
-    if (!lazy.UrlbarPrefs.get("ui.popup.disable_autohide")) {
+    if (!UrlbarPrefs.get("ui.popup.disable_autohide")) {
       this.close();
     }
   }
@@ -4114,50 +4515,57 @@ export class UrlbarView {
     this.#enableOrDisableRowWrap();
   }
 
+  // Currently the resultMenu is the only element to consume click events, the context
+  // menu uses command events (below).
+  on_click(event) {
+    let result = this.#resultMenuResult;
+    this.#resultMenuResult = null;
+    let menuitem = event.target;
+    switch (menuitem.dataset.command) {
+      case RESULT_MENU_COMMANDS.HELP:
+        menuitem.dataset.url =
+          result.payload.helpUrl ||
+          this.controller.getSupportUrl("awesome-bar-result-menu");
+        break;
+    }
+    this.input.pickResult({ result, event, element: menuitem });
+  }
+
   on_command(event) {
     let contextMenu;
-    if (event.currentTarget == this.resultMenu) {
-      let result = this.#resultMenuResult;
-      this.#resultMenuResult = null;
-      let menuitem = event.target;
-      switch (menuitem.dataset.command) {
-        case RESULT_MENU_COMMANDS.HELP:
-          menuitem.dataset.url =
-            result.payload.helpUrl ||
-            Services.urlFormatter.formatURLPref("app.support.baseURL") +
-              "awesome-bar-result-menu";
-          break;
-      }
-      this.input.pickResult(result, event, menuitem);
-    } else if (
-      (contextMenu = event.target.closest("#urlbarView-context-menu"))
-    ) {
+    if ((contextMenu = event.target.closest("#urlbarView-context-menu"))) {
       let row = contextMenu.triggerNode.closest(".urlbarView-row");
-      this.input.pickResult(row.result, event, event.target);
+      this.input.pickResult({
+        result: row.result,
+        event,
+        element: event.target,
+      });
     }
   }
 
+  on_showing(event) {
+    let commands;
+    let splitButton = event.target.triggeringEvent.detail.target.closest(
+      ".urlbarView-splitbutton"
+    );
+
+    if (splitButton) {
+      // Show the commands the are defined in its Split Button.
+      let mainButton = splitButton.firstElementChild;
+      let buttonName = mainButton.dataset.name;
+      commands = this.#resultMenuResult.payload.buttons.find(
+        b => b.name == buttonName
+      ).menu;
+    } else {
+      commands = this.#getResultMenuCommands(this.#resultMenuResult);
+    }
+
+    this.#populateResultMenu({ commands });
+  }
+
   on_popupshowing(event) {
-    if (event.target == this.resultMenu) {
-      let commands;
-
-      let splitButton = event.triggerEvent?.detail.target?.closest(
-        ".urlbarView-splitbutton"
-      );
-      if (splitButton) {
-        // Show the commands the are defined in its Split Button.
-        let mainButton = splitButton.firstElementChild;
-        let buttonName = mainButton.dataset.name;
-        commands = this.#resultMenuResult.payload.buttons.find(
-          b => b.name == buttonName
-        ).menu;
-      } else {
-        commands = this.#getResultMenuCommands(this.#resultMenuResult);
-      }
-
-      this.#populateResultMenu({ commands });
-    } else if (event.target.id == "urlbarView-context-menu") {
-      if (!lazy.UrlbarPrefs.get("contextMenu.featureGate")) {
+    if (event.target.id == "urlbarView-context-menu") {
+      if (!UrlbarPrefs.get("contextMenu.featureGate")) {
         event.preventDefault();
         return;
       }
@@ -4207,7 +4615,7 @@ export class UrlbarView {
     event.preventDefault();
 
     if (
-      !lazy.UrlbarPrefs.get("contextMenu.featureGate") ||
+      !UrlbarPrefs.get("contextMenu.featureGate") ||
       !event.target.closest(".urlbarView-row")
     ) {
       // Don't show the context menu from the background or the group label etc.
@@ -4230,17 +4638,31 @@ export class UrlbarView {
       event
     );
   }
+
+  clearTopSitesCache() {
+    this.queryContextCache.clearTopSitesCache();
+  }
 }
 
 /**
  * Implements a QueryContext cache, working as a circular buffer, when a new
- * entry is added at the top, the last item is remove from the bottom.
+ * entry is added at the top, the last item is remove from the bottom. Entries
+ * are keyed by both search string and page, since results depend on the page
+ * the user is on.
  */
 class QueryContextCache {
-  #cache;
   #size;
+
+  /**  @type {UrlbarQueryContext[]} */
+  #cache = [];
+
+  /**
+   * We store the top-sites context separately since it will often be needed
+   * and therefore shouldn't be evicted except when the top sites change.
+   *
+   * @type {?UrlbarQueryContext}
+   */
   #topSitesContext;
-  #topSitesListener;
 
   /**
    * Constructor.
@@ -4249,13 +4671,6 @@ class QueryContextCache {
    */
   constructor(size) {
     this.#size = size;
-    this.#cache = [];
-
-    // We store the top-sites context separately since it will often be needed
-    // and therefore shouldn't be evicted except when the top sites change.
-    this.#topSitesContext = null;
-    this.#topSitesListener = () => (this.#topSitesContext = null);
-    lazy.UrlbarProviderTopSites.addTopSitesListener(this.#topSitesListener);
   }
 
   /**
@@ -4265,11 +4680,21 @@ class QueryContextCache {
     return this.#size;
   }
 
-  /**
-   * @returns {UrlbarQueryContext} The cached top-sites context or null if none.
-   */
+  // The cached top-sites context or null if none.
   get topSitesContext() {
     return this.#topSitesContext;
+  }
+
+  clearTopSitesCache() {
+    this.#topSitesContext = null;
+  }
+
+  /**
+   * Removes all entries from the cache, including the top-sites context.
+   */
+  clear() {
+    this.#cache = [];
+    this.clearTopSitesCache();
   }
 
   /**
@@ -4307,7 +4732,11 @@ class QueryContextCache {
       return;
     }
 
-    let index = this.#cache.findIndex(e => e.searchString == searchString);
+    let index = this.#cache.findIndex(
+      e =>
+        e.searchString == searchString &&
+        e.currentPage == queryContext.currentPage
+    );
     if (index != -1) {
       if (this.#cache[index] == queryContext) {
         return;
@@ -4319,7 +4748,17 @@ class QueryContextCache {
     }
   }
 
-  get(searchString) {
-    return this.#cache.find(e => e.searchString == searchString);
+  /**
+   * @param {string} searchString
+   *   The search string the context was created for.
+   * @param {string} [currentPage]
+   *   The URL of the page the context was created for.
+   * @returns {?UrlbarQueryContext}
+   *   The cached context, if any.
+   */
+  get(searchString, currentPage) {
+    return this.#cache.find(
+      e => e.searchString == searchString && e.currentPage == currentPage
+    );
   }
 }

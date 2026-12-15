@@ -50,7 +50,6 @@ import mozilla.components.browser.icons.preparer.DiskIconPreparer
 import mozilla.components.browser.icons.preparer.IconPreprarer
 import mozilla.components.browser.icons.preparer.MemoryIconPreparer
 import mozilla.components.browser.icons.preparer.MerinoManifestIconPreparer
-import mozilla.components.browser.icons.preparer.TippyTopIconPreparer
 import mozilla.components.browser.icons.processor.DiskIconProcessor
 import mozilla.components.browser.icons.processor.IconProcessor
 import mozilla.components.browser.icons.processor.MemoryIconProcessor
@@ -70,6 +69,7 @@ import mozilla.components.support.images.CancelOnDetach
 import mozilla.components.support.images.DesiredSize
 import mozilla.components.support.images.decoder.AndroidImageDecoder
 import mozilla.components.support.images.decoder.ImageDecoder
+import mozilla.components.support.ktx.android.content.pixelSizeFor
 import mozilla.components.support.ktx.kotlinx.coroutines.flow.filterChanged
 import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
@@ -94,8 +94,6 @@ internal val sharedDiskCache = IconDiskCache()
  * @param memoryInfoProvider Used to check available memory when deciding whether to cache icons.
  * @param manifestProvider An instance of [MerinoManifestProvider] used to look up website metadata
  * for loading an icon.
- * @param useMerinoManifest Whether to use the embedded Merino manifest instead of the Tippy Top
- * icon list as an icon source.
  * @param preparers List of [IconPreprarer] instances that enrich an [IconRequest] before loading.
  * @param loaders List of [IconLoader] instances used to load icons.
  * @param decoders List of [ImageDecoder] instances to use when decoding a loaded icon into a [Bitmap].
@@ -108,13 +106,8 @@ class BrowserIcons(
     private val generator: IconGenerator = DefaultIconGenerator(),
     private val memoryInfoProvider: MemoryInfoProvider = DefaultMemoryInfoProvider(context),
     manifestProvider: MerinoManifestProvider = MerinoManifestProvider(context.assets),
-    useMerinoManifest: Boolean = false,
     private val preparers: List<IconPreprarer> = listOf(
-        if (useMerinoManifest) {
-            MerinoManifestIconPreparer(manifestProvider = manifestProvider)
-        } else {
-            TippyTopIconPreparer(context.assets)
-        },
+        MerinoManifestIconPreparer(manifestProvider = manifestProvider),
         MemoryIconPreparer(sharedMemoryCache),
         DiskIconPreparer(sharedDiskCache),
     ),
@@ -143,8 +136,8 @@ class BrowserIcons(
     val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
 ) : MemoryConsumer {
     private val logger = Logger("BrowserIcons")
-    private val maximumSize = context.resources.getDimensionPixelSize(R.dimen.mozac_browser_icons_maximum_size)
-    private val minimumSize = context.resources.getDimensionPixelSize(R.dimen.mozac_browser_icons_minimum_size)
+    private val maximumSize = context.pixelSizeFor(R.dimen.mozac_browser_icons_maximum_size)
+    private val minimumSize = context.pixelSizeFor(R.dimen.mozac_browser_icons_minimum_size)
     private val scope = CoroutineScope(jobDispatcher)
     private val backgroundHttpIconLoader = NonBlockingHttpIconLoader(
         httpClient = httpClient,
@@ -347,7 +340,7 @@ class BrowserIcons(
     }
 
     private fun desiredSizeForRequest(request: IconRequest) = DesiredSize(
-        targetSize = context.resources.getDimensionPixelSize(request.size.dimen),
+        targetSize = context.pixelSizeFor(request.size.dimen),
         minSize = minimumSize,
         maxSize = maximumSize,
         maxScaleFactor = MAXIMUM_SCALE_FACTOR,
@@ -471,7 +464,7 @@ private fun decodeIconLoaderResult(
 @VisibleForTesting
 internal fun IconRequest.getDesiredSize(context: Context, minimumSize: Int, maximumSize: Int) =
     DesiredSize(
-        targetSize = context.resources.getDimensionPixelSize(size.dimen),
+        targetSize = context.pixelSizeFor(size.dimen),
         minSize = minimumSize,
         maxSize = maximumSize,
         maxScaleFactor = MAXIMUM_SCALE_FACTOR,

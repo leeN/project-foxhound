@@ -5,6 +5,7 @@
 #include "CanvasRenderingContext2D.h"
 
 #include <algorithm>
+#include <numbers>
 
 #include "CanvasImageCache.h"
 #include "CanvasUtils.h"
@@ -1105,7 +1106,7 @@ CanvasRenderingContext2D::ContextState::ContextState(const ContextState& aOther)
       textBaseline(aOther.textBaseline),
       textDirection(aOther.textDirection),
       fontKerning(aOther.fontKerning),
-      fontStretch(aOther.fontStretch),
+      fontWidth(aOther.fontWidth),
       fontVariantCaps(aOther.fontVariantCaps),
       textRendering(aOther.textRendering),
       letterSpacing(aOther.letterSpacing),
@@ -2594,7 +2595,7 @@ already_AddRefed<CanvasGradient> CanvasRenderingContext2D::CreateRadialGradient(
 
 already_AddRefed<CanvasGradient> CanvasRenderingContext2D::CreateConicGradient(
     double aAngle, double aCx, double aCy) {
-  double adjustedStartAngle = aAngle + M_PI / 2.0;
+  double adjustedStartAngle = aAngle + std::numbers::pi / 2.0;
   return MakeAndAddRef<CanvasConicGradient>(this, adjustedStartAngle,
                                             Point(aCx, aCy));
 }
@@ -3034,7 +3035,7 @@ void CanvasRenderingContext2D::SetLetterSpacing(
   Maybe<float> value = ParseSpacing(aLetterSpacing, normalized);
   if (value) {
     CurrentState().letterSpacing = *value;
-    CurrentState().letterSpacingStr = normalized;
+    CurrentState().letterSpacingStr = std::move(normalized);
   }
 }
 
@@ -3051,7 +3052,7 @@ void CanvasRenderingContext2D::SetWordSpacing(const nsACString& aWordSpacing) {
   Maybe<float> value = ParseSpacing(aWordSpacing, normalized);
   if (value) {
     CurrentState().wordSpacing = *value;
-    CurrentState().wordSpacingStr = normalized;
+    CurrentState().wordSpacingStr = std::move(normalized);
   }
 }
 
@@ -3112,7 +3113,7 @@ Maybe<float> CanvasRenderingContext2D::ParseSpacing(const nsACString& aSpacing,
     }
     value = style->StyleText()->mLetterSpacing.AsLength().ToCSSPixels();
   }
-  aNormalized = normalized;
+  aNormalized = std::move(normalized);
   return Some(value);
 }
 
@@ -4261,41 +4262,41 @@ bool CanvasRenderingContext2D::SetFontInternal(const nsACString& aFont,
 
   resizedFont.kerning = CanvasToGfx(CurrentState().fontKerning);
 
-  // fontStretch handling: if fontStretch is not 'normal', apply it;
+  // fontWidth handling: if fontWidth is not 'normal', apply it;
   // if it is normal, then use whatever the shorthand set.
   // XXX(jfkthame) The interaction between the shorthand and the separate attr
   // here is not clearly spec'd, and we may want to reconsider it (or revise
   // the available values); see https://github.com/whatwg/html/issues/8103.
-  switch (CurrentState().fontStretch) {
+  switch (CurrentState().fontWidth) {
     case CanvasFontStretch::Normal:
       // Leave whatever the shorthand set.
       break;
     case CanvasFontStretch::Ultra_condensed:
-      resizedFont.stretch = StyleFontStretch::ULTRA_CONDENSED;
+      resizedFont.width = StyleFontWidth::ULTRA_CONDENSED;
       break;
     case CanvasFontStretch::Extra_condensed:
-      resizedFont.stretch = StyleFontStretch::EXTRA_CONDENSED;
+      resizedFont.width = StyleFontWidth::EXTRA_CONDENSED;
       break;
     case CanvasFontStretch::Condensed:
-      resizedFont.stretch = StyleFontStretch::CONDENSED;
+      resizedFont.width = StyleFontWidth::CONDENSED;
       break;
     case CanvasFontStretch::Semi_condensed:
-      resizedFont.stretch = StyleFontStretch::SEMI_CONDENSED;
+      resizedFont.width = StyleFontWidth::SEMI_CONDENSED;
       break;
     case CanvasFontStretch::Semi_expanded:
-      resizedFont.stretch = StyleFontStretch::SEMI_EXPANDED;
+      resizedFont.width = StyleFontWidth::SEMI_EXPANDED;
       break;
     case CanvasFontStretch::Expanded:
-      resizedFont.stretch = StyleFontStretch::EXPANDED;
+      resizedFont.width = StyleFontWidth::EXPANDED;
       break;
     case CanvasFontStretch::Extra_expanded:
-      resizedFont.stretch = StyleFontStretch::EXTRA_EXPANDED;
+      resizedFont.width = StyleFontWidth::EXTRA_EXPANDED;
       break;
     case CanvasFontStretch::Ultra_expanded:
-      resizedFont.stretch = StyleFontStretch::ULTRA_EXPANDED;
+      resizedFont.width = StyleFontWidth::ULTRA_EXPANDED;
       break;
     default:
-      MOZ_ASSERT_UNREACHABLE("unknown stretch value");
+      MOZ_ASSERT_UNREACHABLE("unknown width value");
       break;
   }
 
@@ -4379,9 +4380,9 @@ static void SerializeFontForCanvas(const StyleFontFamilyList& aList,
     aUsedFont.Append(" ");
   }
 
-  // font-stretch is serialized using CSS Fonts 3 keywords, not percentages.
-  if (!aStyle.stretch.IsNormal() &&
-      Servo_FontStretch_SerializeKeyword(&aStyle.stretch, &aUsedFont)) {
+  // font-width is serialized using CSS Fonts 3 keywords, not percentages.
+  if (!aStyle.width.IsNormal() &&
+      Servo_FontWidth_SerializeKeyword(&aStyle.width, &aUsedFont)) {
     aUsedFont.Append(" ");
   }
 
@@ -4430,7 +4431,7 @@ bool CanvasRenderingContext2D::SetFontInternalDisconnected(
   float size = 0.0f;
   bool smallCaps = false;
   if (!ServoCSSParser::ParseFontShorthandForMatching(
-          aFont, urlExtraData, list, fontStyle.style, fontStyle.stretch,
+          aFont, urlExtraData, list, fontStyle.style, fontStyle.width,
           fontStyle.weight, &size, &smallCaps)) {
     return false;
   }
@@ -4440,36 +4441,36 @@ bool CanvasRenderingContext2D::SetFontInternalDisconnected(
   fontStyle.allowForceGDIClassic = false;
 #endif
 
-  switch (CurrentState().fontStretch) {
+  switch (CurrentState().fontWidth) {
     case CanvasFontStretch::Normal:
       // Leave whatever the shorthand set.
       break;
     case CanvasFontStretch::Ultra_condensed:
-      fontStyle.stretch = StyleFontStretch::ULTRA_CONDENSED;
+      fontStyle.width = StyleFontWidth::ULTRA_CONDENSED;
       break;
     case CanvasFontStretch::Extra_condensed:
-      fontStyle.stretch = StyleFontStretch::EXTRA_CONDENSED;
+      fontStyle.width = StyleFontWidth::EXTRA_CONDENSED;
       break;
     case CanvasFontStretch::Condensed:
-      fontStyle.stretch = StyleFontStretch::CONDENSED;
+      fontStyle.width = StyleFontWidth::CONDENSED;
       break;
     case CanvasFontStretch::Semi_condensed:
-      fontStyle.stretch = StyleFontStretch::SEMI_CONDENSED;
+      fontStyle.width = StyleFontWidth::SEMI_CONDENSED;
       break;
     case CanvasFontStretch::Semi_expanded:
-      fontStyle.stretch = StyleFontStretch::SEMI_EXPANDED;
+      fontStyle.width = StyleFontWidth::SEMI_EXPANDED;
       break;
     case CanvasFontStretch::Expanded:
-      fontStyle.stretch = StyleFontStretch::EXPANDED;
+      fontStyle.width = StyleFontWidth::EXPANDED;
       break;
     case CanvasFontStretch::Extra_expanded:
-      fontStyle.stretch = StyleFontStretch::EXTRA_EXPANDED;
+      fontStyle.width = StyleFontWidth::EXTRA_EXPANDED;
       break;
     case CanvasFontStretch::Ultra_expanded:
-      fontStyle.stretch = StyleFontStretch::ULTRA_EXPANDED;
+      fontStyle.width = StyleFontWidth::ULTRA_EXPANDED;
       break;
     default:
-      MOZ_ASSERT_UNREACHABLE("unknown stretch value");
+      MOZ_ASSERT_UNREACHABLE("unknown width value");
       break;
   }
 
@@ -4686,7 +4687,7 @@ struct MOZ_STACK_CLASS CanvasBidiProcessor final
     }
   }
 
-  class PropertyProvider : public gfxTextRun::PropertyProvider {
+  class PropertyProvider final : public gfxTextRun::PropertyProvider {
    public:
     explicit PropertyProvider(const CanvasBidiProcessor& aProcessor)
         : mProcessor(aProcessor) {}
@@ -4726,6 +4727,10 @@ struct MOZ_STACK_CLASS CanvasBidiProcessor final
 
     mozilla::StyleHyphens GetHyphensOption() const {
       return mozilla::StyleHyphens::None;
+    }
+
+    nscoord LetterSpacing() const {
+      return NSToCoordRound(mProcessor.mLetterSpacing);
     }
 
     // Methods only used when hyphenation is active, not relevant to canvas2d:
@@ -4964,14 +4969,15 @@ struct MOZ_STACK_CLASS CanvasBidiProcessor final
       strokeOpts.mMiterLimit = state.miterLimit;
       strokeOpts.mDashLength = state.dash.Length();
       strokeOpts.mDashPattern =
-          (strokeOpts.mDashLength > 0) ? state.dash.Elements() : 0;
+          (strokeOpts.mDashLength > 0) ? state.dash.Elements() : nullptr;
       strokeOpts.mDashOffset = state.dashOffset;
 
       params.drawMode = DrawMode::GLYPH_STROKE;
       params.strokeOpts = &strokeOpts;
     }
 
-    mTextRun->Draw(gfxTextRun::Range(mTextRun.get()), point, params);
+    imgDrawingParams dummy;
+    mTextRun->Draw(gfxTextRun::Range(mTextRun.get()), point, params, dummy);
   }
 
   // current text run
@@ -5761,7 +5767,7 @@ static Matrix ComputeRotationMatrix(gfxFloat aRotatedWidth,
       aDegrees == VideoRotation::kDegree_270) {
     std::swap(shiftVideoCenterToOrigin.x, shiftVideoCenterToOrigin.y);
   }
-  auto angle = static_cast<double>(aDegrees) / 180.0 * M_PI;
+  auto angle = static_cast<double>(aDegrees) / 180.0 * std::numbers::pi;
   Matrix rotation = Matrix::Rotation(static_cast<gfx::Float>(angle));
   Point shiftLeftTopToOrigin(aRotatedWidth / 2.0, aRotatedHeight / 2.0);
   return rotation.PreTranslate(shiftVideoCenterToOrigin)
@@ -6257,19 +6263,18 @@ void CanvasRenderingContext2D::DrawDirectlyToCanvas(
 
   if (mContextProperties != CanvasContextProperties::None &&
       aImage.mImgContainer->GetType() == imgIContainer::TYPE_VECTOR) {
-    SVGEmbeddingContextPaint* contextPaint =
-        svgContext.GetOrCreateContextPaint();
+    Maybe<nscolor> fill, stroke;
     const ContextState& state = CurrentState();
 
     if (mContextProperties != CanvasContextProperties::Fill &&
         state.StyleIsColor(Style::STROKE)) {
-      contextPaint->SetStroke(state.colorStyles[Style::STROKE]);
+      stroke = Some(state.colorStyles[Style::STROKE]);
     }
-
     if (mContextProperties != CanvasContextProperties::Stroke &&
         state.StyleIsColor(Style::FILL)) {
-      contextPaint->SetFill(state.colorStyles[Style::FILL]);
+      fill = Some(state.colorStyles[Style::FILL]);
     }
+    svgContext.SetContextPaint(fill, stroke);
   }
 
   auto result = aImage.mImgContainer->Draw(

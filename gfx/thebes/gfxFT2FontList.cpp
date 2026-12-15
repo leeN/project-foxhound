@@ -2,20 +2,19 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+#include <android/log.h>
+#include <dirent.h>
+
+#include "gfxAndroidPlatform.h"
 #include "mozilla/Base64.h"
 #include "mozilla/EndianUtils.h"
 #include "mozilla/MemoryReporting.h"
-
-#include "mozilla/dom/ContentChild.h"
-#include "gfxAndroidPlatform.h"
 #include "mozilla/Omnijar.h"
 #include "mozilla/UniquePtr.h"
 #include "mozilla/UniquePtrExtensions.h"
+#include "mozilla/dom/ContentChild.h"
 #include "nsReadableUtils.h"
-
 #include "nsXULAppAPI.h"
-#include <dirent.h>
-#include <android/log.h>
 #define ALOG(args...) __android_log_print(ANDROID_LOG_INFO, "Gecko", ##args)
 
 #include "ft2build.h"
@@ -23,41 +22,38 @@
 #include FT_TRUETYPE_TAGS_H
 #include FT_TRUETYPE_TABLES_H
 #include FT_MULTIPLE_MASTERS_H
+#include "SharedFontList-impl.h"
 #include "cairo-ft.h"
-
 #include "gfxFT2FontList.h"
 #include "gfxFT2Fonts.h"
 #include "gfxFT2Utils.h"
-#include "gfxUserFontSet.h"
 #include "gfxFontUtils.h"
-#include "SharedFontList-impl.h"
+#include "gfxUserFontSet.h"
 #define StandardFonts
 #include "StandardFonts-android.inc"
 #undef StandardFonts
-#include "harfbuzz/hb-ot.h"  // for name ID constants
-
-#include "nsServiceManagerUtils.h"
-#include "nsIGfxInfo.h"
-#include "mozilla/Components.h"
-#include "nsIObserverService.h"
-#include "nsTArray.h"
-#include "nsUnicharUtils.h"
-#include "nsCRT.h"
-
-#include "nsDirectoryServiceUtils.h"
-#include "nsDirectoryServiceDefs.h"
-#include "nsAppDirectoryServiceDefs.h"
-#include "nsMemory.h"
-#include "nsPresContext.h"
-#include "gfxFontConstants.h"
-
-#include "mozilla/EndianUtils.h"
-#include "mozilla/Preferences.h"
-#include "mozilla/scache/StartupCache.h"
-#include "mozilla/glean/GfxMetrics.h"
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+
+#include "gfxFontConstants.h"
+#include "harfbuzz/hb-ot.h"  // for name ID constants
+#include "mozilla/Components.h"
+#include "mozilla/EndianUtils.h"
+#include "mozilla/Preferences.h"
+#include "mozilla/glean/GfxMetrics.h"
+#include "mozilla/scache/StartupCache.h"
+#include "nsAppDirectoryServiceDefs.h"
+#include "nsCRT.h"
+#include "nsDirectoryServiceDefs.h"
+#include "nsDirectoryServiceUtils.h"
+#include "nsIGfxInfo.h"
+#include "nsIObserverService.h"
+#include "nsMemory.h"
+#include "nsPresContext.h"
+#include "nsServiceManagerUtils.h"
+#include "nsTArray.h"
+#include "nsUnicharUtils.h"
 
 #ifdef MOZ_WIDGET_ANDROID
 #  include "AndroidBuild.h"
@@ -108,12 +104,13 @@ already_AddRefed<SharedFTFace> FT2FontEntry::GetFTFace(bool aCommit) {
     NS_ASSERTION(item, "failed to find zip entry");
 
     uint32_t bufSize = item->RealSize();
-    uint8_t* fontDataBuf = static_cast<uint8_t*>(malloc(bufSize));
-    if (fontDataBuf) {
+    if (uint8_t* fontDataBuf = static_cast<uint8_t*>(malloc(bufSize))) {
       nsZipCursor cursor(item, reader, fontDataBuf, bufSize);
       cursor.Copy(&bufSize);
       NS_ASSERTION(bufSize == item->RealSize(), "error reading bundled font");
-      RefPtr<FTUserFontData> ufd = new FTUserFontData(fontDataBuf, bufSize);
+      // fontData takes ownership of fontDataBuf
+      auto fontData = MakeRefPtr<FontData>(std::move(fontDataBuf), bufSize);
+      auto ufd = MakeRefPtr<FTUserFontData>(fontData);
       face = ufd->CloneFace(mFTFontIndex);
       if (!face) {
         NS_WARNING("failed to create freetype face");
@@ -186,7 +183,7 @@ gfxFontEntry* FT2FontEntry::Clone() const {
   fe->mFilename = mFilename;
   fe->mFTFontIndex = mFTFontIndex;
   fe->mWeightRange = mWeightRange;
-  fe->mStretchRange = mStretchRange;
+  fe->mWidthRange = mWidthRange;
   fe->mStyleRange = mStyleRange;
   return fe;
 }
@@ -230,8 +227,13 @@ gfxFont* FT2FontEntry::CreateFontInstance(const gfxFontStyle* aStyle) {
     loadFlags &= ~FT_LOAD_NO_AUTOHINT;
   }
 
-  RefPtr<UnscaledFontFreeType> unscaledFont(mUnscaledFont);
+  RefPtr<UnscaledFontFreeType> unscaledFont;
+  {
+    AutoReadLock lock(mLock);
+    unscaledFont = RefPtr<UnscaledFontFreeType>(mUnscaledFont);
+  }
   if (!unscaledFont) {
+    AutoWriteLock lock(mLock);
     RefPtr<SharedFTFace> origFace(mFTFace);
     unscaledFont = !mFilename.IsEmpty() && mFilename[0] == '/'
                        ? new UnscaledFontFreeType(mFilename.get(), mFTFontIndex,
@@ -247,12 +249,12 @@ gfxFont* FT2FontEntry::CreateFontInstance(const gfxFontStyle* aStyle) {
 
 /* static */
 already_AddRefed<FT2FontEntry> FT2FontEntry::CreateFontEntry(
-    const nsACString& aFontName, WeightRange aWeight, StretchRange aStretch,
-    SlantStyleRange aStyle, const uint8_t* aFontData, uint32_t aLength) {
+    const nsACString& aFontName, WeightRange aWeight, WidthRange aWidth,
+    SlantStyleRange aStyle, FontData* aFontData) {
   // Ownership of aFontData is passed in here; the fontEntry must
   // retain it as long as the FT_Face needs it, and ensure it is
   // eventually deleted.
-  RefPtr<FTUserFontData> ufd = MakeRefPtr<FTUserFontData>(aFontData, aLength);
+  RefPtr<FTUserFontData> ufd = MakeRefPtr<FTUserFontData>(aFontData);
   RefPtr<SharedFTFace> face = ufd->CloneFace();
   if (!face) {
     return nullptr;
@@ -265,7 +267,7 @@ already_AddRefed<FT2FontEntry> FT2FontEntry::CreateFontEntry(
     fe->mFTFace = face.forget().take();  // mFTFace takes ownership.
     fe->mStyleRange = aStyle;
     fe->mWeightRange = aWeight;
-    fe->mStretchRange = aStretch;
+    fe->mWidthRange = aWidth;
     fe->mIsDataUserFont = true;
   }
   return fe.forget();
@@ -277,7 +279,7 @@ FT2FontEntry* FT2FontEntry::CreateFontEntry(const FontListEntry& aFLE) {
   fe->mFilename = aFLE.filepath();
   fe->mFTFontIndex = aFLE.index();
   fe->mWeightRange = WeightRange::FromScalar(aFLE.weightRange());
-  fe->mStretchRange = StretchRange::FromScalar(aFLE.stretchRange());
+  fe->mWidthRange = WidthRange::FromScalar(aFLE.widthRange());
   fe->mStyleRange = SlantStyleRange::FromScalar(aFLE.styleRange());
   return fe;
 }
@@ -285,9 +287,9 @@ FT2FontEntry* FT2FontEntry::CreateFontEntry(const FontListEntry& aFLE) {
 // Extract font entry properties from an hb_face_t
 static void SetPropertiesFromFace(gfxFontEntry* aFontEntry,
                                   const hb_face_t* aFace) {
-  // OS2 width class to CSS 'stretch' mapping from
+  // OS2 width class to CSS 'width' mapping from
   // https://docs.microsoft.com/en-gb/typography/opentype/spec/os2#uswidthclass
-  const float kOS2WidthToStretch[] = {
+  const float kOS2WidthToWidth[] = {
       100,    // (invalid, treat as normal)
       50,     // Ultra-condensed
       62.5,   // Extra-condensed
@@ -316,22 +318,22 @@ static void SetPropertiesFromFace(gfxFontEntry* aFontEntry,
       hb_face_reference_table(aFace, HB_TAG('O', 'S', '/', '2')));
   data = hb_blob_get_data(os2blob, &len);
   uint16_t os2weight = 400;
-  float stretch = 100.0;
+  float width = 100.0;
   if (len >= offsetof(OS2Table, fsType)) {
     const OS2Table* os2 = reinterpret_cast<const OS2Table*>(data);
     os2weight = os2->usWeightClass;
     uint16_t os2width = os2->usWidthClass;
-    if (os2width < std::size(kOS2WidthToStretch)) {
-      stretch = kOS2WidthToStretch[os2width];
+    if (os2width < std::size(kOS2WidthToWidth)) {
+      width = kOS2WidthToWidth[os2width];
     }
   }
 
   aFontEntry->mStyleRange = SlantStyleRange(
       (style & 2) ? FontSlantStyle::ITALIC : FontSlantStyle::NORMAL);
   aFontEntry->mWeightRange = WeightRange(FontWeight::FromInt(int(os2weight)));
-  aFontEntry->mStretchRange = StretchRange(FontStretch::FromFloat(stretch));
+  aFontEntry->mWidthRange = WidthRange(FontWidth::FromFloat(width));
 
-  // For variable fonts, update the style/weight/stretch attributes if the
+  // For variable fonts, update the style/weight/width attributes if the
   // corresponding variation axes are present.
   aFontEntry->SetupVariationRanges();
 }
@@ -356,7 +358,7 @@ FT2FontEntry* FT2FontEntry::CreateFontEntry(const nsACString& aName,
     // these attributes anyway. We just set defaults here to be safe.
     fe->mStyleRange = SlantStyleRange(FontSlantStyle::NORMAL);
     fe->mWeightRange = WeightRange(FontWeight::NORMAL);
-    fe->mStretchRange = StretchRange(FontStretch::NORMAL);
+    fe->mWidthRange = WidthRange(FontWidth::NORMAL);
   }
 
   return fe;
@@ -578,9 +580,8 @@ hb_blob_t* FT2FontEntry::GetFontTable(uint32_t aTableTag) {
   if (FTUserFontData* userFontData = GetUserFontData()) {
     // If there's a cairo font face, we may be able to return a blob
     // that just wraps a range of the attached user font data
-    if (userFontData->FontData()) {
-      return gfxFontUtils::GetTableFromFontData(userFontData->FontData(),
-                                                aTableTag);
+    if (const auto* data = userFontData->GetData()) {
+      return gfxFontUtils::GetTableFromFontData(data, aTableTag);
     }
   }
 
@@ -695,7 +696,7 @@ void FT2FontFamily::AddFacesToFontList(nsTArray<FontListEntry>* aFontList) {
 
     aFontList->AppendElement(FontListEntry(
         Name(), fe->Name(), fe->mFilename, fe->Weight().AsScalar(),
-        fe->Stretch().AsScalar(), fe->SlantStyle().AsScalar(), fe->mFTFontIndex,
+        fe->Width().AsScalar(), fe->SlantStyle().AsScalar(), fe->mFTFontIndex,
         Visibility()));
   }
 }
@@ -729,7 +730,7 @@ void gfxFT2FontList::CollectInitData(const FontListEntry& aFLE,
       ->AppendElement(fontlist::Face::InitData{
           aFLE.filepath(), aFLE.index(), false,
           WeightRange::FromScalar(aFLE.weightRange()),
-          StretchRange::FromScalar(aFLE.stretchRange()),
+          WidthRange::FromScalar(aFLE.widthRange()),
           SlantStyleRange::FromScalar(aFLE.styleRange())});
   nsAutoCString psname(aPSName), fullname(aFullName);
   if (!psname.IsEmpty()) {
@@ -1051,8 +1052,8 @@ bool gfxFT2FontList::AppendFacesFromCachedFaceList(CollectFunc aCollectFace,
       break;
     }
 
-    int32_t minStretch, maxStretch;
-    readIntPair(minStretch, maxStretch);
+    int32_t minWidth, maxWidth;
+    readIntPair(minWidth, maxWidth);
 
     if (!nextField(start, end)) {
       break;
@@ -1069,17 +1070,17 @@ bool gfxFT2FontList::AppendFacesFromCachedFaceList(CollectFunc aCollectFace,
     }
     FontVisibility visibility = FontVisibility(strtoul(start, nullptr, 10));
 
-    FontListEntry fle(familyName, faceName, aFileName,
-                      WeightRange(FontWeight::FromRaw(minWeight),
-                                  FontWeight::FromRaw(maxWeight))
-                          .AsScalar(),
-                      StretchRange(FontStretch::FromRaw(minStretch),
-                                   FontStretch::FromRaw(maxStretch))
-                          .AsScalar(),
-                      SlantStyleRange(FontSlantStyle::FromRaw(minStyle),
-                                      FontSlantStyle::FromRaw(maxStyle))
-                          .AsScalar(),
-                      index, visibility);
+    FontListEntry fle(
+        familyName, faceName, aFileName,
+        WeightRange(FontWeight::FromRaw(minWeight),
+                    FontWeight::FromRaw(maxWeight))
+            .AsScalar(),
+        WidthRange(FontWidth::FromRaw(minWidth), FontWidth::FromRaw(maxWidth))
+            .AsScalar(),
+        SlantStyleRange(FontSlantStyle::FromRaw(minStyle),
+                        FontSlantStyle::FromRaw(maxStyle))
+            .AsScalar(),
+        index, visibility);
 
     aCollectFace(fle, psname, fullname, aStdFile);
     count++;
@@ -1109,9 +1110,9 @@ void FT2FontEntry::AppendToFaceList(nsCString& aFaceList,
   aFaceList.Append(FontNameCache::kRangeSep);
   aFaceList.AppendInt(Weight().Max().Raw());
   aFaceList.Append(FontNameCache::kFieldSep);
-  aFaceList.AppendInt(Stretch().Min().Raw());
+  aFaceList.AppendInt(Width().Min().Raw());
   aFaceList.Append(FontNameCache::kRangeSep);
-  aFaceList.AppendInt(Stretch().Max().Raw());
+  aFaceList.AppendInt(Width().Max().Raw());
   aFaceList.Append(FontNameCache::kFieldSep);
   aFaceList.Append(aPSName);
   aFaceList.Append(FontNameCache::kFieldSep);
@@ -1433,7 +1434,7 @@ void gfxFT2FontList::AddFaceToList(const nsCString& aEntryName, uint32_t aIndex,
 
     if (SharedFontList()) {
       FontListEntry fle(familyName, fe->Name(), fe->mFilename,
-                        fe->Weight().AsScalar(), fe->Stretch().AsScalar(),
+                        fe->Weight().AsScalar(), fe->Width().AsScalar(),
                         fe->SlantStyle().AsScalar(), fe->mFTFontIndex,
                         visibility);
       CollectInitData(fle, psname, fullname, aStdFile);
@@ -1457,14 +1458,14 @@ void gfxFT2FontList::AddFaceToList(const nsCString& aEntryName, uint32_t aIndex,
     if (LOG_ENABLED()) {
       nsAutoCString weightString;
       fe->Weight().ToString(weightString);
-      nsAutoCString stretchString;
-      fe->Stretch().ToString(stretchString);
+      nsAutoCString widthString;
+      fe->Width().ToString(widthString);
       LOG(
           ("(fontinit) added (%s) to family (%s)"
-           " with style: %s weight: %s stretch: %s",
+           " with style: %s weight: %s width: %s",
            fe->Name().get(), familyName.get(),
            fe->IsItalic() ? "italic" : "normal", weightString.get(),
-           stretchString.get()));
+           widthString.get()));
     }
   }
 }
@@ -1581,15 +1582,6 @@ void gfxFT2FontList::FindFonts() {
     if (noFontByFontAPI) {
       // Font API doesn't seem to work. Use legacy way.
       useSystemFontAPI = false;
-    }
-
-    if (!StaticPrefs::gfx_font_rendering_colr_v1_enabled()) {
-      // We turn off COLRv1 fonts support. Newer android versions have
-      // COLRv1 emoji font, and a legacy and hidden CBDT font we understand,
-      // so try to find NotoColorEmojiLegacy.ttf explicitly for now.
-      nsAutoCString legacyEmojiFont(androidFontsRoot);
-      legacyEmojiFont.Append("/NotoColorEmojiLegacy.ttf");
-      AppendFacesFromFontFile(legacyEmojiFont, mFontNameCache.get(), kStandard);
     }
   }
 
@@ -1849,12 +1841,12 @@ already_AddRefed<gfxFontEntry> gfxFT2FontList::CreateFontEntry(
 already_AddRefed<gfxFontEntry> gfxFT2FontList::LookupLocalFont(
     FontVisibilityProvider* aFontVisibilityProvider,
     const nsACString& aFontName, WeightRange aWeightForEntry,
-    StretchRange aStretchForEntry, SlantStyleRange aStyleForEntry) {
+    WidthRange aWidthForEntry, SlantStyleRange aStyleForEntry) {
   AutoLock lock(mLock);
 
   if (SharedFontList()) {
     return LookupInSharedFaceNameList(aFontVisibilityProvider, aFontName,
-                                      aWeightForEntry, aStretchForEntry,
+                                      aWeightForEntry, aWidthForEntry,
                                       aStyleForEntry);
   }
 
@@ -1909,7 +1901,7 @@ searchDone:
   if (fe) {
     fe->mStyleRange = aStyleForEntry;
     fe->mWeightRange = aWeightForEntry;
-    fe->mStretchRange = aStretchForEntry;
+    fe->mWidthRange = aWidthForEntry;
     fe->mIsLocalUserFont = true;
   }
 
@@ -1932,14 +1924,12 @@ FontFamily gfxFT2FontList::GetDefaultFontForPlatform(
 
 already_AddRefed<gfxFontEntry> gfxFT2FontList::MakePlatformFont(
     const nsACString& aFontName, WeightRange aWeightForEntry,
-    StretchRange aStretchForEntry, SlantStyleRange aStyleForEntry,
-    const uint8_t* aFontData, uint32_t aLength) {
-  // The FT2 font needs the font data to persist, so we do NOT free it here
-  // but instead pass ownership to the font entry.
-  // Deallocation will happen later, when the font face is destroyed.
-  return FT2FontEntry::CreateFontEntry(aFontName, aWeightForEntry,
-                                       aStretchForEntry, aStyleForEntry,
-                                       aFontData, aLength);
+    WidthRange aWidthForEntry, SlantStyleRange aStyleForEntry,
+    FontData* aFontData) {
+  // The FT2 font needs the font data to persist, so the font entry will
+  // hold a strong ref to aFontData for as long as it exists.
+  return FT2FontEntry::CreateFontEntry(
+      aFontName, aWeightForEntry, aWidthForEntry, aStyleForEntry, aFontData);
 }
 
 already_AddRefed<gfxFontFamily> gfxFT2FontList::CreateFontFamily(

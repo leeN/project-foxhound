@@ -54,7 +54,7 @@ macOS "Increase Contrast" and Linux HCM alone do **not** trigger `forced-colors`
 
 When a component needs distinct treatment for IC and HCM users, the recommended split is:
 
-```css
+```scss
 :root {
   @media (prefers-contrast) {
     /* Applies to ALL contrast users (IC + HCM).
@@ -76,6 +76,7 @@ When a component needs distinct treatment for IC and HCM users, the recommended 
   }
 }
 ```
+
 A rule that belongs in both IC and HCM (e.g. removing child outlines from a button with both an icon and a label so only the button wrapper shows a focus ring) should use bare `@media (prefers-contrast)` without the `not (forced-colors)` exclusion.
 
 **IC-specific color improvements:** IC users on macOS keep the default Firefox color scheme and should not receive a reduced-palette experience. If a foreground color modification on a control could meaningfully improve contrast for IC users, it can go in the `prefers-contrast and (not (forced-colors))` block — but only using non-system color tokens. There are currently no design system tokens specifically for IC color improvements beyond borders.
@@ -90,7 +91,7 @@ Two main rules govern how HCM overrides should be written:
 
 **Nest media queries inside `:root` / `:host`, not on specific elements.** Do not create a separate top-level `@media` rule wrapping a new `:root` declaration. Nesting inside the existing block keeps all variable definitions for a component in one place and makes the full cascade visible at a glance.
 
-```css
+```scss
 /* WRONG — separate top-level @media rule instead of nesting inside :root */
 :root {
   --my-wrong-text-color: rgb(123, 123, 123);
@@ -129,7 +130,7 @@ Two main rules govern how HCM overrides should be written:
 
 **Override the existing variable; do not introduce new HCM-specific ones.** Do not create `-hcm-`-suffixed variables or other HCM-specific names. Overriding the existing variable means the element rule can stay simple and clean.
 
-```css
+```scss
 /* WRONG — introduces an HCM-specific variable; --my-btn-text-color still resolves to the
    light-dark() value in forced-colors, so the element must also carry its own override */
 :root {
@@ -172,7 +173,6 @@ These checks apply when you're writing `forced-colors` overrides. They ensure yo
 
 When choosing tokens for an element in HCM, identify the semantic role of the element (interactive control, selected item, static page content, link text, disabled content), find the appropriate token family in the [tokens table](https://firefoxux.github.io/firefox-desktop-components/?path=/story/docs-tokens-table--default), then use that family consistently across background, text, and border. Do not mix component-specific tokens with generic ones, or tokens from unrelated components.
 
-
 ```css
 /* WRONG — mixing component families */
 --my-wrong-bg: var(--button-background-color-primary);
@@ -189,7 +189,6 @@ When choosing tokens for an element in HCM, identify the semantic role of the el
 --my-text: var(--button-text-color-primary);
 --my-border: var(--button-border-color-primary);
 ```
-
 
 **Token families inside our design system tokens set have already been audited for HCM compliance**. By sticking with one family, you're guaranteed to avoid pair mismatches.
 
@@ -256,14 +255,14 @@ HCM reduces the available palette to a small set of system colors. If any inform
 - **Disabled/inactive states remain distinct** from enabled states. Use disabled tokens (ex. `--button-text-color-disabled`) for disabled foreground rather than relying on reduced opacity.
 - **Status or severity** (e.g. error, warning, success) is not indicated only by color. If an icon or label is the only indicator, ensure it is present and its text/icon uses an appropriate foreground token.
 
-```css
+```scss
 /* WRONG — selected state differs from default only by color,
    which may become indistinguishable across HCM themes */
 :root {
   @media (forced-colors) {
     --my-wrong-item-text: var(--button-text-color);
     --my-wrong-item-bg: var(--button-background-color);
-    --my-wrong-item-bg-selected: var(--button-background-color); /* ← no distinction */
+    --my-wrong-item-bg-selected: var(--button-background-color); /* <- no distinction */
     /* no selected foreground color specified */
   }
 }
@@ -290,21 +289,19 @@ Before using a token in a `forced-colors` block, look it up in the [Firefox desi
 In addition, you should build and test your patch on Windows when possible.
 Testing chrome patches in Firefox using FF HCM will not produce the same results as testing on Windows with Windows HCM enabled. Please read about the differences between FF HCM and Windows HCM in the [Colors and High Contrast Mode in Firefox](ColorsAndHighContrastMode.md) documentation.
 
-
-
 ---
 
 ### Check 9: Do ghost components have appropriate tokens set in HCM?
 
 The design system's `--button-*-ghost-*` tokens already have `forced-colors` overrides that add a visible border in the default state (ghost buttons are borderless by default) and override hover and active states. If a component uses ghost styling in non-HCM, do not override the ghost tokens to non-ghost values in the `forced-colors` block — that creates a state mismatch between modes. Let the ghost tokens cascade naturally through the design system. If you've chosen custom color values for your ghost component, override those styles with ghost tokens in HCM.
 
-```css
+```scss
 /* WRONG — non-HCM uses ghost state, forced-colors switches to default state */
 :host {
   --my-wrong-ghost-btn-bg: var(--button-background-color-ghost);
 
   @media (forced-colors) {
-    --my-wrong-ghost-btn-bg: var(--button-background-color); /* ← this will remove the ghost stylinlg, causing a state mismatch */
+    --my-wrong-ghost-btn-bg: var(--button-background-color); /* <- this will remove the ghost styling, causing a state mismatch */
   }
 }
 
@@ -339,7 +336,7 @@ In HCM, border tokens are supplied by our design system for most token family ty
 
 If the same border is appropriate for both IC and HCM, set it in a bare `@media (prefers-contrast)` block. The `forced-colors` block's value will override it for HCM users due to source order:
 
-```css
+```scss
 :root {
   --my-item-border-width: 0px;
   --my-item-border-color: transparent;
@@ -363,7 +360,6 @@ If the same border is appropriate for both IC and HCM, set it in a bare `@media 
 }
 ```
 
-
 ---
 
 ### Check 11: Have I removed or replaced visual effects that don't belong in HCM?
@@ -377,7 +373,7 @@ Blur effects, drop shadows, semi-opaque surfaces, and gradient backgrounds must 
 | Semi-opaque surface | Solid background (`var(--background-color-box)`) with `opacity:1;`|
 | Blur | Remove entirely |
 
-```css
+```scss
 :root {
   --my-shadow: drop-shadow(-16px -16px red);
   --my-gradient: linear-gradient(135deg, var(--color-violet-50), var(--color-blue-50));
@@ -406,7 +402,7 @@ SVGs fall into two categories with different HCM requirements:
 **Informational or interactive SVGs** — those that uniquely communicate information or function as controls — must use only HCM palette colors. An example of an SVG in this category is the down-chevron on a custom accordian element.
 Generally, button tokens are appropriate when these items are interactive and traditional background/text tokens are appropriate when they are static. These components should also gain borders in HCM.
 
-```css
+```scss
 /* Interactive icon SVG — must adapt in HCM */
 :root {
   --my-chevron-fill: var(--color-violet-60);

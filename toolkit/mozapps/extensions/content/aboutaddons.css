@@ -126,6 +126,30 @@ search-addons {
   display: none;
 }
 
+aboutaddons-themes-mode {
+  display: none;
+
+  /* Show the aboutaddons-themes-mode in theme list view
+   * and align it to the main content */
+  addon-page-header[current-view="list"][type="theme"] & {
+    display: block;
+    margin-inline-start: var(--main-margin-start);
+    width: calc(var(--page-main-content-width) - var(--space-medium));
+
+    @media not -moz-pref("browser.nova.enabled") {
+      display: none;
+    }
+  }
+}
+
+aboutaddons-themes-picker {
+  display: block;
+
+  @media not -moz-pref("browser.nova.enabled") {
+    display: none;
+  }
+}
+
 #main {
   margin-inline-start: var(--main-margin-start);
   margin-bottom: 28px;
@@ -201,6 +225,14 @@ addon-list addon-card > .addon.card {
   user-select: none;
 }
 
+.native-theme-checkbox-list {
+  margin-top: var(--space-small);
+}
+
+.native-theme-checkbox-detail {
+  margin-bottom: var(--space-small);
+}
+
 .addon-card-message,
 .update-postponed-bar {
   border-top-left-radius: 0;
@@ -208,6 +240,8 @@ addon-list addon-card > .addon.card {
   margin: 8px calc(var(--card-padding) * -1) calc(var(--card-padding) * -1);
 }
 
+/* Small-ish subtree */
+/* stylelint-disable-next-line stylelint-plugin-mozilla/no-has-selector */
 addon-card[expanded] .addon-card-message,
 addon-card[expanded] .update-postponed-bar,
 .update-postponed-bar:has(+ .addon-card-message:not([hidden])) {
@@ -215,6 +249,8 @@ addon-card[expanded] .update-postponed-bar,
   margin-bottom: 0;
 }
 
+/* Small-ish subtree */
+/* stylelint-disable-next-line stylelint-plugin-mozilla/no-has-selector */
 .update-postponed-bar:has(+ .addon-card-message:not([hidden])) {
   border-bottom: none;
 }
@@ -226,6 +262,12 @@ addon-card[expanded] .update-postponed-bar,
 }
 
 /* Theme preview image. */
+theme-preview {
+  /* The theme-preview component is a pure abstraction that doesn't participate
+   * to the page layout */
+  display: contents;
+}
+
 .card-heading-image {
   /* If the width, height or aspect ratio changes, don't forget to update the
    * getScreenshotUrlForAddon function in aboutaddons.js */
@@ -234,6 +276,12 @@ addon-card[expanded] .update-postponed-bar,
    * For details, see https://bugzilla.mozilla.org/show_bug.cgi?id=1546123 */
   height: calc(var(--page-main-content-width) * 92 / 680);
   object-fit: cover;
+
+  /* Border bottom box to show more clearly where the preview image ends
+   * as shown in the UX specs (especially needed for Nova themes for which
+   * the toolbar color is exactly the same as the theme card background
+   * color). */
+  border-bottom: var(--border-width) solid var(--border-color-deemphasized);
 }
 
 .card-heading-icon {
@@ -705,7 +753,7 @@ button.tab-button:-moz-focusring {
   box-shadow: none;
 }
 
-section:not(:empty) ~ #empty-addons-message {
+section:not(:empty) ~ :is(#empty-addons-message, #empty-addons-promo) {
   display: none;
 }
 
@@ -730,5 +778,28 @@ section:not(:empty) ~ #empty-addons-message {
     height: 5px;
     border-radius: var(--border-radius-circle);
     background-color: var(--color-accent-primary);
+  }
+}
+
+@media -moz-pref("browser.nova.enabled") {
+  [is="recommended-footer"] > .amo-link-container,
+  [is="recommended-extensions-footer"] > .amo-link-container,
+  [is="recommended-themes-footer"] > .amo-link-container,
+  [is="recommended-themes-footer"] > .theme-recommendation,
+  #empty-addons-message {
+    display: none;
+  }
+
+  addon-list:not([type="extension"]) #empty-addons-promo {
+    display: none;
+  }
+
+  [is="recommended-themes-footer"] > addons-promo {
+    /* themes cards in the themes listview have a card-wide theme preview
+     * instead of a left aligned icon as the extensions cards in the
+     * extensions listview, and so we set the addons-promo inline text
+     * padding variable to 0 to align the addons-promo text with the theme
+     * name in the theme cards right above it. */
+    --addons-promo-text-padding-inline: 0;
   }
 }

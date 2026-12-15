@@ -127,18 +127,13 @@ export class SidebarBookmarkList extends SidebarTabList {
   };
 
   itemTemplate = (tabItem, i) => {
-    let tabIndex = -1;
-    if ((this.searchQuery || this.sortOption == "lastvisited") && i == 0) {
-      tabIndex = 0;
-    } else if (!this.searchQuery) {
-      tabIndex = 0;
-    }
+    const tabIndex = this.treeView?.isActiveNode(this, tabItem.guid) ? 0 : -1;
     if (!tabItem.url && !tabItem.children) {
       return html`<div
         class="bookmark-separator"
         draggable="true"
         role="separator"
-        tabindex="0"
+        tabindex=${tabIndex}
         data-guid=${tabItem.guid}
         .guid=${tabItem.guid}
       ></div>`;
@@ -155,11 +150,14 @@ export class SidebarBookmarkList extends SidebarTabList {
       if (!tabItem.children.length) {
         return html`<div
           class="bookmark-folder-label"
+          role="listitem"
+          aria-label=${tabItem.title}
           data-folder-kind=${ifDefined(folderKind)}
-          tabindex="0"
+          tabindex=${tabIndex}
           draggable="true"
           data-guid=${tabItem.guid}
           @auxclick=${e => this.#onFolderAuxClick(e, tabItem.guid)}
+          @mouseenter=${e => this.#updateFolderTooltip(e, tabItem.title)}
           .guid=${tabItem.guid}
         >
           ${tabItem.title}
@@ -175,8 +173,10 @@ export class SidebarBookmarkList extends SidebarTabList {
           <summary
             draggable="true"
             part="summary"
+            tabindex=${tabIndex}
             data-guid=${tabItem.guid}
             @auxclick=${e => this.#onFolderAuxClick(e, tabItem.guid)}
+            @mouseenter=${e => this.#updateFolderTooltip(e, tabItem.title)}
           >
             ${tabItem.title}
           </summary>
@@ -268,7 +268,7 @@ export class SidebarBookmarkList extends SidebarTabList {
 
   #onFolderToggle(e, guid) {
     this.dispatchEvent(
-      new CustomEvent("bookmark-folder-toggle", {
+      new CustomEvent("folder-toggle", {
         bubbles: true,
         composed: true,
         detail: { guid, open: e.target.open },
@@ -288,6 +288,15 @@ export class SidebarBookmarkList extends SidebarTabList {
         detail: { guid, isFolder: true },
       })
     );
+  }
+
+  #updateFolderTooltip(e, title) {
+    let el = e.currentTarget;
+    if (el.scrollWidth > el.clientWidth) {
+      el.title = title;
+    } else {
+      el.removeAttribute("title");
+    }
   }
 
   #findBookmarkElement(composedPath) {
@@ -477,6 +486,7 @@ export class SidebarBookmarkList extends SidebarTabList {
     }
     this.#draggedGuid = item.guid;
     let data;
+    let url = item.url;
     if (item.isSeparator) {
       data = JSON.stringify({
         type: lazy.PlacesUtils.TYPE_X_MOZ_PLACE_SEPARATOR,
@@ -484,13 +494,20 @@ export class SidebarBookmarkList extends SidebarTabList {
         instanceId: lazy.PlacesUtils.instanceId,
       });
     } else if (item.isFolder) {
-      data = JSON.stringify({
-        type: lazy.PlacesUtils.TYPE_X_MOZ_PLACE_CONTAINER,
-        itemGuid: item.guid,
-        guid: item.guid,
-        instanceId: lazy.PlacesUtils.instanceId,
-        title: item.title,
-      });
+      if (lazy.PlacesUtils.isRootItem(item.guid)) {
+        const payload =
+          lazy.PlacesUtils.bookmarks.createVirtualLinkToRoot(item);
+        data = JSON.stringify(payload);
+        url = payload.uri;
+      } else {
+        data = JSON.stringify({
+          type: lazy.PlacesUtils.TYPE_X_MOZ_PLACE_CONTAINER,
+          itemGuid: item.guid,
+          guid: item.guid,
+          instanceId: lazy.PlacesUtils.instanceId,
+          title: item.title,
+        });
+      }
     } else {
       data = JSON.stringify({
         type: lazy.PlacesUtils.TYPE_X_MOZ_PLACE,
@@ -503,12 +520,12 @@ export class SidebarBookmarkList extends SidebarTabList {
     }
     e.dataTransfer.clearData();
     e.dataTransfer.setData(lazy.PlacesUtils.TYPE_X_MOZ_PLACE, data);
-    if (item.url) {
+    if (url) {
       e.dataTransfer.setData(
         lazy.PlacesUtils.TYPE_X_MOZ_URL,
-        item.url + "\n" + item.title
+        url + "\n" + item.title
       );
-      e.dataTransfer.setData(lazy.PlacesUtils.TYPE_PLAINTEXT, item.url);
+      e.dataTransfer.setData(lazy.PlacesUtils.TYPE_PLAINTEXT, url);
     }
     e.dataTransfer.effectAllowed = "copyMove";
     e.stopPropagation();

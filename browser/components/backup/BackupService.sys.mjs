@@ -1307,6 +1307,27 @@ export class BackupService extends EventTarget {
   }
 
   /**
+   * Probes whether read access to a backup parent directory is available.
+   *
+   * @param {string} [path=BackupService.DEFAULT_PARENT_DIR_PATH]
+   *   The directory path to probe.
+   * @returns {Promise<boolean>}
+   *   Resolves to true if the directory contents could be listed,
+   *   false otherwise.
+   */
+  async probeDefaultDirAccess(path = BackupService.DEFAULT_PARENT_DIR_PATH) {
+    if (!path) {
+      return false;
+    }
+    try {
+      await IOUtils.getChildren(path);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Returns a reference to a BackupService singleton. If this is the first time
    * that this getter is accessed, this causes the BackupService singleton to be
    * instantiated.
@@ -2935,7 +2956,8 @@ export class BackupService extends EventTarget {
    *   The path to write the extracted file to.
    * @param {string} [recoveryCode=null]
    *   The recovery code to decrypt an encrypted backup with.
-   * @returns {Promise<undefined, Error>}
+   * @returns {Promise<{isEncrypted: boolean}, Error>}
+   *   Resolves with whether the archive was encrypted.
    */
   async extractCompressedSnapshotFromArchive(
     archivePath,
@@ -2994,6 +3016,8 @@ export class BackupService extends EventTarget {
         decryptor.OSKeyStoreSecret
       );
     }
+
+    return { isEncrypted };
   }
 
   /**
@@ -3229,11 +3253,12 @@ export class BackupService extends EventTarget {
         BackupService.RECOVERY_ZIP_FILE_NAME
       );
       currentStep = RESTORE_STEPS.RESTORE_EXTRACT_SNAPSHOT;
-      await this.extractCompressedSnapshotFromArchive(
-        archivePath,
-        RECOVERY_FILE_DEST_PATH,
-        recoveryCode
-      );
+      let { isEncrypted } =
+        (await this.extractCompressedSnapshotFromArchive(
+          archivePath,
+          RECOVERY_FILE_DEST_PATH,
+          recoveryCode
+        )) ?? {};
 
       const RECOVERY_FOLDER_DEST_PATH = PathUtils.join(
         profilePath,
@@ -3309,14 +3334,16 @@ export class BackupService extends EventTarget {
               null,
               profileRootPath,
               manifest,
-              replaceCurrentProfile
+              replaceCurrentProfile,
+              isEncrypted
             );
         } else {
           newProfile = await this.recoverFromSnapshotFolder(
             RECOVERY_FOLDER_DEST_PATH,
             shouldLaunchOrQuit,
             profileRootPath,
-            manifest
+            manifest,
+            isEncrypted
           );
         }
 
@@ -3564,10 +3591,12 @@ export class BackupService extends EventTarget {
    * @param {string} recoveryPath The path to the decompressed backup archive
    *   on the file system.
    * @param {string} profilePath The path of the newly recovered profile
+   * @param {boolean} wasEncrypted Whether the source archive was encrypted.
+   *   Resources that require encryption are skipped when this is false.
    * @returns {object}
    *   An object containing post recovery data for each resource.
    */
-  async #recoverResources(manifest, recoveryPath, profilePath) {
+  async #recoverResources(manifest, recoveryPath, profilePath, wasEncrypted) {
     let postRecovery = {};
 
     // Iterate over each resource in the manifest and call recover() on each
@@ -3577,6 +3606,16 @@ export class BackupService extends EventTarget {
       let resourceClass = this.#resources.get(resourceKey);
       if (!resourceClass) {
         lazy.logConsole.error(`No BackupResource found for key ${resourceKey}`);
+        continue;
+      }
+
+      // A resource that requires encryption should only have been written into
+      // an encrypted archive. If the archive isn't encrypted, refuse to recover it.
+      if (resourceClass.requiresEncryption && !wasEncrypted) {
+        lazy.logConsole.warn(
+          `Skipping resource ${resourceKey}: requires encryption but the ` +
+            `archive is not encrypted.`
+        );
         continue;
       }
 
@@ -3658,6 +3697,9 @@ export class BackupService extends EventTarget {
    * @param {object} [manifest=null]
    *   If we've already read and validated the manifest, we can avoid redoing that work
    *   by passing this in as a parameter.
+   * @param {boolean} [wasEncrypted=false]
+   *   Whether the source archive was encrypted. Resources that require
+   *   encryption are skipped during recovery when this is false.
    * @returns {Promise<nsIToolkitProfile>}
    *   The nsIToolkitProfile that was created for the recovered profile.
    * @throws {Exception}
@@ -3667,7 +3709,8 @@ export class BackupService extends EventTarget {
     recoveryPath,
     shouldLaunch = false,
     profileRootPath = null,
-    manifest = null
+    manifest = null,
+    wasEncrypted = false
   ) {
     lazy.logConsole.debug("Recovering from backup at ", recoveryPath);
 
@@ -3703,7 +3746,8 @@ export class BackupService extends EventTarget {
       let postRecovery = await this.#recoverResources(
         manifest,
         recoveryPath,
-        profile.rootDir.path
+        profile.rootDir.path,
+        wasEncrypted
       );
 
       restoreStep = RESTORE_STEPS.RESTORE_WRITE_POST_RECOVERY;
@@ -3820,6 +3864,9 @@ export class BackupService extends EventTarget {
    *   by passing this in as a parameter.
    * @param {boolean} [replaceCurrentProfile=false]
    *   Indicates if we are replacing the current running profile or adding to the group
+   * @param {boolean} [wasEncrypted=false]
+   *   Whether the source archive was encrypted. Resources that require
+   *   encryption are skipped during recovery when this is false.
    * @returns {Promise<SelectableProfile>}
    *   The SelectableProfile that was created for the recovered profile.
    * @throws {Exception}
@@ -3831,7 +3878,8 @@ export class BackupService extends EventTarget {
     copiedProfile = null,
     profileRootPath = null,
     manifest = null,
-    replaceCurrentProfile = false
+    replaceCurrentProfile = false,
+    wasEncrypted = false
   ) {
     lazy.logConsole.debug(
       "Recovering SelectableProfile from backup at ",
@@ -3874,7 +3922,8 @@ export class BackupService extends EventTarget {
       let postRecovery = await this.#recoverResources(
         manifest,
         recoveryPath,
-        profile.path
+        profile.path,
+        wasEncrypted
       );
 
       if (copiedProfile) {
@@ -5331,30 +5380,48 @@ export class BackupService extends EventTarget {
       // During the first startup, the browser's backup location is often left
       // unconfigured; therefore, it defaults to predefined locations to look
       // for existing backup files.
-      let backupPaths = [];
+      let backupPaths = new Set();
 
       if (this.#_state.backupDirPath) {
-        backupPaths.push(this.#_state.backupDirPath);
+        backupPaths.add(this.#_state.backupDirPath);
       }
 
-      // Filter out null paths (with Boolean) and append the backup dir name
-      backupPaths.push(
-        ...[
-          BackupService.docsDirFolderPath?.path,
-          BackupService.oneDriveFolderPath?.path,
-        ]
-          .filter(Boolean)
-          .map(backupPath =>
-            PathUtils.join(backupPath, BackupService.BACKUP_DIR_NAME)
-          )
-      );
+      for (let dirPath of [
+        BackupService.docsDirFolderPath?.path,
+        BackupService.oneDriveFolderPath?.path,
+      ]) {
+        if (dirPath) {
+          backupPaths.add(
+            PathUtils.join(dirPath, BackupService.BACKUP_DIR_NAME)
+          );
+        }
+      }
 
       let files = [];
+      let anyPathSucceeded = false;
 
       for (let backupPath of backupPaths) {
-        files.push(
-          ...(await IOUtils.getChildren(backupPath, { ignoreAbsent: true }))
-        );
+        try {
+          files.push(
+            ...(await IOUtils.getChildren(backupPath, { ignoreAbsent: true }))
+          );
+          anyPathSucceeded = true;
+        } catch (e) {
+          lazy.logConsole.error(
+            "Could not read backup directory: ",
+            backupPath,
+            e
+          );
+        }
+      }
+
+      if (!anyPathSucceeded && backupPaths.size) {
+        // Since we don't have access to any directory, let's not mistakenly
+        // let the user see a state where they can restore from.
+        this.#_state.backupFileToRestore = null;
+        this.#_state.backupFileInfo = null;
+        this.stateUpdate();
+        return { multipleBackupsFound: false, count: 0 };
       }
 
       // filtering is an O(N) operation, we can return early if there's too many files
@@ -5465,9 +5532,9 @@ export class BackupService extends EventTarget {
    *   in the internal state prior to searching.
    *
    * @param {object} [options] - Configuration options.
-   * @param {boolean} [options.validateFile=false] - Whether to validate each backup file
+   * @param {boolean} [options.validateFile=true] - Whether to validate each backup file
    *   before selecting it.
-   * @param {boolean} [options.multipleFiles=false] - Whether to allow selecting a file
+   * @param {boolean} [options.multipleFiles=true] - Whether to allow selecting a file
    *   when multiple files are found
    * @param {string} [options.source] - If provided, records a
    *   backup_detection_complete telemetry event with this value as the source
@@ -5479,8 +5546,8 @@ export class BackupService extends EventTarget {
    * - {boolean} multipleBackupsFound — Currently always `false`, reserved for future use.
    */
   async findBackupsInWellKnownLocations({
-    validateFile = false,
-    multipleFiles = false,
+    validateFile = true,
+    multipleFiles = true,
     source = null,
   } = {}) {
     this.#_state.backupFileToRestore = null;

@@ -112,18 +112,18 @@ function setResultGroups(groups) {
       {
         maxResultCount: 1,
         children: [
-          { group: UrlbarUtils.RESULT_GROUP.HEURISTIC_TEST },
-          { group: UrlbarUtils.RESULT_GROUP.HEURISTIC_EXTENSION },
-          { group: UrlbarUtils.RESULT_GROUP.HEURISTIC_SEARCH_TIP },
-          { group: UrlbarUtils.RESULT_GROUP.HEURISTIC_OMNIBOX },
-          { group: UrlbarUtils.RESULT_GROUP.HEURISTIC_AUTOFILL },
-          { group: UrlbarUtils.RESULT_GROUP.HEURISTIC_TOKEN_ALIAS_ENGINE },
-          { group: UrlbarUtils.RESULT_GROUP.HEURISTIC_FALLBACK },
+          { group: UrlbarShared.RESULT_GROUP.HEURISTIC_TEST },
+          { group: UrlbarShared.RESULT_GROUP.HEURISTIC_EXTENSION },
+          { group: UrlbarShared.RESULT_GROUP.HEURISTIC_SEARCH_TIP },
+          { group: UrlbarShared.RESULT_GROUP.HEURISTIC_OMNIBOX },
+          { group: UrlbarShared.RESULT_GROUP.HEURISTIC_AUTOFILL },
+          { group: UrlbarShared.RESULT_GROUP.HEURISTIC_TOKEN_ALIAS_ENGINE },
+          { group: UrlbarShared.RESULT_GROUP.HEURISTIC_FALLBACK },
         ],
       },
       // extensions using the omnibox API
       {
-        group: UrlbarUtils.RESULT_GROUP.OMNIBOX,
+        group: UrlbarShared.RESULT_GROUP.OMNIBOX,
       },
       ...groups,
     ],
@@ -202,6 +202,31 @@ add_task(async function disabled_allSuggestions() {
       }),
     ],
   });
+  await cleanUpSuggestions();
+});
+
+// The searchbar shows form history even when remote suggestions are disabled.
+add_task(async function disabled_allSuggestions_searchbar() {
+  Services.prefs.setBoolPref(SUGGEST_PREF, true);
+  Services.prefs.setBoolPref(SUGGEST_ENABLED_PREF, false);
+
+  for (let isPrivate of [false, true]) {
+    let context = createContext(SEARCH_STRING, {
+      isPrivate,
+      sapName: "searchbar",
+    });
+    await check_results({
+      context,
+      matches: [
+        makeSearchResult(context, {
+          engineName: SUGGESTIONS_ENGINE_NAME,
+          heuristic: true,
+        }),
+        ...makeFormHistoryResults(context, MAX_RESULTS - 1),
+      ],
+    });
+  }
+
   await cleanUpSuggestions();
 });
 
@@ -614,7 +639,7 @@ add_task(async function restrictToken() {
     context,
     matches: [
       makeSearchResult(context, {
-        source: UrlbarUtils.RESULT_SOURCE.OTHER_LOCAL,
+        source: UrlbarShared.RESULT_SOURCE.OTHER_LOCAL,
         heuristic: true,
         query: SEARCH_STRING,
         alias: UrlbarShared.RESTRICT_TOKENS.BOOKMARK,
@@ -778,28 +803,28 @@ add_task(async function mixup_frecency() {
     {
       maxResultCount: 1,
       children: [
-        { group: UrlbarUtils.RESULT_GROUP.FORM_HISTORY },
-        { group: UrlbarUtils.RESULT_GROUP.REMOTE_SUGGESTION },
+        { group: UrlbarShared.RESULT_GROUP.FORM_HISTORY },
+        { group: UrlbarShared.RESULT_GROUP.REMOTE_SUGGESTION },
       ],
     },
     // 5 general
     {
       maxResultCount: 5,
-      group: UrlbarUtils.RESULT_GROUP.GENERAL,
+      group: UrlbarShared.RESULT_GROUP.GENERAL,
     },
     // 1 suggestion
     {
       maxResultCount: 1,
       children: [
-        { group: UrlbarUtils.RESULT_GROUP.FORM_HISTORY },
-        { group: UrlbarUtils.RESULT_GROUP.REMOTE_SUGGESTION },
+        { group: UrlbarShared.RESULT_GROUP.FORM_HISTORY },
+        { group: UrlbarShared.RESULT_GROUP.REMOTE_SUGGESTION },
       ],
     },
     // remaining general
-    { group: UrlbarUtils.RESULT_GROUP.GENERAL },
+    { group: UrlbarShared.RESULT_GROUP.GENERAL },
     // remaining suggestions
-    { group: UrlbarUtils.RESULT_GROUP.FORM_HISTORY },
-    { group: UrlbarUtils.RESULT_GROUP.REMOTE_SUGGESTION },
+    { group: UrlbarShared.RESULT_GROUP.FORM_HISTORY },
+    { group: UrlbarShared.RESULT_GROUP.REMOTE_SUGGESTION },
   ]);
 
   // Do an unrestricted search to make sure everything appears in it, including
@@ -894,7 +919,7 @@ add_task(async function prohibit_suggestions() {
     context,
     matches: [
       makeVisitResult(context, {
-        source: UrlbarUtils.RESULT_SOURCE.OTHER_LOCAL,
+        source: UrlbarShared.RESULT_SOURCE.OTHER_LOCAL,
         uri: `http://${SEARCH_STRING}/`,
         title: `${SEARCH_STRING}/`,
         iconUri: "",
@@ -939,7 +964,7 @@ add_task(async function prohibit_suggestions() {
     context,
     matches: [
       makeVisitResult(context, {
-        source: UrlbarUtils.RESULT_SOURCE.OTHER_LOCAL,
+        source: UrlbarShared.RESULT_SOURCE.OTHER_LOCAL,
         uri: `http://${SEARCH_STRING}/`,
         title: `${SEARCH_STRING}/`,
         iconUri: "",
@@ -958,7 +983,7 @@ add_task(async function prohibit_suggestions() {
     context,
     matches: [
       makeVisitResult(context, {
-        source: UrlbarUtils.RESULT_SOURCE.OTHER_LOCAL,
+        source: UrlbarShared.RESULT_SOURCE.OTHER_LOCAL,
         uri: "http://somethingelse/",
         title: "somethingelse/",
         iconUri: "",
@@ -993,7 +1018,7 @@ add_task(async function prohibit_suggestions() {
     context,
     matches: [
       makeVisitResult(context, {
-        source: UrlbarUtils.RESULT_SOURCE.OTHER_LOCAL,
+        source: UrlbarShared.RESULT_SOURCE.OTHER_LOCAL,
         uri: "http://1.2.3.4/",
         title: "http://1.2.3.4/",
         iconUri: "page-icon:http://1.2.3.4/",
@@ -1007,7 +1032,7 @@ add_task(async function prohibit_suggestions() {
     context,
     matches: [
       makeVisitResult(context, {
-        source: UrlbarUtils.RESULT_SOURCE.OTHER_LOCAL,
+        source: UrlbarShared.RESULT_SOURCE.OTHER_LOCAL,
         uri: "http://[2001::1]:30/",
         title: "[2001::1]:30/",
         iconUri: "",
@@ -1021,7 +1046,7 @@ add_task(async function prohibit_suggestions() {
     context,
     matches: [
       makeVisitResult(context, {
-        source: UrlbarUtils.RESULT_SOURCE.OTHER_LOCAL,
+        source: UrlbarShared.RESULT_SOURCE.OTHER_LOCAL,
         uri: "http://user:pass@test/",
         title: "user:pass@test/",
         iconUri: "",
@@ -1035,7 +1060,7 @@ add_task(async function prohibit_suggestions() {
     context,
     matches: [
       makeVisitResult(context, {
-        source: UrlbarUtils.RESULT_SOURCE.OTHER_LOCAL,
+        source: UrlbarShared.RESULT_SOURCE.OTHER_LOCAL,
         uri: "http://user:pass@mozilla.org/",
         title: "user:pass@mozilla.org/",
         iconUri: "",
@@ -1049,7 +1074,7 @@ add_task(async function prohibit_suggestions() {
     context,
     matches: [
       makeVisitResult(context, {
-        source: UrlbarUtils.RESULT_SOURCE.OTHER_LOCAL,
+        source: UrlbarShared.RESULT_SOURCE.OTHER_LOCAL,
         uri: "http://mozilla.org:1234/",
         title: "mozilla.org:1234/",
         iconUri: "",
@@ -1063,7 +1088,7 @@ add_task(async function prohibit_suggestions() {
     context,
     matches: [
       makeVisitResult(context, {
-        source: UrlbarUtils.RESULT_SOURCE.OTHER_LOCAL,
+        source: UrlbarShared.RESULT_SOURCE.OTHER_LOCAL,
         uri: "data:text/plain,Content",
         title: "data:text/plain,Content",
         iconUri: "",
@@ -1106,7 +1131,7 @@ add_task(async function simple_origin_queries() {
       let context = createContext(query, { isPrivate: false });
       let expected = [
         makeVisitResult(context, {
-          source: UrlbarUtils.RESULT_SOURCE.OTHER_LOCAL,
+          source: UrlbarShared.RESULT_SOURCE.OTHER_LOCAL,
           title: `${query}/`,
           uri: `http://${query}/`,
           iconUri: "",
@@ -1428,7 +1453,7 @@ add_task(async function avoid_remote_url_suggestions_2() {
     context,
     matches: [
       makeVisitResult(context, {
-        source: UrlbarUtils.RESULT_SOURCE.OTHER_LOCAL,
+        source: UrlbarShared.RESULT_SOURCE.OTHER_LOCAL,
         uri: "ftp://test/",
         title: "ftp://test/",
         iconUri: "",
@@ -1486,7 +1511,7 @@ add_task(async function avoid_remote_url_suggestions_2() {
     context,
     matches: [
       makeVisitResult(context, {
-        source: UrlbarUtils.RESULT_SOURCE.OTHER_LOCAL,
+        source: UrlbarShared.RESULT_SOURCE.OTHER_LOCAL,
         uri: "http://www/",
         title: "http://www/",
         iconUri: "",
@@ -1500,7 +1525,7 @@ add_task(async function avoid_remote_url_suggestions_2() {
     context,
     matches: [
       makeVisitResult(context, {
-        source: UrlbarUtils.RESULT_SOURCE.OTHER_LOCAL,
+        source: UrlbarShared.RESULT_SOURCE.OTHER_LOCAL,
         uri: "https://www/",
         title: "https://www/",
         iconUri: "",
@@ -1514,7 +1539,7 @@ add_task(async function avoid_remote_url_suggestions_2() {
     context,
     matches: [
       makeVisitResult(context, {
-        source: UrlbarUtils.RESULT_SOURCE.OTHER_LOCAL,
+        source: UrlbarShared.RESULT_SOURCE.OTHER_LOCAL,
         uri: "http://test/",
         title: "http://test/",
         iconUri: "",
@@ -1528,7 +1553,7 @@ add_task(async function avoid_remote_url_suggestions_2() {
     context,
     matches: [
       makeVisitResult(context, {
-        source: UrlbarUtils.RESULT_SOURCE.OTHER_LOCAL,
+        source: UrlbarShared.RESULT_SOURCE.OTHER_LOCAL,
         uri: "https://test/",
         title: "https://test/",
         iconUri: "",
@@ -1542,7 +1567,7 @@ add_task(async function avoid_remote_url_suggestions_2() {
     context,
     matches: [
       makeVisitResult(context, {
-        source: UrlbarUtils.RESULT_SOURCE.OTHER_LOCAL,
+        source: UrlbarShared.RESULT_SOURCE.OTHER_LOCAL,
         uri: "http://www.test/",
         title: "http://www.test/",
         iconUri: "",
@@ -1556,7 +1581,7 @@ add_task(async function avoid_remote_url_suggestions_2() {
     context,
     matches: [
       makeVisitResult(context, {
-        source: UrlbarUtils.RESULT_SOURCE.OTHER_LOCAL,
+        source: UrlbarShared.RESULT_SOURCE.OTHER_LOCAL,
         uri: "http://www.test.com/",
         title: "http://www.test.com/",
         iconUri: "",
@@ -1600,7 +1625,7 @@ add_task(async function avoid_remote_url_suggestions_2() {
     context,
     matches: [
       makeVisitResult(context, {
-        source: UrlbarUtils.RESULT_SOURCE.OTHER_LOCAL,
+        source: UrlbarShared.RESULT_SOURCE.OTHER_LOCAL,
         uri: "file:///Users",
         title: "file:///Users",
         iconUri: "",
@@ -1876,7 +1901,7 @@ add_task(async function formHistory() {
     context,
     matches: [
       makeVisitResult(context, {
-        source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+        source: UrlbarShared.RESULT_SOURCE.HISTORY,
         uri: "http://foo.example.com/",
         title: "test visit for http://foo.example.com/",
         heuristic: true,

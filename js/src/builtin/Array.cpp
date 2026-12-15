@@ -5,8 +5,6 @@
  * Modifications Copyright SAP SE. 2019-2021.  All rights reserved.
  */
 
-#include "builtin/Array-inl.h"
-
 #include "mozilla/CheckedInt.h"
 #include "mozilla/DebugOnly.h"
 #include "mozilla/MathAlgorithms.h"
@@ -50,6 +48,7 @@
 #include "vm/TypedArrayObject.h"
 #include "vm/WrapperObject.h"
 
+#include "builtin/Array-inl.h"
 #include "builtin/Sorting-inl.h"
 #include "vm/ArgumentsObject-inl.h"
 #include "vm/ArrayObject-inl.h"
@@ -1140,7 +1139,7 @@ static bool ArraySpeciesCreate(JSContext* cx, HandleObject origArray,
   FixedInvokeArgs<2> args(cx);
 
   args[0].setObject(*origArray);
-  args[1].set(NumberValue(length));
+  args[1].setNumber(length);
 
   RootedValue rval(cx);
   if (!CallSelfHostedFunction(cx, cx->names().ArraySpeciesCreate,
@@ -5475,8 +5474,8 @@ static JSObject* CreateArrayPrototype(JSContext* cx, JSProtoKey key) {
 static bool array_proto_finish(JSContext* cx, JS::HandleObject ctor,
                                JS::HandleObject proto) {
   // Add Array.prototype[@@unscopables]. ECMA-262 draft (2016 Mar 19) 22.1.3.32.
-  RootedObject unscopables(cx,
-                           NewPlainObjectWithProto(cx, nullptr, TenuredObject));
+  RootedObject unscopables(
+      cx, NewPlainObjectWithProto(cx, nullptr, {.newKind = TenuredObject}));
   if (!unscopables) {
     return false;
   }

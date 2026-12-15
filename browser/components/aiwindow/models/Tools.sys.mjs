@@ -12,8 +12,12 @@
  * @import { ChatConversation } from "moz-src:///browser/components/aiwindow/ui/modules/ChatConversation.sys.mjs"
  */
 
+import { getSkillPrompt } from "moz-src:///browser/components/aiwindow/models/PromptLoader.sys.mjs";
 import { searchBrowsingHistory as implSearchBrowsingHistory } from "moz-src:///browser/components/aiwindow/models/SearchBrowsingHistory.sys.mjs";
-import { closeTabsAction } from "moz-src:///browser/components/aiwindow/models/ManageTabs.sys.mjs";
+import {
+  manageTabsAction,
+  TAB_ACTIONS,
+} from "moz-src:///browser/components/aiwindow/models/ManageTabs.sys.mjs";
 import { WCSMerinoClient } from "moz-src:///browser/components/aiwindow/models/WCSMerinoClient.sys.mjs";
 import { PageExtractorParent } from "resource://gre/actors/PageExtractorParent.sys.mjs";
 import {
@@ -24,10 +28,6 @@ import {
   sanitizeUntrustedContent,
   isNewPageUrl,
 } from "moz-src:///browser/components/aiwindow/models/ChatUtils.sys.mjs";
-import {
-  FEATURE_MAJOR_VERSIONS,
-  MODEL_FEATURES,
-} from "moz-src:///browser/components/aiwindow/models/Utils.sys.mjs";
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
@@ -63,7 +63,7 @@ ChromeUtils.defineLazyGetter(lazy, "console", () =>
 // We also make this limited in a non-configurable way so that it reduces the risk
 // of exfiltration for private data. While most users only have a few tabs open at a time,
 // some users can have thousands of tabs open at once.
-const MAX_TABS = 15;
+export const MAX_TABS = 30;
 
 // Allow list of URL protocols for tabs and pages exposed to the LLM. Only http/https are
 // permitted; internal (about:, chrome:, moz-extension:, file:, data:, etc.)
@@ -97,27 +97,41 @@ export const GET_OPEN_TABS = "get_open_tabs";
 export const SEARCH_BROWSING_HISTORY = "search_browsing_history";
 export const GET_PAGE_CONTENT = "get_page_content";
 export const RUN_SEARCH = "run_search";
+export const SEARCH_THE_WEB = "search_the_web";
 export const GET_USER_MEMORIES = "get_user_memories";
 export const GET_NAVIGATION_INFO = "get_navigation_info";
 export const MANAGE_TABS = "manage_tabs";
+export const GET_SKILL = "get_skill";
 export const WORLD_CUP_MATCHES = "world_cup_matches";
 export const WORLD_CUP_LIVE = "world_cup_live";
+export const ADD_MEMORY = "add_memory";
 
 // Tools gated behind a feature pref. Filtered out of the model's tool list
 // in Chat.sys.mjs when the pref is off.
 export const WORLD_CUP_TOOLS = new Set([WORLD_CUP_MATCHES, WORLD_CUP_LIVE]);
 export const WORLD_CUP_PREF = "browser.smartwindow.worldcup.enabled";
+export const SEARCH_QUERY_ENDPOINT_PREF =
+  "browser.smartwindow.searchQuery.endpointURL";
+export const SEARCH_QUERY_APIKEY_PREF =
+  "browser.smartwindow.searchQuery.apiKey";
+
+// When true, search_the_web returns Exa snippets straight to the main
+// assistant. When false, it runs the answer-generation flow with page reads.
+// The two paths return different shapes and so need different tool configs.
+export const SEARCH_THE_WEB_FAST_PREF = "browser.smartwindow.searchTheWebFast";
 
 export const TOOLS = [
   GET_OPEN_TABS,
   SEARCH_BROWSING_HISTORY,
   GET_PAGE_CONTENT,
-  RUN_SEARCH,
   GET_USER_MEMORIES,
   GET_NAVIGATION_INFO,
   MANAGE_TABS,
   WORLD_CUP_MATCHES,
   WORLD_CUP_LIVE,
+  ADD_MEMORY,
+  SEARCH_THE_WEB,
+  GET_SKILL,
 ];
 
 export const RUN_SEARCH_VERBATIM_QUERY_DESCRIPTION =
@@ -130,7 +144,7 @@ export const RUN_SEARCH_GENERATED_QUERY_DESCRIPION =
   "the search results page content. Use this when the user needs current web " +
   "information that would benefit from a live search.";
 
-const RUN_SEARCH_TOOL_CONFIG_VERBATIM_QUERY = {
+export const RUN_SEARCH_TOOL_CONFIG_VERBATIM_QUERY = {
   type: "function",
   function: {
     name: RUN_SEARCH,
@@ -142,7 +156,7 @@ const RUN_SEARCH_TOOL_CONFIG_VERBATIM_QUERY = {
   },
 };
 
-const RUN_SEARCH_TOOL_CONFIG_GENERATED_QUERY = {
+export const RUN_SEARCH_TOOL_CONFIG_GENERATED_QUERY = {
   type: "function",
   function: {
     name: RUN_SEARCH,
@@ -154,6 +168,68 @@ const RUN_SEARCH_TOOL_CONFIG_GENERATED_QUERY = {
           type: "string",
           description:
             "The search query to execute. Should be specific and search-engine optimized.",
+        },
+      },
+      required: ["query"],
+    },
+  },
+};
+
+export const SEARCH_THE_WEB_DESCRIPTION =
+  "Answer a question using the web. Retrieves and reads web content in the " +
+  "background and returns a grounded answer. Use this whenever the user asks " +
+  "an informational question that needs fresh or external knowledge. Pass a " +
+  "clear, self-contained query; you may rewrite the user's phrasing (for " +
+  "example resolve 'near me' to a place) and add brief context.";
+
+export const SEARCH_THE_WEB_FAST_DESCRIPTION =
+  "Search the web. Returns a short list of results, each with a title, a URL, " +
+  "and a snippet of text from the page. Use this whenever the user asks an " +
+  "informational question that needs fresh or external knowledge. Answer from " +
+  "the snippets when they are enough, and call get_page_content on one of the " +
+  "returned URLs when you need the full page. Pass a clear, self-contained " +
+  "query; you may rewrite the user's phrasing (for example resolve 'near me' " +
+  "to a place).";
+
+const SEARCH_THE_WEB_TOOL_CONFIG = {
+  type: "function",
+  function: {
+    name: SEARCH_THE_WEB,
+    description: SEARCH_THE_WEB_DESCRIPTION,
+    parameters: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          description:
+            "The self-contained question or query to answer from the web.",
+        },
+        context: {
+          type: "string",
+          description:
+            "Optional additional context that helps answer the query, such as " +
+            "a location or a clarification the user gave earlier.",
+        },
+      },
+      required: ["query"],
+    },
+  },
+};
+
+// Fast-path variant, selected in Chat.sys.mjs when SEARCH_THE_WEB_FAST_PREF is
+// on. No `context` parameter: the fast path has no sub-agent prompt to feed it.
+export const SEARCH_THE_WEB_TOOL_CONFIG_FAST = {
+  type: "function",
+  function: {
+    name: SEARCH_THE_WEB,
+    description: SEARCH_THE_WEB_FAST_DESCRIPTION,
+    parameters: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          description:
+            "The self-contained question or query to answer from the web.",
         },
       },
       required: ["query"],
@@ -232,7 +308,7 @@ export const toolsConfig = [
       },
     },
   },
-  RUN_SEARCH_TOOL_CONFIG_VERBATIM_QUERY,
+  SEARCH_THE_WEB_TOOL_CONFIG,
   {
     type: "function",
     function: {
@@ -337,7 +413,7 @@ export const toolsConfig = [
           action: {
             type: "string",
             description: "The action to be performed on the tabs.",
-            enum: ["close_tabs"],
+            enum: TAB_ACTIONS,
           },
           ask_confirmation: {
             type: "boolean",
@@ -345,7 +421,7 @@ export const toolsConfig = [
               "Whether to show the user the list of tabs and require their confirmation " +
               "before executing the action. Default to true. Only set to false when " +
               "the user's request unambiguously identifies the specific tabs to act on, " +
-              "and the action does not close all (or nearly all) of the user's open tabs. " +
+              "and the action does not affect all (or nearly all) of the user's open tabs. " +
               "When in doubt, set to true.",
           },
           url_tokens: {
@@ -358,36 +434,78 @@ export const toolsConfig = [
             description:
               "List of URL tokens identifying the tabs the action should be taken on.",
           },
+          label: {
+            type: "string",
+            description:
+              "Optional concise label (1-3 words) for the new tab group. " +
+              "Only used when action is 'group_tabs'. Derive from the common " +
+              "theme of the selected tabs. Omit when no clear theme exists.",
+          },
         },
         required: ["action", "ask_confirmation", "url_tokens"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: ADD_MEMORY,
+      description:
+        "Save a memory when the user explicitly asks to be remembered something " +
+        '(e.g. "remember that I prefer Walmart for shopping"). Transform the ' +
+        "request into a concise third-person summary of the preference or fact " +
+        '(e.g. "Prefers Walmart for shopping"). Do NOT save personally ' +
+        "identifiable or financial information such as names, addresses, phone " +
+        "numbers, emails, SSNs, account or card numbers.",
+      parameters: {
+        type: "object",
+        properties: {
+          memorySummary: {
+            type: "string",
+            maxLength: 100,
+            description:
+              "A concise summary of what to remember, transformed from the user's request.",
+          },
+          containsPersonallyIdentifiableInfo: {
+            type: "boolean",
+            description:
+              "True if the request contains personally identifiable or financial " +
+              "information (names, addresses, phone numbers, emails, SSNs, account " +
+              "or card numbers, etc.).",
+          },
+        },
+        required: ["memorySummary", "containsPersonallyIdentifiableInfo"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: GET_SKILL,
+      description:
+        "Look up a focused instruction set ('skill') by name. Use when the user's request maps to a known specialty. The available skill names are listed in the system prompt.",
+      parameters: {
+        type: "object",
+        properties: {
+          name: {
+            type: "string",
+            description: "The name of the skill to retrieve.",
+          },
+        },
+        required: ["name"],
       },
     },
   },
 ];
 
 /**
- * Metadata about a Tab used in chat conversations.
+ * Gets N amount of most recently opened tabs
  *
- * @typedef {object} TabInfo
- * @property {string} url - The url of the tab.
- * @property {string} title - Title of the tab.
- * @property {number} lastAccessed - When the tab was last accessed in milliseconds.
- */
-
-/**
- * Retrieves a list of the latest open tabs from the current active browser window.
- * Tabs are sorted by most recently accessed and limited to MAX_TABS results.
- * Only includes tabs with http/https URLs.
+ * @param {number} [amount=MAX_TABS] How many tabs to get
  *
- * @param {ChatConversation} conversation
- * @returns {Promise<Array<TabInfo>>}
+ * @returns {Array<TabInfo>}
  */
-export async function getOpenTabs(conversation) {
-  // No security check needed. The security checks prevent data exfiltration,
-  // which requires external communication. This tool makes no external requests.
-
-  const startTime = ChromeUtils.now();
-
+export function getTabList(amount = MAX_TABS) {
   /** @type {Array<TabInfo>} */
   const tabs = [];
 
@@ -415,7 +533,33 @@ export async function getOpenTabs(conversation) {
 
   tabs.sort((a, b) => b.lastAccessed - a.lastAccessed);
 
-  const recentTabs = tabs.slice(0, MAX_TABS);
+  return tabs.slice(0, amount);
+}
+
+/**
+ * Metadata about a Tab used in chat conversations.
+ *
+ * @typedef {object} TabInfo
+ * @property {string} url - The url of the tab.
+ * @property {string} title - Title of the tab.
+ * @property {number} lastAccessed - When the tab was last accessed in milliseconds.
+ */
+
+/**
+ * Retrieves a list of the latest open tabs from the current active browser window.
+ * Tabs are sorted by most recently accessed and limited to MAX_TABS results.
+ * Only includes tabs with http/https URLs.
+ *
+ * @param {ChatConversation} conversation
+ * @returns {Promise<Array<TabInfo>>}
+ */
+export async function getOpenTabs(conversation) {
+  // No security check needed. The security checks prevent data exfiltration,
+  // which requires external communication. This tool makes no external requests.
+
+  const startTime = ChromeUtils.now();
+
+  const recentTabs = getTabList(MAX_TABS);
 
   // Tab titles are truncated to 100 characters and therefore not expected to
   // contain enough untrusted data for a prompt injection attack.
@@ -488,44 +632,22 @@ export async function searchBrowsingHistory(toolParams, conversation) {
     )
   );
 
+  // The model only needs link metadata. thumbnail is a heavy, page-controlled
+  // field the UI renders from the history grid above, so keep it out of the
+  // model-facing payload.
+  result.results = result.results.map(
+    ({ url, title, visitDate, visitCount, relevanceScore }) => ({
+      url,
+      title: sanitizeUntrustedContent(title),
+      visitDate,
+      visitCount,
+      relevanceScore,
+    })
+  );
+
   conversation.securityProperties.setPrivateData();
   lazy.console.log("[Tool] searchBrowsingHistory", result);
   return result;
-}
-
-/**
- * Strips heavy or unnecessary fields from a browser history search result.
- *
- * @param {string} result
- *  A JSON string representing the history search response.
- * @returns {string}
- *  The sanitized JSON string with large fields (e.g., favicon, thumbnail)
- *  removed, or the original string if parsing fails.
- */
-export function stripSearchBrowsingHistoryFields(result) {
-  try {
-    const data = JSON.parse(result);
-    if (
-      data.error ||
-      !Array.isArray(data.results) ||
-      data.results.length === 0
-    ) {
-      return result;
-    }
-
-    // Remove large or unnecessary fields to save tokens
-    const OMIT_KEYS = ["favicon", "thumbnail"];
-    for (const item of data.results) {
-      if (item && typeof item === "object") {
-        for (const k of OMIT_KEYS) {
-          delete item[k];
-        }
-      }
-    }
-    return JSON.stringify(data);
-  } catch {
-    return result;
-  }
 }
 
 /**
@@ -541,46 +663,6 @@ export class RunSearch {
     if (!tab.selected) {
       tab.documentGlobal.gBrowser.selectedTab = tab;
     }
-  }
-
-  /**
-   * Switches the run_search tool description to the one for verbatim queries
-   *
-   * @param {object} chatToolsConfig
-   * @returns {object}
-   */
-  static setVerbatimSearchQueryDescription(chatToolsConfig) {
-    const indexOfRunSearchConfig = chatToolsConfig.findIndex(
-      item => item.function.name === RUN_SEARCH
-    );
-    if (
-      chatToolsConfig[indexOfRunSearchConfig].function.description !=
-      RUN_SEARCH_VERBATIM_QUERY_DESCRIPTION
-    ) {
-      chatToolsConfig[indexOfRunSearchConfig] =
-        RUN_SEARCH_TOOL_CONFIG_VERBATIM_QUERY;
-    }
-    return chatToolsConfig;
-  }
-
-  /**
-   * Switches the run_search tool description to the one for generated queries
-   *
-   * @param {object} chatToolsConfig
-   * @returns {object}
-   */
-  static setGeneratedSearchQueryDescription(chatToolsConfig) {
-    const indexOfRunSearchConfig = chatToolsConfig.findIndex(
-      item => item.function.name === RUN_SEARCH
-    );
-    if (
-      chatToolsConfig[indexOfRunSearchConfig].function.description !=
-      RUN_SEARCH_GENERATED_QUERY_DESCRIPION
-    ) {
-      chatToolsConfig[indexOfRunSearchConfig] =
-        RUN_SEARCH_TOOL_CONFIG_GENERATED_QUERY;
-    }
-    return chatToolsConfig;
   }
 
   /**
@@ -791,6 +873,41 @@ export class RunSearch {
 }
 
 /**
+ * Awaits `promise`, but rejects early with an AbortError if `signal` aborts
+ * first. A late rejection from `promise` (e.g. once an abort tears down the
+ * page it was reading) is swallowed so it is not reported as unhandled.
+ *
+ * @param {Promise<any>} promise
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<any>}
+ */
+function raceAbort(promise, signal) {
+  if (!signal) {
+    return promise;
+  }
+  // Keep a post-abort rejection from surfacing as an unhandled rejection.
+  promise.catch(() => {});
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(new DOMException("Aborted", "AbortError"));
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      value => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      error => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      }
+    );
+  });
+}
+
+/**
  * Class for handling page content extraction with configurable modes and limits.
  */
 export class GetPageContent {
@@ -801,12 +918,14 @@ export class GetPageContent {
    *
    * @param {object} toolParams
    * @param {string[]} toolParams.url_list
+   * @param {AbortSignal} [toolParams.signal] - Cancels in-flight extractions
+   *   (and tears down any headless browser) when it aborts.
    * @param {ChatConversation} conversation
    * @returns {Promise<Array<string>>}
    *  A promise resolving to a string containing the extracted page content
    *  with a descriptive header, or an error message if extraction fails.
    */
-  static async getPageContent({ url_list }, conversation) {
+  static async getPageContent({ url_list, signal }, conversation) {
     // This is a decision table for allowing and blocking fetches on the configuration of the
     // SecurityProperties and the URLs. Tab URLs don't do any new page loads. Mention urls
     // have been added by the user so they should be allowed. SERP urls came from a
@@ -838,7 +957,8 @@ export class GetPageContent {
           const text = await GetPageContent.#getPageContentsForSingleURL(
             url,
             mentionedUrls,
-            conversation
+            conversation,
+            signal
           );
           ChromeUtils.addProfilerMarker(
             "SmartWindow",
@@ -847,6 +967,13 @@ export class GetPageContent {
           );
           return text;
         } catch (error) {
+          if (signal?.aborted) {
+            return `Content from ${url_list[index]}:\n\n(Page read canceled after a timeout — answer using the results you have.)`;
+          }
+          if (error?.name === "TimeoutError") {
+            lazy.console.log("[Tool] getPageContent timed out", error);
+            return `The page at ${url_list[index]} did not finish loading in time, so its content is unavailable. Do not retry it.`;
+          }
           console.error(error);
           return `Could not retrieve the content for the page: ${url_list[index]}`;
         }
@@ -883,10 +1010,20 @@ export class GetPageContent {
    * @param {string} url
    * @param {Set<string>} mentionedUrls
    * @param {ChatConversation} conversation
+   * @param {AbortSignal} [signal] - Cancels the extraction (and tears down any
+   *   headless browser) when it aborts.
    *
    * @returns {Promise<string>}
    */
-  static async #getPageContentsForSingleURL(url, mentionedUrls, conversation) {
+  static async #getPageContentsForSingleURL(
+    url,
+    mentionedUrls,
+    conversation,
+    signal
+  ) {
+    if (signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
     // First try to get the contents from an existing tab. This is always allowed from
     // a security perspective as it doesn't involve a network request, so there is
     // no risk for data exfiltration.
@@ -908,7 +1045,8 @@ export class GetPageContent {
         pageExtractor,
         conversation,
         `${sanitizeUntrustedContent(tab.label)} (${url})`,
-        url
+        url,
+        signal
       );
     }
 
@@ -932,7 +1070,8 @@ export class GetPageContent {
               pageExtractor,
               conversation,
               label,
-              url
+              url,
+              signal
             ),
           anonymousFetch: true,
         });
@@ -946,7 +1085,13 @@ export class GetPageContent {
     return PageExtractorParent.getHeadlessExtractor({
       urlString: url,
       callback: pageExtractor =>
-        GetPageContent.#runExtraction(pageExtractor, conversation, label, url),
+        GetPageContent.#runExtraction(
+          pageExtractor,
+          conversation,
+          label,
+          url,
+          signal
+        ),
     });
   }
 
@@ -958,17 +1103,28 @@ export class GetPageContent {
    * @param {ChatConversation} conversation
    * @param {string} label
    * @param {string} sourceUrl
+   * @param {AbortSignal} [signal] - Rejects the extraction early if it aborts,
+   *   which lets the headless browser hosting the read be torn down promptly.
    * @returns {Promise<string>}
    *  A promise resolving to a formatted string containing the page content
    *  with mode and label information, or an error message if no content is available.
    */
-  static async #runExtraction(pageExtractor, conversation, label, sourceUrl) {
-    const extraction = await pageExtractor.getText({
-      sufficientLength: GetPageContent.MAX_CHARACTERS,
-      cleanWhitespace: true,
-      removeBoilerplate: true,
-      sourceUrl,
-    });
+  static async #runExtraction(
+    pageExtractor,
+    conversation,
+    label,
+    sourceUrl,
+    signal
+  ) {
+    const extraction = await raceAbort(
+      pageExtractor.getText({
+        sufficientLength: GetPageContent.MAX_CHARACTERS,
+        cleanWhitespace: true,
+        removeBoilerplate: true,
+        sourceUrl,
+      }),
+      signal
+    );
 
     if (!extraction) {
       return `get_page_content returned no content for ${label}.`;
@@ -1025,6 +1181,44 @@ export async function getUserMemories(conversation) {
   conversation.securityProperties.setPrivateData();
   lazy.console.log("[Tool] getUserMemories", result);
   return result;
+}
+
+/**
+ * Saves a memory the user explicitly asked to be remembered. If the model-inferred
+ * containsPersonallyIdentifiableInfo flag is true, the memory will not be saved
+ *  and an error message will be returned.
+ *
+ * @param {object} toolParams
+ * @param {string} toolParams.memorySummary
+ * @param {boolean} toolParams.containsPersonallyIdentifiableInfo
+ * @param {ChatConversation} conversation
+ * @returns {Promise<string>}
+ */
+export async function addMemory(
+  { memorySummary, containsPersonallyIdentifiableInfo },
+  conversation
+) {
+  // Until UI confirmation is implemented, we will not allow saving memories when untrusted
+  //  input is present in the conversation. This is to mitigate writes of attacker-influenced content
+  // into durable storage that is later re-injected into the user's future conversations as trusted context.
+  if (conversation.securityProperties.untrustedInput) {
+    return "Memory cannot be saved when untrusted content is present in the conversation.";
+  }
+  if (containsPersonallyIdentifiableInfo) {
+    return "Error: Failed to save memory: Memory contains personally identifiable information.";
+  }
+  const result = await lazy.MemoriesManager.saveRequestedMemory(memorySummary);
+  if (!result.ok) {
+    return `Error: Failed to save memory: ${result.reason}`;
+  }
+
+  lazy.MemoriesManager.enrichExistingMemory(
+    result.memory.id,
+    memorySummary
+  ).catch(e => lazy.console.error("[Tool] addMemory classify failed", e));
+
+  lazy.console.log("[Tool] addMemory", result.memory, "Action:", result.action);
+  return `Memory ${result.action}: "${result.memory.memory_summary}"`;
 }
 
 /**
@@ -1123,6 +1317,12 @@ export async function worldCupLive(toolParams, conversation) {
   return trimmed;
 }
 
+// No securityProperties / trust flags: skill prompts are Remote Settings
+// content and carry the same trust level as the system prompt itself.
+export async function getSkill({ toolParams, model }) {
+  return getSkillPrompt(toolParams?.name, model);
+}
+
 /**
  * Counts open http(s) tabs across all active AI windows. Used for
  * browser_action_submit telemetry.
@@ -1153,7 +1353,7 @@ function countOpenAIWindowTabs() {
  * @returns {"unsupported" | "tab_mention" | "description"}
  */
 function getActionType(conversation, action) {
-  if (action !== "close_tabs") {
+  if (!TAB_ACTIONS.includes(action)) {
     return "unsupported";
   }
 
@@ -1184,7 +1384,12 @@ export async function manageTabs(
   toolCallId = ""
 ) {
   const params = toolParams && typeof toolParams === "object" ? toolParams : {};
-  const { action, ask_confirmation = true, url_tokens = [] } = params;
+  const {
+    action,
+    ask_confirmation = true,
+    url_tokens = [],
+    label = "",
+  } = params;
 
   const actionType = getActionType(conversation, action);
 
@@ -1192,7 +1397,7 @@ export async function manageTabs(
     conversation.lastBrowserActionType = actionType;
   }
 
-  const promptVersion = String(FEATURE_MAJOR_VERSIONS[MODEL_FEATURES.CHAT]);
+  const promptVersion = conversation?.systemPromptVersion ?? "";
 
   const baseTelemetryInfo = {
     location: mode,
@@ -1209,6 +1414,20 @@ export async function manageTabs(
     mentions: conversation.getLatestUserMentionCount(),
     submit_type: conversation?.lastSubmitType || "",
   });
+
+  if (actionType === "unsupported") {
+    lazy.ToolUITelemetry.recordBrowserActionComplete({
+      ...baseTelemetryInfo,
+      result: "error",
+      tabs_affected: 0,
+      undo_available: false,
+      error: "unsupported_action",
+    });
+    return {
+      toolResult: `Error: Unsupported manage_tabs action "${action}".`,
+      uiData: null,
+    };
+  }
 
   if (!Array.isArray(url_tokens)) {
     lazy.ToolUITelemetry.recordBrowserActionComplete({
@@ -1242,24 +1461,17 @@ export async function manageTabs(
     };
   }
 
-  if (action === "close_tabs") {
-    return closeTabsAction(
-      { validUrls, ask_confirmation, mode, model, toolCallId },
-      conversation
-    );
-  }
-
-  lazy.ToolUITelemetry.recordBrowserActionComplete({
-    ...baseTelemetryInfo,
-    result: "error",
-    tabs_affected: 0,
-    undo_available: false,
-    error: "unsupported_action",
-  });
-  return {
-    toolResult: `Error: Unsupported action for manage_tabs: ${action}`,
-    uiData: null,
-  };
+  return manageTabsAction(
+    {
+      action,
+      validUrls,
+      ask_confirmation,
+      label,
+      baseTelemetryInfo,
+      toolCallId,
+    },
+    conversation
+  );
 }
 
 export const toolFns = {
@@ -1270,4 +1482,6 @@ export const toolFns = {
   worldCupMatches,
   worldCupLive,
   manageTabs,
+  addMemory,
+  getSkill,
 };

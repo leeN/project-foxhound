@@ -6,14 +6,29 @@
 
 #include "MediaControlUtils.h"
 #include "MediaController.h"
+#include "mozilla/ScopeExit.h"
 #include "mozilla/Uptime.h"
+#include "mozilla/glean/DomMediaMetrics.h"
 
 #undef LOG
 #define LOG(msg, ...)                            \
   MOZ_LOG_FMT(gMediaControlLog, LogLevel::Debug, \
               "AudioSessionManager={}, " msg, fmt::ptr(this), ##__VA_ARGS__)
 
+#undef LOGW
+#define LOGW(msg, ...)                             \
+  MOZ_LOG_FMT(gMediaControlLog, LogLevel::Warning, \
+              "AudioSessionManager={}, " msg, fmt::ptr(this), ##__VA_ARGS__)
+
 namespace mozilla::dom {
+
+static void RecordInterruptOutcome(const nsACString& aOutcome,
+                                   const nsACString& aCause) {
+  glean::media_audio_focus::InterruptOutcomeExtra extra;
+  extra.outcome.emplace(aOutcome);
+  extra.cause.emplace(aCause);
+  glean::media_audio_focus::interrupt_outcome.Record(Some(std::move(extra)));
+}
 
 AudioSessionManager::AudioSessionManager(MediaController* aController)
     : mController(aController) {
@@ -45,6 +60,12 @@ void AudioSessionManager::SetTypeOverride(uint64_t aBrowsingContextId,
 }
 
 void AudioSessionManager::NotifyAudibilityChanged(uint64_t aBrowsingContextId) {
+  if (mInterruptedBcIds.Contains(aBrowsingContextId)) {
+    // The interruption suspended these sources, so the audibility change it
+    // caused must not be mistaken for the page going quiet.
+    LOG("NotifyAudibilityChanged bc={} held: interrupted", aBrowsingContextId);
+    return;
+  }
   const bool bcIsAudibleNow = mController->IsBcAudible(aBrowsingContextId);
   auto existing = mAudioSessions.Lookup(aBrowsingContextId);
   const bool bcWasAudible =
@@ -76,10 +97,120 @@ void AudioSessionManager::NotifyAudibilityChanged(uint64_t aBrowsingContextId) {
 }
 
 void AudioSessionManager::NotifyBcDiscarded(uint64_t aBrowsingContextId) {
+  if (mInterruptedBcIds.Contains(aBrowsingContextId)) {
+    RecordInterruptOutcome("unresolved_at_teardown"_ns, "system_transient"_ns);
+  }
+  RemoveInterruptedBcId(aBrowsingContextId);
   if (mAudioSessions.Remove(aBrowsingContextId)) {
     LOG("NotifyBcDiscarded bc={}", aBrowsingContextId);
     UpdateSelectedAudioSession();
     MaybeFireEffectiveTypeChanged();
+  }
+}
+
+void AudioSessionManager::InterruptAudioSessions(
+    AudioSessionInterruptKind aKind) {
+  const bool permanent = aKind == AudioSessionInterruptKind::Permanent;
+  glean::media_audio_focus::interrupt_count
+      .Get(permanent ? "system_permanent"_ns : "system_transient"_ns)
+      .Add(1);
+  // A system audio-focus loss interrupts every active session in the tab,
+  // regardless of audio-session type. Exclusivity (spec section 5.4) governs
+  // only how sessions mix with one another, not immunity from a system
+  // interruption (section 5.2), so an ambient session is interrupted by e.g.
+  // an incoming call just like a playback one. A transient loss moves each
+  // active session to `interrupted` (resumable); a permanent loss moves each
+  // to `inactive` (not resumable).
+  // https://w3c.github.io/audio-session/#dom-audiosessionstate-interrupted
+  //
+  // Collect the targets first: SetAudioSessionState mutates mAudioSessions and
+  // re-runs selection, so we must not iterate the map while mutating it.
+  AutoTArray<uint64_t, 4> toInterrupt;
+  [[maybe_unused]] size_t exclusiveActiveCount = 0;
+  for (const auto& entry : mAudioSessions) {
+    if (entry.GetData().GetState() != AudioSessionState::Active) {
+      continue;
+    }
+    toInterrupt.AppendElement(entry.GetKey());
+    if (IsExclusiveAudioSessionType(EffectiveTypeForBc(entry.GetKey()))) {
+      ++exclusiveActiveCount;
+    }
+  }
+  // Per spec §5.3.4 at most one exclusive session is active at a time, so the
+  // interrupted set carries at most one exclusive session and restoring them
+  // cannot produce two active exclusive sessions.
+  MOZ_ASSERT(exclusiveActiveCount <= 1,
+             "more than one exclusive audio session was active");
+  // A permanent loss also tears down sessions already left transiently
+  // interrupted (a transient loss escalating to a permanent one before focus
+  // returns), since they can no longer be restored.
+  if (permanent) {
+    for (const uint64_t bcId : mInterruptedBcIds) {
+      toInterrupt.AppendElement(bcId);
+    }
+    ClearInterruptedBcIds();
+  }
+  LOG("InterruptAudioSessions kind={}, count={}", EnumValueToString(aKind),
+      toInterrupt.Length());
+  for (const uint64_t bcId : toInterrupt) {
+    if (!mAudioSessions.Lookup(bcId)) {
+      // Interrupting a session never inactivates another (the §5.4 cascade
+      // only runs for a session going active), so a collected record should
+      // still be present here.
+      LOGW("InterruptAudioSessions: record for bc={} vanished", bcId);
+      continue;
+    }
+    if (permanent) {
+      SetAudioSessionState(bcId, AudioSessionState::Inactive);
+      RecordInterruptOutcome("ended_permanent"_ns, "system_permanent"_ns);
+    } else {
+      AddInterruptedBcId(bcId);
+      SetAudioSessionState(bcId, AudioSessionState::Interrupted);
+    }
+  }
+}
+
+void AudioSessionManager::RestoreAudioSessions() {
+  if (mInterruptedBcIds.IsEmpty()) {
+    LOG("RestoreAudioSessions skipped: nothing interrupted");
+    return;
+  }
+  // Snapshot then clear, since SetAudioSessionState mutates state and re-runs
+  // the selection cascade.
+  AutoTArray<uint64_t, 4> toRestore;
+  for (const uint64_t bcId : mInterruptedBcIds) {
+    toRestore.AppendElement(bcId);
+  }
+  ClearInterruptedBcIds();
+  for (const uint64_t bcId : toRestore) {
+    auto entry = mAudioSessions.Lookup(bcId);
+    if (!entry || entry.Data().GetState() != AudioSessionState::Interrupted) {
+      LOG("RestoreAudioSessions bc={} skipped: {}", bcId,
+          !entry ? "no record" : "not interrupted");
+      continue;
+    }
+    LOG("RestoreAudioSessions bc={}", bcId);
+    SetAudioSessionState(bcId, AudioSessionState::Active);
+    RecordInterruptOutcome("recovered"_ns, "system_transient"_ns);
+  }
+}
+
+void AudioSessionManager::AddInterruptedBcId(uint64_t aBrowsingContextId) {
+  if (mInterruptedBcIds.EnsureInserted(aBrowsingContextId)) {
+    LOG("InterruptedBcIds += bc={}", aBrowsingContextId);
+  }
+}
+
+void AudioSessionManager::RemoveInterruptedBcId(uint64_t aBrowsingContextId) {
+  if (mInterruptedBcIds.EnsureRemoved(aBrowsingContextId)) {
+    LOG("InterruptedBcIds -= bc={}", aBrowsingContextId);
+  }
+}
+
+void AudioSessionManager::ClearInterruptedBcIds() {
+  if (!mInterruptedBcIds.IsEmpty()) {
+    LOG("InterruptedBcIds cleared (count={})", mInterruptedBcIds.Count());
+    mInterruptedBcIds.Clear();
   }
 }
 
@@ -151,8 +282,7 @@ void AudioSessionManager::UpdateAllAudioSessionStates(uint64_t aUpdatedBcId) {
   // updated session.
   auto updatedEntry = mAudioSessions.Lookup(aUpdatedBcId);
   if (MOZ_UNLIKELY(!updatedEntry)) {
-    LOG("[warning] UpdateAllAudioSessionStates: no record for bc={}",
-        aUpdatedBcId);
+    LOGW("UpdateAllAudioSessionStates: no record for bc={}", aUpdatedBcId);
     return;
   }
   const AudioSessionType updatedType = EffectiveTypeForBc(aUpdatedBcId);
@@ -203,6 +333,9 @@ void AudioSessionManager::UpdateAllAudioSessionStates(uint64_t aUpdatedBcId) {
   for (const uint64_t bcId : toInactivate) {
     InactivateAudioSession(bcId);
   }
+  if (!toInactivate.IsEmpty()) {
+    glean::media_audio_session::inactivated_by_arbitration.Add(1);
+  }
 }
 
 bool AudioSessionManager::IsBcAutoTyped(uint64_t aBrowsingContextId) const {
@@ -235,6 +368,23 @@ Maybe<AudioSessionType> AudioSessionManager::GetSelectedAudioSessionType()
 }
 
 void AudioSessionManager::UpdateSelectedAudioSession() {
+  // Record the arbitration probes on any exit path when the selected session
+  // changed, without altering the selection algorithm below.
+  const Maybe<uint64_t> prevSelected = mSelectedAudioSessionBcId;
+  auto recordSelectedChanged = MakeScopeExit([&] {
+    if (mSelectedAudioSessionBcId == prevSelected) {
+      return;
+    }
+    glean::media_audio_session::selected_changed.Add(1);
+    if (mSelectedAudioSessionBcId &&
+        IsBcAutoTyped(*mSelectedAudioSessionBcId)) {
+      glean::media_audio_session::effective_auto_type
+          .Get(AudioSessionTypeToGleanLabel(
+              EffectiveTypeForBc(*mSelectedAudioSessionBcId)))
+          .Add(1);
+    }
+  });
+
   // https://w3c.github.io/audio-session/#audio-session-update-selected-audio-session-algorithm
   //
   // Step 1: let activeAudioSessions be the records whose state is `active`

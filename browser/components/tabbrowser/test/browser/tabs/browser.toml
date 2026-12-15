@@ -13,6 +13,9 @@ prefs = [
   "browser.sessionstore.closedTabsFromClosedWindows=true",
   "sidebar.verticalTabs.dragToPinPromo.dismissed=true",
 ]
+skip-if = [
+  "os == 'linux' && os_version == '24.04' && arch == 'x86_64' && tsan", # Bug 2057863
+]
 
 ["browser_1936752_lock_tab_sizing.js"]
 
@@ -60,6 +63,8 @@ tags = "vertical-tabs"
 
 ["browser_bug_1387976_restore_lazy_tab_browser_muted_state.js"]
 tags = "vertical-tabs"
+
+["browser_closeWindowWithLastTab_contentClose.js"]
 
 ["browser_close_during_beforeunload.js"]
 https_first_disabled = true
@@ -126,6 +131,8 @@ tags = "vertical-tabs"
 ["browser_lastSeenActive.js"]
 tags = "vertical-tabs"
 skip-if = [
+  "os == 'linux' && os_version == '22.04' && arch == 'x86_64' && debug && vertical_tab && nova", # Bug 2057865
+  "os == 'linux' && os_version == '22.04' && arch == 'x86_64' && opt && vertical_tab && nova", # Bug 2057865
   "os == 'linux' && os_version == '24.04' && arch == 'x86_64' && display == 'x11' && opt", # Bug 1889774
 ]
 
@@ -200,6 +207,8 @@ fail-if =  [
 skip-if = [
   "os == 'mac' && os_version == '15.30' && arch == 'aarch64'", # Bug 1904826
 ]
+
+["browser_list_all_tabs_menu_items.js"]
 
 ["browser_list_all_tabs_telemetry.js"]
 
@@ -349,24 +358,16 @@ https_first_disabled = true
 
 ["browser_new_tab_bookmarks_toolbar_height.js"]
 support-files = ["file_observe_height_changes.html"]
+tags = "vertical-tabs"
 skip-if = [
   "os == 'mac' && os_version == '10.15' && arch == 'x86_64'", # Bug 1872477
   "os == 'mac' && os_version == '14.70' && arch == 'x86_64'", # Bug 1929417
   "os == 'mac' && os_version == '15.30' && arch == 'aarch64'", # Bug 1872477
   "vertical_tab", # Bug 1936170
 ]
-tags = "vertical-tabs"
 
 ["browser_new_tab_in_privilegedabout_process_pref.js"]
 https_first_disabled = true
-skip-if = [
-  "os == 'linux' && os_version == '24.04' && arch == 'x86_64' && display == 'x11'", # Bug 1934364
-  "os == 'mac' && os_version == '15.30' && arch == 'aarch64'", # Bug 1934364
-  "os == 'win' && os_version == '11.26100' && arch == 'x86'", # Bug 1934364
-  "os == 'win' && os_version == '11.26100' && arch == 'x86_64'", # Bug 1934364
-  "os == 'win' && os_version == '11.26200' && arch == 'x86'", # Bug 1934364
-  "os == 'win' && os_version == '11.26200' && arch == 'x86_64'", # Bug 1934364
-]
 
 ["browser_new_tab_insert_position.js"]
 https_first_disabled = true
@@ -485,6 +486,8 @@ skip-if = [
   "os == 'win' && os_version == '11.26200' && arch == 'x86_64' && debug", # Bug 1932653
 ]
 
+["browser_selectMRUOnClose.js"]
+
 ["browser_selectTabAtIndex.js"]
 tags = "vertical-tabs"
 
@@ -512,6 +515,9 @@ fail-if = [
 skip-if = [
   "true", # Bug 1616418 Bug 1549985
 ]
+
+["browser_tabContextMenu_altStructure.js"]
+tags = "vertical-tabs"
 
 ["browser_tabContextMenu_keyboard.js"]
 tags = "vertical-tabs"
@@ -603,6 +609,8 @@ skip-if = [
 
 ["browser_tab_groups_telemetry.js"]
 
+["browser_tab_interaction_telemetry.js"]
+
 ["browser_tab_label_character_cap.js"]
 tags = "vertical-tabs"
 
@@ -629,9 +637,6 @@ skip-if = [
 ["browser_tab_manager_keyboard_access.js"]
 tags = "vertical-tabs"
 
-["browser_tab_manager_synced_tabs.js"]
-tags = "vertical-tabs"
-
 ["browser_tab_move_active_tab.js"]
 tags = "vertical-tabs"
 
@@ -648,13 +653,6 @@ tags = "vertical-tabs"
 
 ["browser_tab_preview.js"]
 tags = "vertical-tabs"
-skip-if = [
-  "os == 'linux' && os_version == '24.04' && arch == 'x86_64' && display == 'x11'", # Bug 1980036
-  "os == 'linux' && os_version == '24.04' && arch == 'x86_64' && display == 'x11' && opt", # Bug 2010318
-  "os == 'mac' && os_version == '10.15' && arch == 'x86_64'", # Bug 1980036
-  "os == 'win' && os_version == '11.26100' && arch == 'x86_64'", #  Bug 1980036;
-  "os == 'win' && os_version == '11.26200' && arch == 'x86_64'", #  Bug 1980036;
-]
 
 ["browser_tab_splitview.js"]
 

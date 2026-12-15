@@ -63,8 +63,11 @@
 #include "DOMMediaStream.h"
 #include "MediaManager.h"
 #include "MediaStreamTrack.h"
+#include "PeerConnectionImpl.h"
 #include "RTCDataChannel.h"
 #include "RTCDtlsTransport.h"
+#include "RTCIceCandidate.h"
+#include "RTCIceCandidatePair.h"
 #include "RTCSctpTransport.h"
 #include "VideoStreamTrack.h"
 #include "WebrtcGlobalInformation.h"
@@ -270,16 +273,17 @@ NS_IMPL_CYCLE_COLLECTION_UNLINK_BEGIN(PeerConnectionImpl)
   tmp->BreakCycles();
   NS_IMPL_CYCLE_COLLECTION_UNLINK(
       mPCObserver, mWindow, mCertificate, mSTSThread, mReceiveStreams,
-      mOperations, mTransportIdToRTCDtlsTransport, mSctpTransport,
-      mLastStableSctpTransport, mLastStableSctpDtlsTransport, mKungFuDeathGrip)
+      mOperations, mMainthreadDatachannels, mTransportIdToRTCDtlsTransport,
+      mSctpTransport, mLastStableSctpTransport, mLastStableSctpDtlsTransport,
+      mKungFuDeathGrip)
   NS_IMPL_CYCLE_COLLECTION_UNLINK_PRESERVED_WRAPPER
 NS_IMPL_CYCLE_COLLECTION_UNLINK_END
 NS_IMPL_CYCLE_COLLECTION_TRAVERSE_BEGIN(PeerConnectionImpl)
   NS_IMPL_CYCLE_COLLECTION_TRAVERSE(
       mPCObserver, mWindow, mCertificate, mSTSThread, mReceiveStreams,
-      mOperations, mTransceivers, mTransportIdToRTCDtlsTransport,
-      mSctpTransport, mLastStableSctpTransport, mLastStableSctpDtlsTransport,
-      mKungFuDeathGrip)
+      mOperations, mTransceivers, mMainthreadDatachannels,
+      mTransportIdToRTCDtlsTransport, mSctpTransport, mLastStableSctpTransport,
+      mLastStableSctpDtlsTransport, mKungFuDeathGrip)
 NS_IMPL_CYCLE_COLLECTION_TRAVERSE_END
 
 NS_IMPL_CYCLE_COLLECTING_ADDREF(PeerConnectionImpl)
@@ -1067,11 +1071,12 @@ PeerConnectionImpl::CreateDataChannel(
   RefPtr<RTCDataChannel> retval;
   rv = NS_NewDOMDataChannel(dataChannel.forget(), aLabel, mOrigin, ordered,
                             maxLifeTime, maxRetransmits, aProtocol,
-                            aExternalNegotiated, mWindow,
+                            aExternalNegotiated, this, mWindow,
                             getter_AddRefs(retval));
   if (NS_FAILED(rv)) {
     return rv;
   }
+  mMainthreadDatachannels.AppendElement(retval);
   retval.forget(aRetval);
   return NS_OK;
 }
@@ -1363,11 +1368,12 @@ void PeerConnectionImpl::NotifyDataChannel(
   CSFLogDebug(LOGTAG, "%s: channel: %p", __FUNCTION__, channel.get());
 
   RefPtr<RTCDataChannel> domchannel;
-  nsresult rv =
-      NS_NewDOMDataChannel(channel.forget(), aLabel, mOrigin, aOrdered,
-                           aMaxLifeTime, aMaxRetransmits, aProtocol,
-                           aNegotiated, mWindow, getter_AddRefs(domchannel));
+  nsresult rv = NS_NewDOMDataChannel(channel.forget(), aLabel, mOrigin,
+                                     aOrdered, aMaxLifeTime, aMaxRetransmits,
+                                     aProtocol, aNegotiated, this, mWindow,
+                                     getter_AddRefs(domchannel));
   NS_ENSURE_SUCCESS_VOID(rv);
+  mMainthreadDatachannels.AppendElement(domchannel);
 
   domchannel->SetReadyState(RTCDataChannelState::Open);
 
@@ -1383,12 +1389,28 @@ void PeerConnectionImpl::NotifyDataChannelClosed(DataChannel*) {
   mDataChannelsClosed++;
 }
 
-void PeerConnectionImpl::NotifySctpConnected() {
+void PeerConnectionImpl::NotifySctpConnected(Maybe<uint16_t> aMaxChannels) {
   if (!mSctpTransport) {
     MOZ_ASSERT(false);
     return;
   }
 
+  // Set [[MaxChannels]] to the minimum of the negotiated amount of incoming
+  // and outgoing SCTP streams.
+  if (aMaxChannels.isSome()) {
+    mSctpTransport->SetMaxChannels(Nullable<uint16_t>(*aMaxChannels));
+  }
+
+  // Strictly speaking, the step for updating the RTCDataChannel objects is
+  // supposed to go here, but that is handled over in the DataChannelConnection
+  // code. The current spec step for this is busted because "Let channel be the
+  // RTCDataChannel object." cannot even be done with worker datachannels here.
+  // The timing ought to work out fine though, since those RTCDataChannel
+  // updates are speced to happen in queued tasks, and DataChannelConnection
+  // does that. It should not matter whether maxChannels is updated before or
+  // after those tasks are queued.
+
+  // Fire an event named statechange at transport.
   mSctpTransport->UpdateState(RTCSctpTransportState::Connected);
 }
 
@@ -1780,15 +1802,25 @@ PeerConnectionImpl::AddIceCandidate(
     const dom::Nullable<unsigned short>& aLevel) {
   PC_AUTO_ENTER_API_CALL(true);
 
-  if (mForceIceTcp &&
-      std::string::npos != std::string(aCandidate).find(" UDP ")) {
-    CSFLogError(LOGTAG, "Blocking remote UDP candidate: %s", aCandidate);
+  // TODO(https://bugzilla.mozilla.org/show_bug.cgi?id=2036944)
+  // Tighten this up.
+
+  // We may end up storing an RTCIceCandidate for this when we implement
+  // RTCIceTransport.getRemoteCandidates(), in which case it will handle
+  // stripping the "a=" off.
+  std::string candidate(aCandidate);
+  if (candidate.find("a=") == 0) {
+    candidate = candidate.substr(2);
+  }
+
+  if (mForceIceTcp && std::string::npos != candidate.find(" UDP ")) {
+    CSFLogError(LOGTAG, "Blocking remote UDP candidate: %s", candidate.c_str());
     return NS_OK;
   }
 
   STAMP_TIMECARD(mTimeCard, "Add Ice Candidate");
 
-  CSFLogDebug(LOGTAG, "AddIceCandidate: %s %s", aCandidate, aUfrag);
+  CSFLogDebug(LOGTAG, "AddIceCandidate: %s %s", candidate.c_str(), aUfrag);
 
   std::string transportId;
   Maybe<unsigned short> level;
@@ -1800,15 +1832,15 @@ PeerConnectionImpl::AddIceCandidate(
       "AddIceCandidate is chained, which means it should never "
       "run while an sRD/sLD is in progress");
   JsepSession::Result result = mJsepSession->AddRemoteIceCandidate(
-      aCandidate, aMid, level, aUfrag, &transportId);
+      candidate, aMid, level, aUfrag, &transportId);
 
   if (!result.mError.isSome()) {
     // We do not bother the MediaTransportHandler about this before
     // offer/answer concludes.  Once offer/answer concludes, we will extract
     // these candidates from the remote SDP.
     if (mSignalingState == RTCSignalingState::Stable && !transportId.empty()) {
-      AddIceCandidate(aCandidate, transportId, aUfrag);
-      mRawTrickledCandidates.push_back(aCandidate);
+      AddIceCandidate(candidate, transportId, aUfrag);
+      mRawTrickledCandidates.push_back(candidate);
     }
     // Spec says we queue a task for these updates
     GetMainThreadSerialEventTarget()->Dispatch(NS_NewRunnableFunction(
@@ -1829,7 +1861,7 @@ PeerConnectionImpl::AddIceCandidate(
     CSFLogError(LOGTAG,
                 "Failed to incorporate remote candidate into SDP:"
                 " res = %u, candidate = %s, level = %i, error = %s",
-                static_cast<unsigned>(*result.mError), aCandidate,
+                static_cast<unsigned>(*result.mError), candidate.c_str(),
                 level.valueOr(-1), errorString.c_str());
 
     GetMainThreadSerialEventTarget()->Dispatch(NS_NewRunnableFunction(
@@ -1904,7 +1936,8 @@ nsresult PeerConnectionImpl::OnAlpnNegotiated(const std::string& aAlpn,
 
 void PeerConnectionImpl::OnDtlsStateChange(
     const std::string& aTransportId, TransportLayer::State aState,
-    const nsTArray<nsTArray<uint8_t>>& aRemoteCerts) {
+    const nsTArray<nsTArray<uint8_t>>& aRemoteCerts,
+    Maybe<dom::RTCErrorParams> aError) {
   MOZ_ASSERT(NS_IsMainThread(), "Wrong thread");
   RefPtr<PeerConnectionImpl> kungFuDeathGrip(this);
   if (IsClosed()) {
@@ -1923,7 +1956,7 @@ void PeerConnectionImpl::OnDtlsStateChange(
   for (const auto& cert : aRemoteCerts) {
     certsCopy.AppendElement(cert.Clone());
   }
-  dtlsTransport->UpdateState(aState, std::move(certsCopy));
+  dtlsTransport->UpdateState(aState, std::move(certsCopy), std::move(aError));
   // Whenever the state of an RTCDtlsTransport changes or when the [[IsClosed]]
   // slot turns true, the user agent MUST update the connection state by
   // queueing a task that runs the following steps:
@@ -1947,8 +1980,9 @@ void PeerConnectionImpl::OnDtlsStateChange(
 }
 
 void PeerConnectionImpl::OnRtcpStateChange(const std::string& aTransportId,
-                                           TransportLayer::State aState) {
-  OnDtlsStateChange(aTransportId, aState, {});
+                                           TransportLayer::State aState,
+                                           Maybe<dom::RTCErrorParams> aError) {
+  OnDtlsStateChange(aTransportId, aState, {}, std::move(aError));
 }
 
 RTCPeerConnectionState PeerConnectionImpl::GetNewConnectionState() const {
@@ -2440,6 +2474,7 @@ PeerConnectionImpl::Close() {
   }
 
   mSignalingState = RTCSignalingState::Closed;
+  mIceConnectionState = RTCIceConnectionState::Closed;
   mConnectionState = RTCPeerConnectionState::Closed;
 
   if (!mTransportHandler) {
@@ -3004,12 +3039,19 @@ void PeerConnectionImpl::DoSetDescriptionSuccessPostProcessing(
         if (aSdpType == dom::RTCSdpType::Rollback) {
           // - step 4.5.10, type is rollback
           RestoreStateForRollback();
-        } else if (!(aRemote && aSdpType == dom::RTCSdpType::Offer)) {
-          // - step 4.5.9 type is not rollback
+        } else {
+          // The RTCSctpTransport is created as soon as the data section is
+          // set in any SDP, which can be in have-remote-offer, before any
+          // RTCDtlsTransport exists. Its transport member is filled in by
+          // UpdateRTCDtlsTransports below once we have a local description.
+          UpdateRTCSctpTransport();
           // - step 4.5.9.1 when remote is false
           // - step 4.5.9.2.13 when remote is true, type answer or pranswer
-          // More simply: not rollback, and not for remote offers.
-          UpdateRTCDtlsTransports();
+          // RTCDtlsTransports are created when a local description is applied,
+          // i.e. not for remote offers.
+          if (!(aRemote && aSdpType == dom::RTCSdpType::Offer)) {
+            UpdateRTCDtlsTransports();
+          }
         }
 
         // Did we just apply a local description?
@@ -3360,15 +3402,18 @@ void PeerConnectionImpl::SendLocalIceCandidateToContent(
                               ObString(ufrag.c_str()), rv);
 }
 
+// Implements the steps to "change the selected candidate pair and state".
+// https://w3c.github.io/webrtc-pc/#dfn-change-the-selected-candidate-pair-and-state
 void PeerConnectionImpl::IceConnectionStateChange(
-    const std::string& aTransportId, dom::RTCIceTransportState domState) {
+    const std::string& aTransportId, dom::RTCIceTransportState domState,
+    const Maybe<dom::IceCandidateAttributePair>& aSelectedPair) {
   MOZ_ASSERT(NS_IsMainThread(), "Wrong thread");
 
-  // Let connection be the RTCPeerConnection object associated with this ICE
-  // Agent.
+  // 1. Let connection be the RTCPeerConnection object associated with this
+  //    ICE Agent.
   RefPtr<PeerConnectionImpl> connection(this);
 
-  // If connection.[[IsClosed]] is true, abort these steps.
+  // 2. If connection.[[IsClosed]] is true, abort these steps.
   if (IsClosed()) {
     return;
   }
@@ -3376,7 +3421,7 @@ void PeerConnectionImpl::IceConnectionStateChange(
   CSFLogDebug(LOGTAG, "IceConnectionStateChange: %s %d (%p)",
               aTransportId.c_str(), static_cast<int>(domState), this);
 
-  // Let transport be the RTCIceTransport whose state is changing.
+  // 3. Let transport be the RTCIceTransport whose state is changing.
   nsCString key(aTransportId.data(), aTransportId.size());
   RefPtr<RTCDtlsTransport> dtlsTransport =
       mTransportIdToRTCDtlsTransport.Get(key);
@@ -3389,53 +3434,91 @@ void PeerConnectionImpl::IceConnectionStateChange(
     mTransportIdToRTCDtlsTransport.Remove(key);
   }
 
-  // Let selectedCandidatePairChanged be false.
-  // TODO(bug 1307994)
+  // 4. Let selectedCandidatePairChanged be false.
+  bool selectedCandidatePairChanged = false;
 
-  // Let transportIceConnectionStateChanged be false.
+  // 5. Let transportIceConnectionStateChanged be false.
   bool transportIceConnectionStateChanged = false;
 
-  // Let connectionIceConnectionStateChanged be false.
+  // 6. Let connectionIceConnectionStateChanged be false.
   bool connectionIceConnectionStateChanged = false;
 
-  // Let connectionStateChanged be false.
+  // 7. Let connectionStateChanged be false.
   bool connectionStateChanged = false;
 
-  if (transport->State() == domState) {
-    return;
+  // 8. If transport's selected candidate pair was changed, run the
+  //    following steps:
+  RefPtr<RTCIceCandidatePair> oldPair = transport->GetSelectedCandidatePair();
+  bool noChange = false;
+  if (!oldPair && aSelectedPair.isNothing()) {
+    noChange = true;
+  } else if (oldPair && aSelectedPair.isSome()) {
+    // Compare against the internal (un-redacted) candidate strings.
+    noChange = oldPair->Local()->CandidateInternal().EqualsASCII(
+                   aSelectedPair->local().get()) &&
+               oldPair->Remote()->CandidateInternal().EqualsASCII(
+                   aSelectedPair->remote().get());
   }
 
-  // If transport's RTCIceTransportState was changed, run the following steps:
+  if (!noChange) {
+    // 8.1. Let newCandidatePair be the result of creating an
+    //      RTCIceCandidatePair with local and remote, representing the
+    //      local and remote candidates of the indicated pair if one is
+    //      selected, and null otherwise.
+    RefPtr<RTCIceCandidatePair> newCandidatePair;
+    if (aSelectedPair.isSome()) {
+      nsCOMPtr<nsIGlobalObject> global = do_QueryInterface(mWindow);
+      RefPtr<RTCIceCandidate> local =
+          RTCIceCandidate::FromAttribute(global, aSelectedPair->local());
+      RefPtr<RTCIceCandidate> remote = RTCIceCandidate::FromAttribute(
+          global, aSelectedPair->remote(), /*aRemote=*/true);
+      newCandidatePair = new RTCIceCandidatePair(global, local, remote);
+    }
 
-  // Set transport.[[IceTransportState]] to the new indicated
-  // RTCIceTransportState.
-  transport->SetState(domState);
+    // 8.2. Set transport.[[SelectedCandidatePair]] to newCandidatePair.
+    transport->SetSelectedCandidatePair(newCandidatePair);
 
-  // Set transportIceConnectionStateChanged to true.
-  transportIceConnectionStateChanged = true;
-
-  // Set connection.[[IceConnectionState]] to the value of deriving a new state
-  // value as described by the RTCIceConnectionState enum.
-  if (UpdateIceConnectionState()) {
-    // If connection.[[IceConnectionState]] changed in the previous step, set
-    // connectionIceConnectionStateChanged to true.
-    connectionIceConnectionStateChanged = true;
+    // 8.3. Set selectedCandidatePairChanged to true.
+    selectedCandidatePairChanged = true;
   }
 
-  // Set connection.[[ConnectionState]] to the value of deriving a new state
-  // value as described by the RTCPeerConnectionState enum.
-  if (UpdateConnectionState()) {
-    // If connection.[[ConnectionState]] changed in the previous step, set
-    // connectionStateChanged to true.
-    connectionStateChanged = true;
+  // 9. If transport's RTCIceTransportState was changed, run the following
+  //    steps:
+  if (transport->State() != domState) {
+    // 9.1. Set transport.[[IceTransportState]] to the new indicated
+    //      RTCIceTransportState.
+    transport->SetState(domState);
+
+    // 9.2. Set transportIceConnectionStateChanged to true.
+    transportIceConnectionStateChanged = true;
+
+    // 9.3. Set connection.[[IceConnectionState]] to the value of deriving
+    //      a new state value as described by the RTCIceConnectionState
+    //      enum.
+    if (UpdateIceConnectionState()) {
+      // 9.4. If connection.[[IceConnectionState]] changed in the previous
+      //      step, set connectionIceConnectionStateChanged to true.
+      connectionIceConnectionStateChanged = true;
+    }
+
+    // 9.5. Set connection.[[ConnectionState]] to the value of deriving a
+    //      new state value as described by the RTCPeerConnectionState
+    //      enum.
+    if (UpdateConnectionState()) {
+      // 9.6. If connection.[[ConnectionState]] changed in the previous
+      //      step, set connectionStateChanged to true.
+      connectionStateChanged = true;
+    }
   }
 
-  // If selectedCandidatePairChanged is true, fire an event named
-  // selectedcandidatepairchange at transport.
-  // TODO(bug 1307994)
+  // 10. If selectedCandidatePairChanged is true, fire an event named
+  //     selectedcandidatepairchange at transport.
+  if (selectedCandidatePairChanged) {
+    transport->FireSelectedCandidatePairChangeEvent();
+  }
 
-  // If transportIceConnectionStateChanged is true, fire an event named
-  // statechange at transport.
+  // 11. If transportIceConnectionStateChanged is true, fire an event
+  //     named statechange at transport.
   if (transportIceConnectionStateChanged) {
     transport->FireStateChangeEvent();
   }
@@ -3443,14 +3526,14 @@ void PeerConnectionImpl::IceConnectionStateChange(
   WrappableJSErrorResult rv;
   RefPtr<PeerConnectionObserver> pcObserver(mPCObserver);
 
-  // If connectionIceConnectionStateChanged is true, fire an event named
-  // iceconnectionstatechange at connection.
+  // 12. If connectionIceConnectionStateChanged is true, fire an event
+  //     named iceconnectionstatechange at connection.
   if (connectionIceConnectionStateChanged) {
     pcObserver->OnStateChange(PCObserverStateType::IceConnectionState, rv);
   }
 
-  // If connectionStateChanged is true, fire an event named
-  // connectionstatechange at connection.
+  // 13. If connectionStateChanged is true, fire an event named
+  //     connectionstatechange at connection.
   if (connectionStateChanged) {
     pcObserver->OnStateChange(PCObserverStateType::ConnectionState, rv);
   }
@@ -4260,53 +4343,64 @@ void PeerConnectionImpl::EnsureTransports(const JsepSession& aSession) {
 }
 
 void PeerConnectionImpl::UpdateRTCDtlsTransports() {
-  // We use mDataConnection below, make sure it is initted if necessary
+  mJsepSession->ForEachTransceiver([this,
+                                    self = RefPtr<PeerConnectionImpl>(this)](
+                                       const JsepTransceiver& jsepTransceiver) {
+    std::string transportId = jsepTransceiver.mTransport.mTransportId;
+    RefPtr<dom::RTCDtlsTransport> dtlsTransport;
+    if (!transportId.empty()) {
+      nsCString key(transportId.data(), transportId.size());
+      dtlsTransport =
+          mTransportIdToRTCDtlsTransport.GetOrInsertNew(key, GetParentObject());
+    }
+
+    if (jsepTransceiver.GetMediaType() == SdpMediaSection::kApplication) {
+      if (mSctpTransport) {
+        mSctpTransport->SetTransport(dtlsTransport.get());
+      }
+    } else {
+      RefPtr<dom::RTCRtpTransceiver> domTransceiver =
+          GetTransceiver(jsepTransceiver.GetUuid());
+      if (domTransceiver) {
+        domTransceiver->SetDtlsTransport(dtlsTransport);
+      }
+    }
+  });
+}
+
+void PeerConnectionImpl::UpdateRTCSctpTransport() {
+  // mDataConnection is only initialized once negotiation completes (see
+  // GetDatachannelParameters).
   MaybeInitializeDataChannel();
 
-  // Make sure that the SCTP transport is unset if we do not see a DataChannel.
-  // We'll restore this if we do see a DataChannel.
-  RefPtr<dom::RTCSctpTransport> oldSctp = mSctpTransport.forget();
+  // The RTCSctpTransport is not a control surface, so it does not need the
+  // DataConnection (or an RTCDtlsTransport) to exist. We create it as soon as
+  // a data (application) m-section has appeared in an SDP, which can be as
+  // early as have-remote-offer, and fill in negotiated details later.
+  mJsepSession->ForEachTransceiver([&](const JsepTransceiver& jsepTransceiver) {
+    if (jsepTransceiver.GetMediaType() == SdpMediaSection::kApplication) {
+      // Spec says to update maxMessageSize when negotiation completes, even if
+      // a remote offer has already specified it. Spec does not say anything
+      // about unsetting RTCPeerConnection.sctp if a datachannel m-section is
+      // rejected, and once there is a datachannel m-section it will always be
+      // there.
+      Nullable<double> maxMessageSize;
+      if (mDataConnection) {
+        maxMessageSize.SetValue(mDataConnection->GetMaxMessageSize());
+      }
 
-  mJsepSession->ForEachTransceiver(
-      [this, self = RefPtr<PeerConnectionImpl>(this),
-       oldSctp](const JsepTransceiver& jsepTransceiver) {
-        std::string transportId = jsepTransceiver.mTransport.mTransportId;
-        RefPtr<dom::RTCDtlsTransport> dtlsTransport;
-        if (!transportId.empty()) {
-          nsCString key(transportId.data(), transportId.size());
-          dtlsTransport = mTransportIdToRTCDtlsTransport.GetOrInsertNew(
-              key, GetParentObject());
-        }
-
-        if (jsepTransceiver.GetMediaType() == SdpMediaSection::kApplication) {
-          // Spec says we only update the RTCSctpTransport when negotiation
-          // completes. This is probably a spec bug.
-          // https://github.com/w3c/webrtc-pc/issues/2898
-          if (!dtlsTransport || !mDataConnection) {
-            return;
-          }
-
-          double maxMessageSize = mDataConnection->GetMaxMessageSize();
-          Nullable<uint16_t> maxChannels;
-
-          if (!oldSctp) {
-            mSctpTransport = MakeRefPtr<RTCSctpTransport>(
-                GetParentObject(), *dtlsTransport, maxMessageSize, maxChannels);
-          } else {
-            // Restore the SCTP transport we had before this function was called
-            oldSctp->SetTransport(*dtlsTransport);
-            oldSctp->SetMaxMessageSize(maxMessageSize);
-            oldSctp->SetMaxChannels(maxChannels);
-            mSctpTransport = oldSctp;
-          }
-        } else {
-          RefPtr<dom::RTCRtpTransceiver> domTransceiver =
-              GetTransceiver(jsepTransceiver.GetUuid());
-          if (domTransceiver) {
-            domTransceiver->SetDtlsTransport(dtlsTransport);
-          }
-        }
-      });
+      // Preserve the existing object (and its transport) across renegotiation.
+      if (!mSctpTransport) {
+        // maxChannels stays null until the SCTP association connects; it is
+        // populated in NotifySctpConnected().
+        Nullable<uint16_t> maxChannels;
+        mSctpTransport = MakeRefPtr<RTCSctpTransport>(
+            GetParentObject(), maxMessageSize, maxChannels);
+      } else {
+        mSctpTransport->SetMaxMessageSize(maxMessageSize);
+      }
+    }
+  });
 }
 
 void PeerConnectionImpl::SaveStateForRollback() {
@@ -4316,7 +4410,7 @@ void PeerConnectionImpl::SaveStateForRollback() {
     // We have to save both of these things, because the DTLS transport could
     // change without the SCTP transport changing.
     mLastStableSctpTransport = mSctpTransport;
-    mLastStableSctpDtlsTransport = mSctpTransport->Transport();
+    mLastStableSctpDtlsTransport = mSctpTransport->GetTransport();
   } else {
     mLastStableSctpTransport = nullptr;
     mLastStableSctpDtlsTransport = nullptr;
@@ -4334,7 +4428,9 @@ void PeerConnectionImpl::RestoreStateForRollback() {
 
   mSctpTransport = mLastStableSctpTransport;
   if (mSctpTransport) {
-    mSctpTransport->SetTransport(*mLastStableSctpDtlsTransport);
+    // The stable DTLS transport may be null (e.g. rolling back to
+    // have-remote-offer, where the RTCDtlsTransport did not yet exist).
+    mSctpTransport->SetTransport(mLastStableSctpDtlsTransport.get());
   }
 }
 
@@ -4347,8 +4443,8 @@ PeerConnectionImpl::GetActiveTransports() const {
     }
   }
 
-  if (mSctpTransport && mSctpTransport->Transport()) {
-    result.insert(mSctpTransport->Transport());
+  if (mSctpTransport && mSctpTransport->GetTransport()) {
+    result.insert(mSctpTransport->GetTransport());
   }
   return result;
 }
@@ -4792,7 +4888,6 @@ std::unique_ptr<NrSocketProxyConfig> PeerConnectionImpl::GetProxyConfig()
     return nullptr;
   }
 
-  nsCString alpn = "webrtc,c-webrtc"_ns;
   auto* browserChild = BrowserChild::GetFrom(mWindow);
   if (!browserChild) {
     // Android doesn't have browser child apparently...
@@ -4819,7 +4914,7 @@ std::unique_ptr<NrSocketProxyConfig> PeerConnectionImpl::GetProxyConfig()
   MOZ_ALWAYS_SUCCEEDS(
       mozilla::ipc::LoadInfoToLoadInfoArgs(loadInfo, &loadInfoArgs));
   return std::make_unique<NrSocketProxyConfig>(
-      net::WebrtcProxyConfig(id, alpn, loadInfoArgs, mForceProxy));
+      net::WebrtcProxyConfig(id, loadInfoArgs, mForceProxy));
 }
 
 MOZ_RUNINIT std::map<uint64_t, PeerConnectionAutoTimer>

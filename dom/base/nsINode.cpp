@@ -35,6 +35,7 @@
 #include "mozilla/PresShell.h"
 #include "mozilla/ProfilerLabels.h"
 #include "mozilla/ServoBindings.h"
+#include "mozilla/StaticPrefs_dom.h"
 #include "mozilla/StaticPrefs_layout.h"
 #include "mozilla/TextControlElement.h"
 #include "mozilla/TextControlState.h"
@@ -62,6 +63,7 @@
 #include "mozilla/dom/HTMLDialogElement.h"
 #include "mozilla/dom/HTMLImageElement.h"
 #include "mozilla/dom/HTMLMediaElement.h"
+#include "mozilla/dom/HTMLSelectElement.h"
 #include "mozilla/dom/HTMLTemplateElement.h"
 #include "mozilla/dom/L10nOverlays.h"
 #include "mozilla/dom/LifecycleCallbackArgs.h"
@@ -218,6 +220,84 @@ bool nsINode::IsShadowIncludingInclusiveDescendantOf(
   return IsShadowIncludingDescendantOf(aNode);
 }
 
+template Element* nsINode::GetClosestFlatTreeAncestorElementForNonFlatTreeNode<
+    TreeKind::Flat>() const;
+template Element* nsINode::GetClosestFlatTreeAncestorElementForNonFlatTreeNode<
+    TreeKind::FlatForSelection>() const;
+
+template <TreeKind aKind, typename Dummy>
+Element* nsINode::GetClosestFlatTreeAncestorElementForNonFlatTreeNode() const {
+  const ShadowRoot* const asShadowRoot = ShadowRoot::FromNode(this);
+  MOZ_ASSERT_IF(aKind == TreeKind::FlatForSelection && asShadowRoot,
+                !asShadowRoot->IsUAWidget());
+  const nsINode* childNode = IsShadowRoot() ? asShadowRoot->GetHost() : this;
+  if (!childNode || childNode->IsRootOfNativeAnonymousSubtree()) [[unlikely]] {
+    return nullptr;
+  }
+  for (nsIContent* parentContent = childNode->GetParent(); parentContent;
+       childNode = parentContent, parentContent = parentContent->GetParent()) {
+    if (parentContent->IsRootOfNativeAnonymousSubtree()) [[unlikely]] {
+      return nullptr;
+    }
+    if (auto* const shadowRoot = ShadowRoot::FromNode(parentContent)) {
+      Element* const host = shadowRoot->GetHost();
+      if (!host) [[unlikely]] {
+        return nullptr;  // Reached unattached UA shadow root
+      }
+      // Okay, check whether the host element is a part of the flattened tree.
+      parentContent = host;
+      continue;
+    }
+    if (!parentContent->IsElement()) {
+      return nullptr;  // Reached a document fragment
+    }
+    if (parentContent->GetShadowRoot<aKind>()) {
+      MOZ_ASSERT(childNode->IsContent());
+      if (HTMLSlotElement* slot = childNode->AsContent()->GetAssignedSlot()) {
+        // childNode is assigned to a <slot> so that this may be part of the
+        // flattened tree. However, the host may be not part of the flattened
+        // tree, keep climbing up the flattened tree.
+        parentContent = slot;
+        continue;
+      }
+      // childNode is an unassigned slottable node. So, it's a non-flattened
+      // node.
+      return parentContent->AsElement();
+    }
+    if (auto* const slot = HTMLSlotElement::FromNode(parentContent)) {
+      if (slot->GetContainingShadow<aKind>()) {
+        if (slot->AssignedNodes().IsEmpty()) {
+          // childNode is a fallback content and a part of the flattened tree.
+          continue;
+        }
+        // childNode is a fallback content but replaced with the assigned nodes.
+        // So, this is a non-flattened node.
+        return slot;
+      }
+    }
+  }
+  return nullptr;
+}
+
+template Element*
+nsINode::GetFlatTreeAncestorElementForNonFlatTreeNode<TreeKind::Flat>() const;
+template Element* nsINode::GetFlatTreeAncestorElementForNonFlatTreeNode<
+    TreeKind::FlatForSelection>() const;
+
+template <TreeKind aKind, typename Dummy>
+Element* nsINode::GetFlatTreeAncestorElementForNonFlatTreeNode() const {
+  Element* flattenedAncestorElement = nullptr;
+  for (Element* excluderShadowHostOrSlotElement =
+           GetClosestFlatTreeAncestorElementForNonFlatTreeNode<aKind>();
+       excluderShadowHostOrSlotElement;
+       excluderShadowHostOrSlotElement =
+           excluderShadowHostOrSlotElement
+               ->GetClosestFlatTreeAncestorElementForNonFlatTreeNode<aKind>()) {
+    flattenedAncestorElement = excluderShadowHostOrSlotElement;
+  }
+  return flattenedAncestorElement;
+}
+
 nsINode::nsSlots::nsSlots() : mWeakReference(nullptr) {}
 
 nsINode::nsSlots::~nsSlots() {
@@ -270,8 +350,7 @@ nsINode::nsINode(already_AddRefed<mozilla::dom::NodeInfo> aNodeInfo)
       ,
       mChildCount(0),
       mPreviousOrLastSibling(nullptr),
-      mSubtreeRoot(this),
-      mSlots(nullptr) {
+      mSubtreeRoot(this) {
   SetIsOnMainThread();
 }
 #endif
@@ -510,14 +589,18 @@ class ChildIndexCache {
 nsClassHashtable<nsPtrHashKey<const nsINode>, ChildIndexCache::Entry>
     ChildIndexCache::sCache;
 const nsINode* ChildIndexCache::sLastAccessedParent = nullptr;
+const nsINode* nsINode::sObserverChainStart = nullptr;
+nsINode* nsINode::sObserverChainSkipTo = nullptr;
 ChildIndexCache::Entry* ChildIndexCache::sLastAccessedEntry = nullptr;
 
 nsINode::~nsINode() {
+  ForgetObserverChainIfCached(this);
   MOZ_ASSERT(!ChildIndexCache::Contains(this),
              "Node still in ChildIndexCache at destruction?");
   MOZ_ASSERT(ChildIndexCache::LastAccessedParent() != this,
              "ChildIndexCache still memoizing a node being destroyed?");
-  MOZ_ASSERT(!HasSlots(), "LastRelease was not called?");
+  MOZ_ASSERT(mSlotsOrListenerManager == kListenerManagerBit,
+             "LastRelease was not called?");
   MOZ_ASSERT(mSubtreeRoot == this, "Didn't restore state properly?");
 }
 
@@ -594,6 +677,48 @@ nsINode::nsSlots* nsINode::CreateSlots() {
   return new (mem) nsSlots();
 }
 
+void nsINode::SetSlots(nsSlots* aSlots) {
+  MOZ_ASSERT(aSlots);
+  MOZ_ASSERT(!HasSlots());
+  MOZ_ASSERT(!(reinterpret_cast<uintptr_t>(aSlots) & kListenerManagerBit));
+  aSlots->mListenerManager = dont_AddRef(GetInlineListenerManager());
+  mSlotsOrListenerManager = reinterpret_cast<uintptr_t>(aSlots);
+}
+
+EventListenerManager* nsINode::GetNodeListenerManager() const {
+  EventListenerManager* elm;
+  if (nsSlots* slots = GetExistingSlots()) {
+    elm = slots->mListenerManager;
+  } else {
+    elm = GetInlineListenerManager();
+  }
+  MOZ_ASSERT(!elm || !IsDocument(),
+             "Document keeps its manager in Document::mListenerManager");
+  return elm;
+}
+
+void nsINode::DropNodeListenerManager() {
+  RefPtr<EventListenerManager> elm;
+  if (nsSlots* slots = GetExistingSlots()) {
+    elm = slots->mListenerManager.forget();
+  } else {
+    elm = dont_AddRef(GetInlineListenerManager());
+    mSlotsOrListenerManager = kListenerManagerBit;
+  }
+
+  if (!elm) {
+    // The flag matches the storage, except on documents which keep their
+    // manager in Document::mListenerManager.
+    MOZ_ASSERT_IF(!IsDocument(), !HasFlag(NODE_HAS_LISTENERMANAGER));
+    return;
+  }
+  UnsetFlags(NODE_HAS_LISTENERMANAGER);
+
+  // Disconnect only once out of the node, since it can run code which touches
+  // this node.  See bug 334177.
+  elm->Disconnect();
+}
+
 static const nsINode* GetClosestCommonInclusiveAncestorForRangeInSelection(
     const nsINode* aNode) {
   while (aNode &&
@@ -632,26 +757,59 @@ class IsItemInRangeComparator {
         mEndOffset(aEndOffset),
         mCache(aCache) {
     MOZ_ASSERT(aStartOffset <= aEndOffset);
+    MOZ_ASSERT(aStartOffset <= aNode.Length());
+    MOZ_ASSERT(aEndOffset <= aNode.Length());
+  }
+
+  [[nodiscard]] bool Collapsed() const { return mStartOffset == mEndOffset; }
+
+  const ConstRawRangeBoundary& StartRef() const {
+    if (!mStartRef) {
+      const_cast<IsItemInRangeComparator*>(this)->mStartRef.emplace(
+          &mNode, mStartOffset, RangeBoundarySetBy::Offset, TreeKind::DOM);
+      MOZ_ASSERT(mStartRef->IsSetAndValid());
+    }
+    return mStartRef.ref();
+  }
+  const ConstRawRangeBoundary& EndRef() const {
+    if (!mEndRef) {
+      const_cast<IsItemInRangeComparator*>(this)->mEndRef.emplace(
+          &mNode, mEndOffset, RangeBoundarySetBy::Offset, TreeKind::DOM);
+      MOZ_ASSERT(mEndRef->IsSetAndValid());
+    }
+    return mEndRef.ref();
   }
 
   int operator()(const AbstractRange* const aRange) const {
-    auto ComparePoints = [](const nsINode* aNode1, const uint32_t aOffset1,
-                            const nsINode* aNode2, const uint32_t aOffset2,
-                            nsContentUtils::NodeIndexCache* aCache) {
-      return nsContentUtils::ComparePointsWithIndices<TreeKind::Flat>(
-          aNode1, aOffset1, aNode2, aOffset2, aCache);
-    };
+    auto ComparePoints =
+        [](const ConstRawRangeBoundary& aRef1, RangeBoundaryFor aFor1,
+           const ConstRawRangeBoundary& aRef2, RangeBoundaryFor aFor2,
+           nsContentUtils::NodeIndexCache* aCache) {
+          return nsContentUtils::ComparePoints<TreeKind::FlatForSelection>(
+              aRef1.AsRangeBoundaryInFlatTreeOrNonFlattenedNode(aFor1),
+              aRef2.AsRangeBoundaryInFlatTreeOrNonFlattenedNode(aFor2), aCache);
+        };
 
     Maybe<int32_t> cmp = ComparePoints(
-        &mNode, mEndOffset, aRange->GetMayCrossShadowBoundaryStartContainer(),
-        aRange->MayCrossShadowBoundaryStartOffset(), mCache);
+        EndRef(),
+        Collapsed() ? RangeBoundaryFor::Collapsed : RangeBoundaryFor::End,
+        aRange->MayCrossShadowBoundaryStartRef().AsConstRaw(),
+        aRange->AreNormalRangeAndCrossShadowBoundaryRangeCollapsed()
+            ? RangeBoundaryFor::Collapsed
+            : RangeBoundaryFor::Start,
+        mCache);
     // nsContentUtils::ComparePoints would return Nothing when nodes
     // are disconnected, ComparePoints_Deprecated used to return 1
     // for that case. Hence valueOr(1) to keep the legacy result.
     if (cmp.valueOr(1) == 1) {
-      cmp = ComparePoints(&mNode, mStartOffset,
-                          aRange->GetMayCrossShadowBoundaryEndContainer(),
-                          aRange->MayCrossShadowBoundaryEndOffset(), mCache);
+      cmp = ComparePoints(
+          StartRef(),
+          Collapsed() ? RangeBoundaryFor::Collapsed : RangeBoundaryFor::Start,
+          aRange->MayCrossShadowBoundaryEndRef().AsConstRaw(),
+          aRange->AreNormalRangeAndCrossShadowBoundaryRangeCollapsed()
+              ? RangeBoundaryFor::Collapsed
+              : RangeBoundaryFor::End,
+          mCache);
       // Same reason as above.
       if (cmp.valueOr(1) == -1) {
         return 0;
@@ -666,11 +824,15 @@ class IsItemInRangeComparator {
   const uint32_t mStartOffset;
   const uint32_t mEndOffset;
   nsContentUtils::NodeIndexCache* mCache;
+  Maybe<ConstRawRangeBoundary> mStartRef;
+  Maybe<ConstRawRangeBoundary> mEndRef;
 };
 
 bool nsINode::IsSelected(const uint32_t aStartOffset, const uint32_t aEndOffset,
                          SelectionNodeCache* aCache) const {
   MOZ_ASSERT(aStartOffset <= aEndOffset);
+  MOZ_ASSERT(aStartOffset <= Length());
+  MOZ_ASSERT(aEndOffset <= Length());
   const nsINode* ancestorForCache =
       GetClosestCommonInclusiveAncestorForRangeInSelection(this);
   NS_ASSERTION(ancestorForCache || !IsMaybeSelected(),
@@ -716,7 +878,14 @@ bool nsINode::IsSelected(const uint32_t aStartOffset, const uint32_t aEndOffset,
   }
 
   nsContentUtils::NodeIndexCache cache;
-  IsItemInRangeComparator comparator{*this, aStartOffset, aEndOffset, &cache};
+  const IsItemInRangeComparator comparator{*this, aStartOffset, aEndOffset,
+                                           &cache};
+  const RangeBoundaryFor comparatorStartBoundaryFor =
+      comparator.Collapsed() ? RangeBoundaryFor::Collapsed
+                             : RangeBoundaryFor::Start;
+  const RangeBoundaryFor comparatorEndBoundaryFor =
+      comparator.Collapsed() ? RangeBoundaryFor::Collapsed
+                             : RangeBoundaryFor::End;
   for (Selection* selection : ancestorSelections) {
     // Binary search the sorted ranges in this selection.
     // (Selection::GetRangeAt returns its ranges ordered).
@@ -746,10 +915,17 @@ bool nsINode::IsSelected(const uint32_t aStartOffset, const uint32_t aEndOffset,
         }
 
         auto ComparePoints = [](const ConstRawRangeBoundary& aBoundary1,
+                                RangeBoundaryFor aFor1,
                                 const RangeBoundary& aBoundary2,
+                                RangeBoundaryFor aFor2,
                                 nsContentUtils::NodeIndexCache* aCache) {
-          return nsContentUtils::ComparePoints<TreeKind::Flat>(
-              aBoundary1, aBoundary2, aCache);
+          MOZ_ASSERT(aBoundary1.GetTreeKind() == TreeKind::DOM);
+          MOZ_ASSERT(aBoundary2.GetTreeKind() == TreeKind::DOM);
+          return nsContentUtils::ComparePoints<TreeKind::FlatForSelection>(
+              aBoundary1.AsRangeBoundaryInFlatTreeOrNonFlattenedNode(aFor1),
+              aBoundary2.AsRaw().AsRangeBoundaryInFlatTreeOrNonFlattenedNode(
+                  aFor2),
+              aCache);
         };
 
         const AbstractRange* middlePlus1;
@@ -757,18 +933,22 @@ bool nsINode::IsSelected(const uint32_t aStartOffset, const uint32_t aEndOffset,
         // if node end > start of middle+1, result = 1
         if (middle + 1 < high &&
             (middlePlus1 = selection->GetAbstractRangeAt(middle + 1)) &&
-            ComparePoints(ConstRawRangeBoundary(this, aEndOffset,
-                                                RangeBoundarySetBy::Offset),
-                          middlePlus1->StartRef(), &cache)
+            ComparePoints(comparator.EndRef(), comparatorEndBoundaryFor,
+                          middlePlus1->StartRef(),
+                          middlePlus1->Collapsed() ? RangeBoundaryFor::Collapsed
+                                                   : RangeBoundaryFor::Start,
+                          &cache)
                     .valueOr(1) > 0) {
           result = 1;
           // if node start < end of middle - 1, result = -1
         } else if (middle >= 1 &&
                    (middleMinus1 = selection->GetAbstractRangeAt(middle - 1)) &&
                    ComparePoints(
-                       ConstRawRangeBoundary(this, aStartOffset,
-                                             RangeBoundarySetBy::Offset),
-                       middleMinus1->EndRef(), &cache)
+                       comparator.StartRef(), comparatorStartBoundaryFor,
+                       middleMinus1->EndRef(),
+                       middleMinus1->Collapsed() ? RangeBoundaryFor::Collapsed
+                                                 : RangeBoundaryFor::End,
+                       &cache)
                            .valueOr(1) < 0) {
           result = -1;
         } else {
@@ -984,7 +1164,6 @@ nsIContent* nsINode::GetSelectionRootContent(
   // If there is no host element, perhaps, the shadow is a UA shadow and was
   // detached since content shadow cannot be deatched.
   if (!hostElement) [[unlikely]] {
-    MOZ_ASSERT(shadowRoot->IsUAShadowRootSlow());
     return content;
   }
   return bool(aAllowCrossShadowBoundary)
@@ -1118,8 +1297,12 @@ void nsINode::LastRelease() {
       }
     }
 
+    // The manager may live in the slots, so drop it before deleting those.
+    DropNodeListenerManager();
+    MOZ_ASSERT(!slots->mListenerManager);
+
     slots->~nsSlots();
-    mSlots = nullptr;
+    mSlotsOrListenerManager = kListenerManagerBit;
     free(slots);
   }
 
@@ -1148,22 +1331,8 @@ void nsINode::LastRelease() {
         imageElem->ClearForm(true);
       }
     }
-    if (HasFlag(NODE_HAS_LISTENERMANAGER)) {
-#ifdef DEBUG
-      if (nsContentUtils::IsInitialized()) {
-        EventListenerManager* manager =
-            nsContentUtils::GetExistingListenerManagerForNode(this);
-        if (!manager) {
-          NS_ERROR(
-              "Huh, our bit says we have a listener manager list, "
-              "but there's nothing in the hash!?!!");
-        }
-      }
-#endif
-
-      nsContentUtils::RemoveListenerManager(this);
-      UnsetFlags(NODE_HAS_LISTENERMANAGER);
-    }
+    // Drops the inline manager; nodes with slots dropped theirs above.
+    DropNodeListenerManager();
 
     if (Element* element = Element::FromNode(this)) {
       element->ClearAttributes();
@@ -1227,7 +1396,11 @@ void nsINode::GetDebugDescription(nsACString& aOutput,
           // So, we want to print this if the previous node is a non-assigned
           // slottable node.
           aOutput.AppendFmt("(has a {}shadow)",
-                            shadowRoot->IsUAShadowRootSlow() ? "UA " : "");
+                            shadowRoot->IsUAWidget() ||
+                                    !shadowRoot->GetHost() ||
+                                    !shadowRoot->GetHost()->CanAttachShadowDOM()
+                                ? "UA "
+                                : "");
         }
       }
       if (element->HasFlag(ELEMENT_HAS_EDIT_CONTEXT)) {
@@ -1237,7 +1410,10 @@ void nsINode::GetDebugDescription(nsACString& aOutput,
       aOutput.AppendLiteral("[designMode=\"on\"]");
     } else if (const ShadowRoot* shadowRoot = ShadowRoot::FromNode(curr)) {
       aOutput.AppendFmt("({}shadow root)",
-                        shadowRoot->IsUAShadowRootSlow() ? "UA " : "");
+                        shadowRoot->IsUAWidget() || !shadowRoot->GetHost() ||
+                                !shadowRoot->GetHost()->CanAttachShadowDOM()
+                            ? "UA "
+                            : "");
     } else if (const CharacterData* const charData =
                    CharacterData::FromNode(curr)) {
       // Don't export the text data in a text control because it may be a
@@ -1253,10 +1429,11 @@ void nsINode::GetDebugDescription(nsACString& aOutput,
           data.Truncate(5);
           data.AppendLiteral("...");
         }
+        data.ReplaceSubstring(u"\\", u"\\\\");
         data.ReplaceSubstring(u"\n", u"\\n");
         data.ReplaceSubstring(u"\"", u"\\\"");
         data.ReplaceSubstring(u"\u00A0", u"&nbsp;");
-        aOutput.Append("(\""_ns + NS_ConvertUTF16toUTF8(data) + ")\""_ns);
+        aOutput.Append("(\""_ns + NS_ConvertUTF16toUTF8(data) + "\")"_ns);
       }
     }
 
@@ -1864,11 +2041,41 @@ nsresult nsINode::PostHandleEvent(EventChainPostVisitor& /*aVisitor*/) {
 }
 
 EventListenerManager* nsINode::GetOrCreateListenerManager() {
-  return nsContentUtils::GetListenerManagerForNode(this);
+  MOZ_ASSERT(!IsDocument(),
+             "Document should have created its own manager, see "
+             "Document::GetOrCreateListenerManager");
+  MOZ_ASSERT(GetNodeListenerManager() == GetExistingListenerManager(),
+             "A subclass which overrides GetExistingListenerManager must "
+             "override GetOrCreateListenerManager too");
+
+  if (EventListenerManager* elm = GetNodeListenerManager()) {
+    return elm;
+  }
+
+  if (!nsContentUtils::IsInitialized()) {
+    // We're already shut down, don't bother creating a manager.
+    return nullptr;
+  }
+
+  RefPtr<EventListenerManager> elm = new EventListenerManager(this);
+  nsContentUtils::AddNodeListenerManager(elm);
+
+  EventListenerManager* manager = elm;
+  MOZ_ASSERT(!(reinterpret_cast<uintptr_t>(manager) & kListenerManagerBit));
+  if (nsSlots* slots = GetExistingSlots()) {
+    slots->mListenerManager = std::move(elm);
+  } else {
+    MOZ_ASSERT(mSlotsOrListenerManager == kListenerManagerBit);
+    mSlotsOrListenerManager =
+        reinterpret_cast<uintptr_t>(elm.forget().take()) | kListenerManagerBit;
+  }
+
+  SetFlags(NODE_HAS_LISTENERMANAGER);
+  return manager;
 }
 
 EventListenerManager* nsINode::GetExistingListenerManager() const {
-  return nsContentUtils::GetExistingListenerManagerForNode(this);
+  return GetNodeListenerManager();
 }
 
 Nullable<WindowProxyHolder> nsINode::GetDocumentGlobalForBindings() {
@@ -1958,9 +2165,8 @@ bool nsINode::Traverse(nsINode* tmp, nsCycleCollectionTraversalCallback& cb) {
 #endif
   }
 
-  if (tmp->NodeType() != DOCUMENT_NODE &&
-      tmp->HasFlag(NODE_HAS_LISTENERMANAGER)) {
-    nsContentUtils::TraverseListenerManager(tmp, cb);
+  if (EventListenerManager* elm = tmp->GetNodeListenerManager()) {
+    CycleCollectionNoteChild(cb, elm, "mListenerManager");
   }
 
   return true;
@@ -1974,11 +2180,7 @@ void nsINode::Unlink(nsINode* tmp) {
     slots->Unlink(*tmp);
   }
 
-  if (tmp->NodeType() != DOCUMENT_NODE &&
-      tmp->HasFlag(NODE_HAS_LISTENERMANAGER)) {
-    nsContentUtils::RemoveListenerManager(tmp);
-    tmp->UnsetFlags(NODE_HAS_LISTENERMANAGER);
-  }
+  tmp->DropNodeListenerManager();
 
   if (tmp->HasProperties()) {
     tmp->RemoveProperty(nsGkAtoms::accessiblenode);
@@ -2013,7 +2215,8 @@ void nsINode::InsertChildBefore(
     return;
   }
 
-  MOZ_ASSERT(!aKid->GetParentNode(), "Inserting node that already has parent");
+  MOZ_DIAGNOSTIC_ASSERT(!aKid->GetParentNode(),
+                        "Inserting node that already has parent");
   MOZ_ASSERT(!IsAttr());
 
   // The id-handling code, and in the future possibly other code, need to
@@ -2176,6 +2379,11 @@ void nsINode::DisconnectChild(nsIContent* aKid) {
   MOZ_ASSERT(GetChildCount() > 0);
 
   RemoveFromCache(this);
+  // Clear the cache if there is a chance the start node is in the disconnected
+  // subtree.
+  if (!nsINode::IsObserverChainStart(this) && IsInComposedDoc()) {
+    nsINode::ForgetObserverChain();
+  }
   ChildIndexCache::Invalidate(this, aKid);
 
   nsIContent* previousSibling = aKid->GetPreviousSibling();
@@ -2214,21 +2422,6 @@ nsIContent* nsINode::GetChildAt_Deprecated(uint32_t aIndex) const {
   }
 
   return child;
-}
-
-nsINode* nsINode::GetChildAtInFlatTree(uint32_t aIndex) const {
-  if (const auto* slot = HTMLSlotElement::FromNode(this)) {
-    const auto& assignedNodes = slot->AssignedNodes();
-    if (!assignedNodes.IsEmpty()) {
-      if (aIndex >= assignedNodes.Length()) {
-        return nullptr;
-      }
-      return assignedNodes[aIndex];
-    }
-  } else if (auto* shadowRoot = GetShadowRoot()) {
-    return shadowRoot->GetChildAtInFlatTree(aIndex);
-  }
-  return GetChildAt_Deprecated(aIndex);
 }
 
 int32_t nsINode::ComputeIndexOf_Deprecated(
@@ -2342,15 +2535,6 @@ Maybe<uint32_t> nsINode::ComputeIndexInParentContent() const {
     return Nothing();
   }
   return parent->ComputeIndexOf(this);
-}
-
-uint32_t nsINode::GetFlatTreeChildCount() const {
-  return FlattenedChildIterator::GetLength(this);
-}
-
-Maybe<uint32_t> nsINode::ComputeFlatTreeIndexOf(
-    const nsINode* aPossibleChild) const {
-  return FlattenedChildIterator::GetIndexOf(this, aPossibleChild);
 }
 
 static already_AddRefed<nsINode> GetNodeFromNodeOrString(
@@ -3500,7 +3684,7 @@ void nsINode::BindObject(nsISupports* aObject, UnbindCallback aDtor) {
 
 void nsINode::UnbindObject(nsISupports* aObject) {
   if (auto* slots = GetExistingSlots()) {
-    slots->mBoundObjects.RemoveElement(aObject);
+    slots->mBoundObjects.UnorderedRemoveElement(aObject);
   }
 }
 
@@ -3921,6 +4105,18 @@ Element* nsINode::GetNearestInclusiveTargetPopoverForInvoker() const {
         return popover;
       }
     }
+    if (auto* select = HTMLSelectElement::FromNodeOrNull(el)) {
+      auto* picker = select->GetPickerElement();
+      MOZ_ASSERT(
+          !picker ||
+              (!picker->IsPopoverOpenedInMode(PopoverAttributeState::Hint) &&
+               !picker->IsPopoverOpenedInMode(PopoverAttributeState::Manual)),
+          "Select Picker should only be popover=auto");
+      if (picker &&
+          picker->IsPopoverOpenedInMode(PopoverAttributeState::Auto)) {
+        return picker;
+      }
+    }
   }
   return nullptr;
 }
@@ -4044,7 +4240,8 @@ void nsINode::AddAnimationObserverUnlessExists(
 already_AddRefed<nsINode> nsINode::CloneAndAdopt(
     nsINode* aNode, bool aClone, bool aDeep,
     nsNodeInfoManager* aNewNodeInfoManager, nsIGlobalObject* aNewScope,
-    nsINode* aParent, ErrorResult& aError) {
+    nsINode* aParent, ErrorResult& aError,
+    CustomElementRegistry* aFallbackRegistry) {
   MOZ_ASSERT(!aParent || aNode->IsContent(),
              "Can't insert document or attribute nodes into a parent");
 
@@ -4096,6 +4293,65 @@ already_AddRefed<nsINode> nsINode::CloneAndAdopt(
     if (NS_WARN_IF(NS_FAILED(rv))) {
       aError.Throw(rv);
       return nullptr;
+    }
+
+    // https://dom.spec.whatwg.org/#clone-a-single-node
+    // Step 2: If node is an element:
+    if (elem) {
+      Element* cloneElem = clone->AsElement();
+      CustomElementRegistry* registry = nullptr;
+
+      if (StaticPrefs::dom_scoped_custom_element_registries_enabled()) {
+        // 2.1. Let registry be node's custom element registry.
+        registry = elem->GetCustomElementRegistry();
+        // 2.2. If registry is null, then set registry to fallbackRegistry.
+        if (!registry) {
+          registry = aFallbackRegistry;
+        }
+        // 2.3. If registry is a global custom element registry, then set
+        //      registry to document's effective global custom element registry.
+        if (registry && !registry->IsScoped()) {
+          Document* doc = nodeInfo->GetDocument();
+          registry =
+              doc ? doc->GetEffectiveGlobalCustomElementRegistry() : nullptr;
+        }
+
+        if (registry) {
+          cloneElem->SetCustomElementRegistry(registry);
+        } else if (elem->GetCustomElementRegistryState() ==
+                   CustomElementRegistryState::Null) {
+          cloneElem->SetKeepCustomElementRegistryNull();
+        } else if (cloneElem->OwnerDoc()->HasScopedCustomElementRegistry()) {
+          // Keep the clone from inheriting the destination document's scoped
+          // registry; a global-registry element must not resolve to it.
+          cloneElem->SetKeepCustomElementRegistryNull();
+        }
+      }
+
+      // https://dom.spec.whatwg.org/#clone-a-single-node
+      // Step 2.4 (create an element): Look up definition using the resolved
+      // registry and enqueue upgrade reaction if found.
+      if (CustomElementData* data = elem->GetCustomElementData()) {
+        if (nsAtom* typeAtom = data->GetCustomElementType()) {
+          class NodeInfo* dstNodeInfo = cloneElem->NodeInfo();
+          MOZ_ASSERT(dstNodeInfo->NameAtom()->Equals(dstNodeInfo->LocalName()));
+          CustomElementDefinition* definition = nullptr;
+          if (StaticPrefs::dom_scoped_custom_element_registries_enabled()) {
+            if (registry) {
+              definition = registry->LookupCustomElementDefinition(
+                  dstNodeInfo->NameAtom(), dstNodeInfo->NamespaceID(),
+                  typeAtom);
+            }
+          } else {
+            definition = nsContentUtils::LookupCustomElementDefinition(
+                dstNodeInfo->GetDocument(), dstNodeInfo->NameAtom(),
+                dstNodeInfo->NamespaceID(), typeAtom);
+          }
+          if (definition) {
+            nsContentUtils::EnqueueUpgradeReaction(cloneElem, definition);
+          }
+        }
+      }
     }
 
     if (aParent) {
@@ -4248,11 +4504,14 @@ already_AddRefed<nsINode> nsINode::CloneAndAdopt(
   }
 
   if (aDeep && (!aClone || !aNode->IsAttr())) {
-    // aNode's children.
+    // https://dom.spec.whatwg.org/#concept-node-clone
+    // Step 5: For each child of node's children, in tree order: clone a node
+    // given child with subtree, parent set to copy, and fallbackRegistry.
     for (nsIContent* cloneChild = aNode->GetFirstChild(); cloneChild;
          cloneChild = cloneChild->GetNextSibling()) {
-      nsCOMPtr<nsINode> child = CloneAndAdopt(
-          cloneChild, aClone, true, nodeInfoManager, aNewScope, clone, aError);
+      nsCOMPtr<nsINode> child =
+          CloneAndAdopt(cloneChild, aClone, true, nodeInfoManager, aNewScope,
+                        clone, aError, aFallbackRegistry);
       if (NS_WARN_IF(aError.Failed())) {
         return nullptr;
       }
@@ -4318,6 +4577,21 @@ already_AddRefed<nsINode> nsINode::CloneAndAdopt(
       init.mDelegatesFocus = originalShadowRoot->DelegatesFocus();
       init.mSlotAssignment = originalShadowRoot->SlotAssignment();
       init.mClonable = true;
+      if (StaticPrefs::dom_scoped_custom_element_registries_enabled()) {
+        if (originalShadowRoot->HasCustomElementRegistry()) {
+          init.mCustomElementRegistry.Construct(
+              originalShadowRoot->GetCustomElementRegistry());
+        } else {
+          // The original shadow root has the global registry. Explicitly pass
+          // the destination document's global registry so that AttachShadow
+          // doesn't derive it from the host element, which may have a different
+          // registry state after cloning (e.g. null).
+          Document* doc = nodeInfoManager ? nodeInfoManager->GetDocument()
+                                          : nodeInfo->GetDocument();
+          init.mCustomElementRegistry.Construct(
+              doc ? doc->GetEffectiveGlobalCustomElementRegistry() : nullptr);
+        }
+      }
 
       RefPtr<ShadowRoot> newShadowRoot =
           clone->AsElement()->AttachShadow(init, aError);
@@ -4325,6 +4599,9 @@ already_AddRefed<nsINode> nsINode::CloneAndAdopt(
         return nullptr;
       }
       newShadowRoot->SetIsDeclarative(originalShadowRoot->IsDeclarative());
+      if (originalShadowRoot->IsAvailableToElementInternals()) {
+        newShadowRoot->SetAvailableToElementInternals();
+      }
       nsAtom* referenceTarget = originalShadowRoot->ReferenceTarget();
       newShadowRoot->SetReferenceTarget(referenceTarget);
 
@@ -4356,7 +4633,7 @@ already_AddRefed<nsINode> nsINode::CloneAndAdopt(
          cloneChild = cloneChild->GetNextSibling()) {
       nsCOMPtr<nsINode> child =
           CloneAndAdopt(cloneChild, aClone, aDeep, ownerNodeInfoManager,
-                        aNewScope, cloneContent, aError);
+                        aNewScope, cloneContent, aError, aFallbackRegistry);
       if (NS_WARN_IF(aError.Failed())) {
         return nullptr;
       }
@@ -4402,11 +4679,11 @@ void nsINode::Adopt(nsNodeInfoManager* aNewNodeInfoManager,
   nsMutationGuard::DidMutate();
 }
 
-already_AddRefed<nsINode> nsINode::Clone(bool aDeep,
-                                         nsNodeInfoManager* aNewNodeInfoManager,
-                                         ErrorResult& aError) {
-  return CloneAndAdopt(this, true, aDeep, aNewNodeInfoManager,
-                       /* aNewScope = */ nullptr, nullptr, aError);
+already_AddRefed<nsINode> nsINode::Clone(
+    bool aDeep, nsNodeInfoManager* aNewNodeInfoManager, ErrorResult& aError,
+    CustomElementRegistry* aFallbackRegistry) {
+  return CloneAndAdopt(this, true, aDeep, aNewNodeInfoManager, nullptr, nullptr,
+                       aError, aFallbackRegistry);
 }
 
 void nsINode::GenerateXPath(nsAString& aResult) {
@@ -4495,21 +4772,33 @@ void nsINode::NotifyDevToolsOfRemovalsOfChildren() {
 
 ShadowRoot* nsINode::GetShadowRootForSelection() const {
   ShadowRoot* shadowRoot = GetShadowRoot();
-  if (!shadowRoot) {
+  return shadowRoot && !shadowRoot->IsUAWidget() ? shadowRoot : nullptr;
+}
+
+HTMLSlotElement* nsINode::GetAsHTMLSlotElementIfFilled() {
+  return const_cast<HTMLSlotElement*>(
+      static_cast<const nsINode*>(this)->GetAsHTMLSlotElementIfFilled());
+}
+
+const HTMLSlotElement* nsINode::GetAsHTMLSlotElementIfFilled() const {
+  const HTMLSlotElement* slot = HTMLSlotElement::FromNode(this);
+  return !slot || slot->AssignedNodes().IsEmpty() ? nullptr : slot;
+}
+
+HTMLSlotElement* nsINode::GetAsHTMLSlotElementIfFilledForSelection() {
+  return const_cast<HTMLSlotElement*>(
+      static_cast<const nsINode*>(this)
+          ->GetAsHTMLSlotElementIfFilledForSelection());
+}
+
+const HTMLSlotElement* nsINode::GetAsHTMLSlotElementIfFilledForSelection()
+    const {
+  const HTMLSlotElement* const slot = GetAsHTMLSlotElementIfFilled();
+  if (!slot || slot->AssignedNodes().IsEmpty()) {
     return nullptr;
   }
-
-  // ie. <details> and <video>
-  if (shadowRoot->IsUAWidget()) {
-    return nullptr;
-  }
-
-  // ie. <use> element
-  if (IsElement() && !AsElement()->CanAttachShadowDOM()) {
-    return nullptr;
-  }
-
-  return shadowRoot;
+  const ShadowRoot* const shadowRoot = slot->GetContainingShadow();
+  return shadowRoot && !shadowRoot->IsUAWidget() ? slot : nullptr;
 }
 
 void nsINode::QueueAncestorRevealingAlgorithm() {

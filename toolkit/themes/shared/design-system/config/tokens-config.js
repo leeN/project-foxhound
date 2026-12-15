@@ -530,7 +530,11 @@ function formatNovaNewtabTokens({ mediaQuery, args }) {
       return;
     }
 
-    let originalVal = getOriginalTokenValue(token, prop);
+    // The newtab is an in-content surface, so prefer brand values. Tokens
+    // without a brand/platform split fall back to their shared value.
+    let originalVal =
+      getOriginalTokenValue(token, prop, "brand") ??
+      getOriginalTokenValue(token, prop);
     if (originalVal != undefined) {
       let formattedToken = transformToken({ token, originalVal, dictionary });
       tokens.push(formattedToken);
@@ -572,14 +576,19 @@ function formatNovaNewtabTokens({ mediaQuery, args }) {
  */
 const shouldSkipToken = ({ overrideIdentifier, componentName, token }) => {
   // Skip any tokens that belong to a set of overrides.
-  if (
-    !overrideIdentifier &&
-    (OVERRIDE_IDENTIFIERS.some(({ name }) =>
-      token.name.includes(`-${name}-`)
-    ) ||
-      token.override)
-  ) {
-    return true;
+  try {
+    if (
+      !overrideIdentifier &&
+      (OVERRIDE_IDENTIFIERS.some(({ name }) =>
+        token.name.includes(`-${name}-`)
+      ) ||
+        token.override)
+    ) {
+      return true;
+    }
+  } catch (e) {
+    console.error(token);
+    throw e;
   }
 
   // Ignore base/default tokens if a set of overrides is specified.
@@ -696,7 +705,7 @@ function formatTokens({
 ${NEST_MEDIA_QUERIES_COMMENT}
 @layer ${layer} {
   @media not ((forced-colors) or (-moz-native-theme)) {
-    :root:not([lwtheme]),
+    :root:is([theme-in-app], :not([lwtheme])),
     :host(.anonymous-content-host) {
 ${formattedVars}
     }

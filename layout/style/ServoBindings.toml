@@ -179,7 +179,8 @@ allowlist-vars = [
     "nsNameSpaceManager_.*",
     "GECKO_IS_NIGHTLY",
     "NS_SAME_AS_FOREGROUND_COLOR",
-    "mozilla::detail::gGkAtoms",
+    "nsGkAtoms::detail::gGkAtoms",
+    "nsGkAtoms::kStaticAtomCount",
 ]
 # TODO(emilio): A bunch of types here can go away once we generate bindings and
 # structs together.
@@ -379,8 +380,8 @@ cbindgen-types = [
     { gecko = "StyleBaselineShiftKeyword", servo = "crate::values::generics::box_::BaselineShiftKeyword" },
     { gecko = "StyleBaselineSource", servo = "crate::values::specified::BaselineSource" },
     { gecko = "StyleCustomIdent", servo = "crate::values::CustomIdent" },
-    { gecko = "StyleComputedFontStretchRange", servo = "crate::font_face::ComputedFontStretchRange" },
-    { gecko = "StyleComputedFontStyleDescriptor", servo = "crate::font_face::ComputedFontStyleDescriptor" },
+    { gecko = "StyleComputedFontStyleRange", servo = "crate::font_face::ComputedFontStyleRange" },
+    { gecko = "StyleComputedFontWidthRange", servo = "crate::font_face::ComputedFontWidthRange" },
     { gecko = "StyleComputedFontWeightRange", servo = "crate::font_face::ComputedFontWeightRange" },
     { gecko = "StyleComputedTimingFunction", servo = "crate::values::computed::easing::TimingFunction" },
     { gecko = "StyleDominantBaseline", servo = "crate::values::specified::DominantBaseline" },
@@ -506,6 +507,7 @@ cbindgen-types = [
     { gecko = "StyleGenericLineHeight", servo = "crate::values::generics::font::LineHeight" },
     { gecko = "StyleCaretColor", servo = "crate::values::computed::color::CaretColor" },
     { gecko = "StyleContain", servo = "crate::values::computed::Contain" },
+    { gecko = "StyleMarginTrim", servo = "crate::values::computed::MarginTrim" },
     { gecko = "StyleContainerType", servo = "crate::values::computed::ContainerType" },
     { gecko = "StyleContainerName", servo = "crate::values::computed::ContainerName" },
     { gecko = "StyleRestyleHint", servo = "crate::invalidation::element::restyle_hints::RestyleHint" },
@@ -562,6 +564,7 @@ cbindgen-types = [
     { gecko = "StyleGenericBorderImageSideWidth", servo = "crate::values::generics::border::BorderImageSideWidth" },
     { gecko = "StyleGenericUrlOrNone", servo = "crate::values::generics::url::UrlOrNone" },
     { gecko = "StyleGenericCalcNode", servo = "crate::values::generics::calc::GenericCalcNode" },
+    { gecko = "StyleGenericCalcPercentageLeaf", servo = "crate::values::generics::calc::GenericCalcPercentageLeaf" },
     { gecko = "StyleCssUrl", servo = "crate::url::CssUrl" },
     { gecko = "StyleSpecifiedUrl", servo = "crate::url::SpecifiedUrl" },
     { gecko = "StyleComputedUrl", servo = "crate::url::ComputedUrl" },
@@ -613,6 +616,7 @@ cbindgen-types = [
     { gecko = "StylePageSize", servo = "crate::values::computed::page::PageSize" },
     { gecko = "StyleDProperty", servo = "crate::values::specified::svg::DProperty" },
     { gecko = "StyleVectorEffect", servo = "crate::values::specified::svg::VectorEffect" },
+    { gecko = "StyleImageDecoding", servo = "crate::values::computed::ImageDecoding" },
     { gecko = "StyleImageRendering", servo = "crate::values::computed::ImageRendering" },
     { gecko = "StylePrintColorAdjust", servo = "crate::values::computed::PrintColorAdjust" },
     { gecko = "StyleForcedColorAdjust", servo = "crate::values::computed::ForcedColorAdjust" },
@@ -625,7 +629,7 @@ cbindgen-types = [
     { gecko = "StyleContainIntrinsicSize", servo = "crate::values::computed::ContainIntrinsicSize" },
     { gecko = "StyleFontStyle", servo = "crate::values::computed::font::FontStyle" },
     { gecko = "StyleFontWeight", servo = "crate::values::computed::font::FontWeight" },
-    { gecko = "StyleFontStretch", servo = "crate::values::computed::font::FontStretch" },
+    { gecko = "StyleFontWidth", servo = "crate::values::computed::font::FontWidth" },
     { gecko = "StyleFontPalette", servo = "crate::values::computed::font::FontPalette" },
     { gecko = "StyleFontSynthesis", servo = "crate::values::computed::font::FontSynthesis" },
     { gecko = "StyleFontSynthesisStyle", servo = "crate::values::computed::font::FontSynthesisStyle" },
@@ -685,6 +689,7 @@ mapped-generic-types = [
     { generic = false, gecko = "nsString", servo = "nsstring::nsString" },
     { generic = true, gecko = "nsTArray", servo = "thin_vec::ThinVec" },
     { generic = true, gecko = "CopyableTArray", servo = "thin_vec::ThinVec" },
+    { generic = true, gecko = "mozilla::StyleOptional", servo = "crate::values::generics::Optional" },
 ]
 
 allowlist-functions = ["Servo_.*", "Gecko_.*"]

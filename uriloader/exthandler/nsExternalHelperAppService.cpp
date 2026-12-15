@@ -6,6 +6,7 @@
 
 /* This must occur *after* base/basictypes.h to avoid typedefs conflicts. */
 #include "mozilla/Base64.h"
+#include "mozilla/BasePrincipal.h"
 #include "mozilla/ResultExtensions.h"
 
 #include "mozilla/dom/ContentChild.h"
@@ -13,10 +14,12 @@
 #include "mozilla/dom/CanonicalBrowsingContext.h"
 #include "mozilla/dom/Document.h"
 #include "mozilla/dom/Element.h"
+#include "mozilla/dom/WindowContext.h"
 #include "mozilla/dom/WindowGlobalParent.h"
 #include "mozilla/RandomNum.h"
 #include "mozilla/ScopeExit.h"
 #include "mozilla/StaticPrefs_dom.h"
+#include "mozilla/StaticPrefs_network.h"
 #include "mozilla/StaticPrefs_security.h"
 #include "mozilla/StaticPtr.h"
 #include "nsXULAppAPI.h"
@@ -51,8 +54,9 @@
 #include "nsOSHelperAppService.h"
 #include "nsOSHelperAppServiceChild.h"
 #include "nsContentSecurityUtils.h"
-#include "nsUTF8Utils.h"
 #include "nsUnicodeProperties.h"
+#include "mozilla/Utf16.h"
+#include "mozilla/Utf8.h"
 
 // used to access our datastore of user-configured helper applications
 #include "nsIHandlerService.h"
@@ -866,6 +870,13 @@ NS_IMETHODIMP nsExternalHelperAppService::ApplyDecodingForExtension(
     const nsACString& aExtension, const nsACString& aEncodingType,
     bool* aApplyDecoding) {
   *aApplyDecoding = true;
+  // By default we decode the Content-Encoding even when the file extension
+  // matches the encoding, to avoid saving double-compressed files (bug 610679,
+  // bug 1470011). The legacy behavior can be restored via the pref.
+  if (StaticPrefs::
+          network_http_decode_content_for_known_compressed_extensions()) {
+    return NS_OK;
+  }
   uint32_t i;
   for (i = 0; i < std::size(nonDecodableExtensions); ++i) {
     if (aExtension.LowerCaseEqualsASCII(
@@ -961,6 +972,49 @@ static const char kExternalProtocolPrefPrefix[] =
     "network.protocol-handler.external.";
 static const char kExternalProtocolDefaultPref[] =
     "network.protocol-handler.external-default";
+
+// static
+bool nsExternalHelperAppService::SchemeRequiresUserActivationToLaunch(
+    nsIPrincipal* aTriggeringPrincipal, const nsACString& aScheme) {
+  if (!StaticPrefs::network_protocol_handler_prompt_without_user_activation()) {
+    return false;
+  }
+
+  // Only web content has to prove user activation; chrome and extensions are
+  // trusted to launch these protocols on their own. This mirrors the exemption
+  // in nsContentDispatchChooser._hasProtocolHandlerPermission, so that we never
+  // consume an activation for a load that isn't going to be gated. Both
+  // allowlist privileged principals; everything else is gated.
+  if (aTriggeringPrincipal &&
+      (aTriggeringPrincipal->IsSystemPrincipal() ||
+       aTriggeringPrincipal->GetIsAddonOrExpandedAddonPrincipal())) {
+    return false;
+  }
+
+  // Only schemes that would otherwise launch without a prompt (i.e. those with
+  // `network.protocol-handler.external.<scheme>` set) are gated. Currently this
+  // is only mailto.
+  nsAutoCString externalPref(kExternalProtocolPrefPrefix);
+  externalPref += aScheme;
+  return Preferences::GetBool(externalPref.get(), false);
+}
+
+// static
+void nsExternalHelperAppService::MaybeConsumeUserActivationForExternalScheme(
+    mozilla::dom::WindowContext* aWindowContext,
+    nsIPrincipal* aTriggeringPrincipal, const nsACString& aScheme) {
+  // A null window context is expected: a document being torn down or not yet
+  // associated with an inner window has none, and then there is no activation
+  // to consume. When we do have one it must be in-process, because
+  // ConsumeTransientUserGestureActivation() only acts on the process hosting
+  // the context; an out-of-process context would silently no-op and let a
+  // single gesture chain multiple launches.
+  MOZ_DIAGNOSTIC_ASSERT(!aWindowContext || aWindowContext->IsInProcess());
+  if (aWindowContext &&
+      SchemeRequiresUserActivationToLaunch(aTriggeringPrincipal, aScheme)) {
+    aWindowContext->ConsumeTransientUserGestureActivation();
+  }
+}
 
 // static
 nsresult nsExternalHelperAppService::EscapeURI(nsIURI* aURI, nsIURI** aResult) {
@@ -1168,7 +1222,7 @@ nsExternalHelperAppService::LoadURI(nsIURI* aURI,
   return chooser->HandleURI(
       handler, escapedURI,
       aRedirectPrincipal ? aRedirectPrincipal : aTriggeringPrincipal,
-      aBrowsingContext, aTriggeredExternally);
+      aBrowsingContext, aTriggeredExternally, aHasValidUserGestureActivation);
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -3594,7 +3648,7 @@ void nsExternalHelperAppService::SanitizeFileName(nsAString& aFileName,
     const char16_t* charStart = cp;
     // Get the full character code, and advance cp past it.
     bool err = false;
-    char32_t nextChar = UTF16CharEnumerator::NextChar(&cp, end, &err);
+    char32_t nextChar = DecodeOneUtf16CodePoint(&cp, end, &err);
     allBits |= nextChar;
     if (NS_WARN_IF(err)) {
       // Invalid (unpaired) surrogate: replace with REPLACEMENT CHARACTER,
@@ -3756,7 +3810,7 @@ void nsExternalHelperAppService::SanitizeFileName(nsAString& aFileName,
     const char16_t* end = aString.EndReading();
     for (const char16_t* cp = aString.BeginReading(); cp < end;) {
       bool err = false;
-      char32_t ch = UTF16CharEnumerator::NextChar(&cp, end, &err);
+      char32_t ch = DecodeOneUtf16CodePoint(&cp, end, &err);
       MOZ_ASSERT(!err, "unexpected lone surrogate");
       result += ch < 0x80 ? 1 : ch < 0x800 ? 2 : ch < 0x10000 ? 3 : 4;
     }
@@ -3795,13 +3849,17 @@ void nsExternalHelperAppService::SanitizeFileName(nsAString& aFileName,
   aFileName.Truncate();
   const char* endUtf8 = truncated.EndReading();
   for (const char* cp = truncated.BeginReading(); cp < endUtf8;) {
-    bool err = false;
-    char32_t ch = UTF8CharEnumerator::NextChar(&cp, endUtf8, &err);
-    if (err) {
+    Utf8Unit unit(*cp++);
+    if (IsAscii(unit)) {
+      aFileName.Append(char(unit.toUint8()));
+      continue;
+    }
+    Maybe<char32_t> ch = DecodeOneUtf8CodePoint(unit, &cp, endUtf8);
+    if (ch.isNothing()) {
       // Discard a possible broken final character.
       break;
     }
-    AppendUCS4ToUTF16(ch, aFileName);
+    AppendUCS4ToUTF16(ch.value(), aFileName);
   }
 
   // Trim any trailing space/vowel-separator/dots at the truncation point.

@@ -5,6 +5,7 @@
 .chip {
   --chip-border-color: light-dark(var(--color-violet-0), var(--color-violet-80));
   --chip-border-radius: var(--border-radius-medium);
+  --chip-border-radius-end-end: var(--border-radius-small);
 
   --chip-hover-background-color: light-dark(var(--color-violet-0), var(--color-violet-80));
   --chip-hover-border-color: color-mix(in srgb, var(--color-violet-20) 50%, transparent);
@@ -18,7 +19,7 @@
   --chip-selected-border-color: var(--color-violet-20);
   --chip-selected-text-color: var(--chip-text-color);
 
-  --chip-label-mask-size: 1em;
+  --chip-label-mask-size: var(--space-large);
 
   --chip-remove-border-radius: var(--border-radius-small);
   --chip-remove-size: var(--size-item-small);
@@ -29,7 +30,6 @@
   /* context chips */
   --context-chip-hover-background-color: light-dark(color-mix(in srgb, var(--color-violet-50) 15%, transparent), var(--color-violet-110));
   --context-chip-background-color: light-dark(var(--color-violet-0), var(--color-violet-80));
-  --context-chip-inside-chat-background-color: light-dark(var(--color-violet-0), var(--color-violet-80));
 
   --context-chip-border-width: 1px;
   --context-chip-border-color: light-dark(transparent, var(--color-violet-80));
@@ -38,7 +38,6 @@
 
   --context-chip-label-color: light-dark(var(--color-violet-90), var(--color-violet-10));
   --context-chip-label-hover-color: var(--context-chip-label-color);
-  --context-chip-label-hover-margin-inline-end: 0;
   --context-chip-label-hover-text-decoration: none;
 
   --context-chip-remove-hover-background-color: light-dark(transparent, var(--color-violet-80));
@@ -50,9 +49,8 @@
 @media -moz-pref("browser.nova.enabled") {
   /* Nova tokens were implemented as the default value for the custom properties, and the fallbacks (and lint exceptions) will need to be removed after launch  */
   .chip {
-    /* TODO: replace with token when available - Bug 2033070 */
-    /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens */
-    --chip-border-radius: 12px;
+    --chip-border-radius: var(--border-radius-medium);
+    --chip-border-radius-end-end: var(--border-radius-xsmall);
     --chip-border-color: transparent;
     --chip-hover-border-color: transparent;
     --chip-hover-background-color: transparent;
@@ -80,25 +78,26 @@
     --context-chip-remove-initial-display: flex;
 
     --context-chip-label-color: light-dark(var(--color-violet-desaturated-90, #14092b), var(--color-violet-desaturated-0, #f2f0f8));
-    --context-chip-label-hover-margin-inline-end: var(--space-xlarge);
     --context-chip-label-hover-text-decoration: underline;
-
-    --context-chip-inside-chat-background-color: light-dark(var(--color-violet-desaturated-10, #e1dbf1), var(--color-violet-desaturated-60, #534577));
 
     --context-chip-icon-hover-display: flex;
   }
 
   :host([type="context-chip"]) .chip[data-removable] {
     &:hover .chip-remove {
+      inset-inline-end: var(--space-small);
       opacity: 1;
     }
 
     .chip-remove {
-      inset-inline-end: var(--space-small);
+      inset-inline-end: calc(-1 * var(--space-small));
       opacity: 0;
       position: absolute;
-      transition: all ease 150ms;
       z-index: 1;
+
+      @media not (prefers-reduced-motion) {
+        transition: all ease 150ms;
+      }
     }
   }
 }
@@ -244,7 +243,8 @@ button.chip {
 
 /* context chips inside the chat bubble */
 :host([type="context-chip"]) .chip:not([data-removable]) {
-  --background-color-box: var(--context-chip-inside-chat-background-color);
+  /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens */
+  border-end-end-radius: var(--chip-border-radius-end-end);
 
   &:hover {
     .chip-label {
@@ -254,20 +254,38 @@ button.chip {
 }
 
 /* context chips in the smartbar */
-:host([type="context-chip"]) .chip[data-removable]:hover {
-  --background-color-box: var(--context-chip-hover-background-color);
-  border-color: var(--context-chip-hover-border-color);
+:host([type="context-chip"]) .chip[data-removable] {
+  &:hover {
+    --background-color-box: var(--context-chip-hover-background-color);
+    border-color: var(--context-chip-hover-border-color);
 
-  .chip-icon {
-    display: var(--context-chip-icon-hover-display);
-  }
+    @media -moz-pref("browser.nova.enabled") {
+      .chip-label {
+        clip-path: inset(0 var(--chip-remove-size) 0 0);
+        mask-image: linear-gradient(
+          to left,
+          transparent var(--chip-remove-size),
+          var(--color-black) calc(var(--chip-remove-size) + var(--chip-label-mask-size))
+        );
 
-  .chip-remove {
-    display: flex;
-  }
+        &:dir(rtl) {
+          clip-path: inset(0 0 0 var(--chip-remove-size));
+          mask-image: linear-gradient(
+            to right,
+            transparent var(--chip-remove-size),
+            var(--color-black) calc(var(--chip-remove-size) + var(--chip-label-mask-size))
+          );
+        }
+      }
+    }
 
-  .chip-label {
-    margin-inline-end: var(--context-chip-label-hover-margin-inline-end);
+    .chip-icon {
+      display: var(--context-chip-icon-hover-display);
+    }
+
+    .chip-remove {
+      display: flex;
+    }
   }
 }
 
@@ -307,13 +325,23 @@ button.chip {
 
 :host([type="context-chip"]) .chip-label {
   --text-color: var(--context-chip-label-color);
-
+  /* clip path is needed to trigger the transition animation when hovered */
+  clip-path: inset(0 0 0 0);
   color: var(--text-color);
   font-size: var(--font-size-small);
   height: var(--size-item-small);
   mask-image: linear-gradient(to left, transparent, var(--color-black) var(--chip-label-mask-size));
-  transition: margin-inline-end ease 150ms;
   white-space: nowrap;
+
+  &:dir(rtl) {
+    mask-image: linear-gradient(to right, transparent, var(--color-black) var(--chip-label-mask-size));
+  }
+
+  @media not (prefers-reduced-motion) {
+    transition:
+      mask-image ease 150ms,
+      clip-path ease 150ms;
+  }
 }
 
 /* Hover state for selected - must come after type-specific rules to override borders */
@@ -321,4 +349,24 @@ button.chip {
   background-color: var(--chip-selected-background-color);
   border-color: var(--chip-selected-border-color);
   color: var(--chip-selected-text-color);
+}
+
+:host([size="small"]) .chip {
+  --chip-border-radius: var(--border-radius-large);
+  --chip-border-radius-end-end: var(--border-radius-large);
+
+  font-size: var(--font-size-small);
+  gap: var(--space-xsmall);
+  padding: var(--space-xxsmall) var(--space-small);
+}
+
+:host([size="small"]) .chip-icon {
+  height: var(--size-item-xsmall);
+  width: var(--size-item-xsmall);
+}
+
+:host([size="small"]) .chip-label {
+  mask-image: none;
+  min-width: 0;
+  text-overflow: ellipsis;
 }

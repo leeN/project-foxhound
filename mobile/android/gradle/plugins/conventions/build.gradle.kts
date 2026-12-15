@@ -4,7 +4,9 @@
 
 plugins {
     `kotlin-dsl`
-    alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.android.lint.plugin)
+    // kotlin-dsl builds against Gradle's embedded Kotlin, and warns if another version is applied.
+    id("org.jetbrains.kotlin.plugin.serialization") version embeddedKotlinVersion
 }
 
 group = "org.mozilla"
@@ -45,6 +47,8 @@ dependencies {
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)
+
+    lintChecks(libs.androidx.lint)
 }
 
 tasks.test {

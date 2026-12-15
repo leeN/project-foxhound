@@ -132,7 +132,7 @@ setting-group[data-category] {
 }
 
 /* Bug 2002963 - payments and addresses are in a groupbox together, but they probably shouldn't be */
-#formAutofillGroupBox:not([hidden]) {
+#formAutofillGroupBox {
   display: flex;
   flex-direction: column;
   gap: 32px;
@@ -339,7 +339,7 @@ radio {
 .extension-controlled-icon.close-icon {
   height: 30px;
   width: 30px;
-  margin-inline-start: 5px;
+  margin-inline: 5px 8px;
 }
 
 #getStarted {
@@ -348,15 +348,6 @@ radio {
 
 #colors {
   margin-inline-start: 5px;
-}
-
-#FontsDialog menulist:empty {
-  /* When there's no menupopup, while the font builder is running,
-   * the height of the menulist would otherwise shrink. This throws
-   * off the height determination SubDialog.sys.mjs does, which then
-   * leads to content being cut off. Fix by enforcing a minimum height
-   * when there's no content: */
-  min-height: max(32px, calc(1.4em + 16px));
 }
 
 #useDocumentColors {
@@ -515,7 +506,7 @@ richlistitem[selected] .actionsMenu:focus-visible {
   margin-inline-end: var(--space-small);
 }
 
-a[is="moz-support-link"]:not([hidden]) {
+a[is="moz-support-link"] {
   display: inline-block;
   white-space: initial;
 }
@@ -673,29 +664,8 @@ html|dialog,
   user-select: none;
 }
 
-.fxaPairDeviceIcon {
-  background-image: url("chrome://browser/content/logos/fxa-logo.svg");
-  background-position: center center;
-  background-repeat: no-repeat;
-  position: relative;
-  height: 80px;
-  padding-top: 42px;
-  margin-top: -40px;
-}
-
-.fxaPairDeviceIcon .close-icon {
-  margin-top: 10px;
-}
-
-.close-icon {
-  border: none;
-  background-color: transparent; /* override common.css, but keep hover/active states */
-  min-width: 0;
-  min-height: auto;
-  width: var(--icon-size-medium);
-  height: var(--icon-size-medium);
-  padding: 0;
-  margin-inline: 0 8px;
+.dialogClose {
+  margin-inline: 0 var(--space-xsmall);
 }
 
 .dialogFrame {
@@ -912,7 +882,7 @@ dialog > .sync-engines-list + hbox {
   margin-block-end: 10px;
 }
 
-.sync-engines-list > div:not([hidden]) {
+.sync-engines-list > div {
   display: flex;
   break-inside: avoid;
 }
@@ -997,6 +967,16 @@ dialog > .sync-engines-list + hbox {
 
 .info-box-container.smaller-font-size .info-icon {
   margin-top: 0.3em;
+}
+
+#search-results-back-button {
+  margin-block: var(--space-small) var(--space-xxsmall);
+  margin-inline: 0 var(--space-small);
+}
+
+#search-results-back-button:dir(rtl) {
+  /* RTL: flip the arrow icon */
+  transform: scaleX(-1);
 }
 
 #search-tooltip-container {
@@ -1166,8 +1146,8 @@ richlistitem .text-link:hover {
   align-items: center;
 }
 
-.proxy-grid-row:not([hidden]),
-.dnsOverHttps-grid-row:not([hidden]) {
+.proxy-grid-row,
+.dnsOverHttps-grid-row {
   display: contents;
 }
 
@@ -1206,10 +1186,8 @@ richlistitem .text-link:hover {
 }
 
 /* This is an HTML div (not XUL hbox), so it needs explicit display:flex for
-   horizontal icon+title layout. The :not([hidden]) guard prevents this from
-   overriding the hidden attribute's display:none (inline styles and CSS rules
-   both beat the UA stylesheet's hidden handling for HTML elements). */
-#moreFromMozillaCategory-header:not([hidden]) {
+   horizontal icon+title layout. */
+#moreFromMozillaCategory-header {
   display: flex;
   flex-wrap: wrap;
 }
@@ -1220,7 +1198,7 @@ richlistitem .text-link:hover {
   margin-block-end: var(--space-xlarge);
 }
 
-#moreFromMozillaCategory:not([hidden]) {
+#moreFromMozillaCategory {
   display: flex;
   flex-direction: column;
 }
@@ -1285,11 +1263,7 @@ richlistitem .text-link:hover {
   }
 }
 
-/*
- * The :not clause is required because hiding an element with `display: flex` only
- * partially hides it.
- */
-.qr-code-box:not([hidden="true"]) {
+.qr-code-box {
   max-width: 320px; /* a unit better than px for this & next? */
   min-height: 204px;
   margin-block: 10px 0;
@@ -1300,10 +1274,8 @@ richlistitem .text-link:hover {
   align-items: center;
   justify-content: space-evenly;
   border-radius: var(--border-radius-small);
-}
 
-@media (forced-colors) {
-  .qr-code-box:not([hidden="true"]) {
+  @media (forced-colors) {
     border: 1px solid currentColor;
   }
 }
@@ -1362,7 +1334,7 @@ richlistitem .text-link:hover {
 }
 
 @media (prefers-color-scheme: dark) {
-  .qr-code-box:not([hidden="true"]) {
+  .qr-code-box {
     background-color: rgba(91, 91, 102, 0.45);
   }
 
@@ -1392,6 +1364,33 @@ richlistitem .text-link:hover {
   }
 }
 /** SRD setting-chooser control END **/
+
+/** Browser icon picker (Windows-only) START **/
+.browser-icon-item {
+  --visual-picker-item-image-size: var(--icon-size-xlarge);
+  --visual-picker-item-padding: var(--space-large);
+}
+
+.browser-icon-item[disabled] {
+  pointer-events: none;
+  opacity: var(--button-opacity-disabled);
+  position: relative;
+
+  /* Gated (Bonus) icons are disabled until unlocked (default browser + pinned);
+   while locked, show a lock pinned to the trailing edge of the item. */
+  &::after {
+    content: url("chrome://global/skin/icons/security.svg");
+    -moz-context-properties: fill;
+    fill: currentColor;
+    position: absolute;
+    height: var(--icon-size);
+    width: var(--icon-size);
+    inset-inline-end: var(--space-large);
+    top: 50%;
+    transform: translateY(-50%);
+  }
+}
+/** Browser icon picker END **/
 
 /** SRD rows control for Homepage START **/
 setting-group[groupid="homepage"] {
@@ -1597,6 +1596,8 @@ setting-group[groupid="aiStatesDescription"] {
   margin: 0 0 var(--space-large);
 }
 
+/* Small subtree */
+/* stylelint-disable-next-line stylelint-plugin-mozilla/no-has-selector */
 .search-header:has(.section-heading) {
   margin: 0;
 }
@@ -1649,12 +1650,14 @@ setting-pane[onsearchpane] {
 }
 
 #addresses-list-header,
-#payments-list-header {
+#payments-list-header,
+#passports-list-header {
   --box-label-font-weight: var(--font-weight-heading);
 }
 
 #no-addresses-stored,
-#no-payments-stored {
+#no-payments-stored,
+#no-passports-stored {
   color: var(--text-color-deemphasized);
 }
 
@@ -1665,9 +1668,13 @@ setting-pane[onsearchpane] {
 .containers-identity-item {
   --box-icon-start-fill: var(--identity-icon-color);
   --box-icon-size: var(--icon-size-xlarge);
-  --box-icon-padding: var(--space-small);
-  --box-icon-border-radius: var(--border-radius-circle);
-  --box-icon-background: color-mix(in srgb, var(--identity-icon-color) 15%, transparent);
+
+  @media -moz-pref("browser.nova.enabled") {
+    --box-icon-start-fill: var(--identity-fill-color);
+    --box-icon-padding: round(up, var(--space-small), 0.5px);
+    --box-icon-border-radius: var(--border-radius-circle);
+    --box-icon-background: var(--identity-fill-tint);
+  }
 }
 
 .products-grid {

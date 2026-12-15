@@ -21,31 +21,31 @@
 #include "mozilla/layers/NativeLayerWayland.h"
 
 #include <dlfcn.h>
-#include <utility>
-#include <algorithm>
 
-#include "gfxUtils.h"
-#include "nsGtkUtils.h"
-#include "GLContextProvider.h"
+#include <algorithm>
+#include <utility>
+
 #include "GLBlitHelper.h"
+#include "GLContextProvider.h"
+#include "ScopedGLHelpers.h"
+#include "gfxUtils.h"
+#include "mozilla/StaticPrefs_widget.h"
 #include "mozilla/gfx/DataSurfaceHelpers.h"
 #include "mozilla/gfx/Logging.h"
 #include "mozilla/gfx/gfxVars.h"
 #include "mozilla/layers/SurfacePoolWayland.h"
-#include "mozilla/StaticPrefs_widget.h"
-#include "mozilla/webrender/RenderThread.h"
 #include "mozilla/webrender/RenderDMABUFTextureHost.h"
+#include "mozilla/webrender/RenderThread.h"
 #include "mozilla/widget/WaylandSurface.h"
-#include "mozilla/StaticPrefs_widget.h"
-#include "ScopedGLHelpers.h"
+#include "nsGtkUtils.h"
 
 #ifdef MOZ_LOGGING
 #  undef LOG
 #  undef LOGVERBOSE
 #  undef LOG_VSYNC
+#  include "Units.h"
 #  include "mozilla/Logging.h"
 #  include "nsTArray.h"
-#  include "Units.h"
 extern mozilla::LazyLogModule gWidgetCompositorLog;
 extern mozilla::LazyLogModule gWidgetVsync;
 #  define LOG(str, ...)                                     \
@@ -969,20 +969,19 @@ void NativeLayerWayland::UpdateLayerPlacementLocked(
 
   auto transform2DInversed = transform2D.Inverse();
   Rect bufferClip = transform2DInversed.TransformBounds(surfaceRectClipped);
-  auto unscaledViewportRect =
+  Rect unscaledViewportRect =
       bufferClip.Intersect(Rect(0, 0, mSize.width, mSize.height));
-  auto viewportRect =
+  Rect scaledViewportRect =
       useCoordinatesScale
-          ? gfx::RoundedToInt(
-                unscaledViewportRect *
-                UnknownScaleFactor(mSurface->GetCoordinatesScaleRounded()))
-          : gfx::RoundedToInt(unscaledViewportRect);
+          ? unscaledViewportRect *
+                UnknownScaleFactor(mSurface->GetCoordinatesScaleRounded())
+          : unscaledViewportRect;
+  DesktopRect viewportRect = DesktopRect::FromUnknownRect(scaledViewportRect);
 
-  LOGVERBOSE("  source [%d, %d] -> [%d x %d] coordinate scale [%f]",
+  LOGVERBOSE("  source [%f, %f] -> [%f x %f] coordinate scale [%f]",
              viewportRect.x, viewportRect.y, viewportRect.width,
              viewportRect.height, mSurface->GetCoordinatesScaleRounded());
-  mSurface->SetViewPortSourceRectLocked(
-      aProofOfLock, DesktopIntRect::FromUnknownRect(viewportRect));
+  mSurface->SetViewPortSourceRectLocked(aProofOfLock, viewportRect);
 }
 
 void NativeLayerWayland::RenderLayer(double aScale) {
@@ -1074,16 +1073,18 @@ bool NativeLayerWayland::Map(WaylandSurfaceLock& aParentWaylandSurfaceLock) {
   if (mIsHDR) {
     gfx::YUVColorSpace yuvColorSpace = gfx::YUVColorSpace::BT709;
     gfx::TransferFunction transferFunction = gfx::TransferFunction::BT709;
+    mozilla::gfx::HDRMetadata hdrMetadata{};
     if (auto* external = AsNativeLayerWaylandExternal()) {
       if (RefPtr surface = external->GetSurface()) {
         if (auto* surfaceYUV = surface->GetAsDMABufSurfaceYUV()) {
           yuvColorSpace = surfaceYUV->GetYUVColorSpace();
           transferFunction = surfaceYUV->GetTransferFunction();
+          hdrMetadata = surfaceYUV->GetHDRMetadata();
         }
       }
     }
     mSurface->EnableColorManagementLocked(surfaceLock, yuvColorSpace,
-                                          transferFunction);
+                                          transferFunction, hdrMetadata);
   }
 
   if (auto* external = AsNativeLayerWaylandExternal()) {
@@ -1327,26 +1328,32 @@ void NativeLayerWaylandRender::ReadBackFrontBuffer(
   if (!copyRegion.IsEmpty()) {
     if (mSurfacePoolHandle->gl()) {
       mSurfacePoolHandle->gl()->MakeCurrent();
+      Maybe<GLuint> sourceFB =
+          mSurfacePoolHandle->GetFramebufferForBuffer(mFrontBuffer, false);
+      MOZ_DIAGNOSTIC_ASSERT(sourceFB,
+                            "NativeLayerWaylandRender: Failed to get "
+                            "mFrontBuffer framebuffer!");
+      if (!sourceFB) {
+        return;
+      }
+      Maybe<GLuint> destFB =
+          mSurfacePoolHandle->GetFramebufferForBuffer(mInProgressBuffer, false);
+      MOZ_DIAGNOSTIC_ASSERT(destFB,
+                            "NativeLayerWaylandRender: Failed to get "
+                            "mInProgressBuffer framebuffer!");
+      if (!destFB) {
+        return;
+      }
+
+      mSurfacePoolHandle->gl()->fBindFramebuffer(LOCAL_GL_READ_FRAMEBUFFER,
+                                                 sourceFB.value());
+      mSurfacePoolHandle->gl()->fBindFramebuffer(LOCAL_GL_DRAW_FRAMEBUFFER,
+                                                 destFB.value());
+
       for (auto iter = copyRegion.RectIter(); !iter.Done(); iter.Next()) {
         gfx::IntRect r = iter.Get();
-        Maybe<GLuint> sourceFB =
-            mSurfacePoolHandle->GetFramebufferForBuffer(mFrontBuffer, false);
-        MOZ_DIAGNOSTIC_ASSERT(sourceFB,
-                              "NativeLayerWaylandRender: Failed to get "
-                              "mFrontBuffer framebuffer!");
-        if (!sourceFB) {
-          return;
-        }
-        Maybe<GLuint> destFB = mSurfacePoolHandle->GetFramebufferForBuffer(
-            mInProgressBuffer, false);
-        MOZ_DIAGNOSTIC_ASSERT(destFB,
-                              "NativeLayerWaylandRender: Failed to get "
-                              "mInProgressBuffer framebuffer!");
-        if (!destFB) {
-          return;
-        }
-        mSurfacePoolHandle->gl()->BlitHelper()->BlitFramebufferToFramebuffer(
-            sourceFB.value(), destFB.value(), r, r, LOCAL_GL_NEAREST);
+        mSurfacePoolHandle->gl()->BlitHelper()->BlitFramebuffer(
+            r, r, LOCAL_GL_NEAREST);
       }
     } else {
       RefPtr<gfx::DataSourceSurface> dataSourceSurface =
@@ -1592,7 +1599,7 @@ void NativeLayerRootSnapshotterWayland::UpdateSnapshot(
 
   if (!mSnapshot || mSnapshot->Size() != aSize) {
     mSnapshot = nullptr;
-    auto fb = gl::MozFramebuffer::Create(mGL, aSize, 0, false);
+    auto fb = gl::MozFramebuffer::Create(mGL, aSize, 0, false, false);
     if (!fb) {
       return;
     }
@@ -1627,7 +1634,7 @@ already_AddRefed<profiler_screenshots::DownscaleTarget>
 NativeLayerRootSnapshotterWayland::CreateDownscaleTarget(
     const gfx::IntSize& aSize) {
   LOG("NativeLayerRootSnapshotterWayland::CreateDownscaleTarget()");
-  auto fb = gl::MozFramebuffer::Create(mGL, aSize, 0, false);
+  auto fb = gl::MozFramebuffer::Create(mGL, aSize, 0, false, false);
   if (!fb) {
     return nullptr;
   }

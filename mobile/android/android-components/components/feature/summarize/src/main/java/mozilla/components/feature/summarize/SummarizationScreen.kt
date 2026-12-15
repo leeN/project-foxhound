@@ -51,6 +51,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import mozilla.components.compose.base.annotation.FlexibleWindowLightDarkPreview
 import mozilla.components.compose.base.modifier.thenConditional
 import mozilla.components.compose.base.theme.AcornTheme
+import mozilla.components.concept.llm.AttestationFailure
 import mozilla.components.concept.llm.LlmProvider
 import mozilla.components.concept.llm.RequestTooLarge
 import mozilla.components.feature.summarize.settings.SettingsAppBar
@@ -60,6 +61,7 @@ import mozilla.components.feature.summarize.settings.SummarizeSettingsStore
 import mozilla.components.feature.summarize.settings.summarizeSettingsReducer
 import mozilla.components.feature.summarize.ui.ContentTooLongError
 import mozilla.components.feature.summarize.ui.DownloadError
+import mozilla.components.feature.summarize.ui.FxaSignInContent
 import mozilla.components.feature.summarize.ui.InfoError
 import mozilla.components.feature.summarize.ui.OffDeviceSummarizationConsent
 import mozilla.components.feature.summarize.ui.OnDeviceSummarizationConsent
@@ -119,8 +121,18 @@ private fun SummarizationScreen(
     ApplyHaptics(state)
 
     val loadingAlpha by animateFloatAsState(
-        targetValue = if (state.isLoading && useGradient) 1f else 0f,
-        animationSpec = if (state.isLoading) state.tween else snap(),
+        targetValue = if (
+            (state.isLoading || state.isPageLoading) && useGradient
+        ) {
+            1f
+        } else {
+            0f
+        },
+        animationSpec = if (state.isLoading || state.isPageLoading) {
+            state.tween
+        } else {
+            snap()
+        },
         label = "gradientAlpha",
     )
 
@@ -177,7 +189,9 @@ private fun SummarizationScreenContent(
             )
         }
 
-        is SummarizationState.Loading -> {
+        is SummarizationState.Loading,
+        SummarizationState.PageLoading,
+        -> {
             SummarizingContent(
                 modifier = Modifier.height(252.dp),
                 useGradientColors = useGradient,
@@ -204,22 +218,50 @@ private fun SummarizationScreenContent(
             }
         }
 
-        is SummarizationState.Error -> {
-            when (val error = state.error) {
-                is SummarizationError.DownloadFailed -> DownloadError()
-                is SummarizationError.SummarizationFailed -> when (error.exception) {
-                    is RequestTooLarge -> ContentTooLongError(
-                        onDismiss = { store.dispatch(ErrorAction.ErrorDismissed) },
-                    )
-                    else -> InfoError(
-                        errorCode = errorCodeFor(error.exception),
-                        onDismiss = { store.dispatch(ErrorAction.ErrorDismissed) },
-                    )
-                }
-            }
+        is SummarizationState.SignInRequired -> {
+            FxaSignInContent(
+                dispatchAction = { store.dispatch(it) },
+            )
         }
 
-        else -> Unit
+        is SummarizationState.Error -> SummarizationErrorContent(
+            error = state.error,
+            errorCodeFor = errorCodeFor,
+            dispatch = { store.dispatch(it) },
+        )
+
+        SummarizationState.DownloadConsentRequired,
+        is SummarizationState.Downloading,
+        SummarizationState.Finished.Cancelled,
+        SummarizationState.Finished.ErrorDismissed,
+        SummarizationState.Finished.NavigatedToSignIn,
+        SummarizationState.LearnMoreAboutCloudSupportedFeatures,
+        -> Unit
+    }
+}
+
+@Composable
+private fun SummarizationErrorContent(
+    error: SummarizationError,
+    errorCodeFor: (Throwable) -> Int,
+    dispatch: (SummarizationAction) -> Unit,
+) {
+    when (error) {
+        is SummarizationError.DownloadFailed -> DownloadError()
+        is SummarizationError.SummarizationFailed -> when (error.exception) {
+            is RequestTooLarge -> ContentTooLongError(
+                onDismiss = { dispatch(ErrorAction.ErrorDismissed) },
+            )
+            is AttestationFailure -> {
+                FxaSignInContent(
+                    dispatchAction = { dispatch(it) },
+                )
+            }
+            else -> InfoError(
+                errorCode = errorCodeFor(error.exception),
+                onDismiss = { dispatch(ErrorAction.ErrorDismissed) },
+            )
+        }
     }
 }
 
@@ -239,7 +281,20 @@ private fun ApplyHaptics(state: SummarizationState) {
             is SummarizationState.Error -> {
                 haptic.performHapticFeedback(HapticFeedbackType.Reject)
             }
-            else -> {}
+
+            SummarizationState.DownloadConsentRequired,
+            is SummarizationState.Downloading,
+            is SummarizationState.Finished,
+            SummarizationState.LearnMoreAboutShakeConsent,
+            is SummarizationState.Loading,
+            SummarizationState.PageLoading,
+            is SummarizationState.Settings,
+            SummarizationState.ShakeConsentRequired,
+            SummarizationState.ShakeConsentWithDownloadRequired,
+            is SummarizationState.Summarizing,
+            SummarizationState.LearnMoreAboutCloudSupportedFeatures,
+            SummarizationState.SignInRequired,
+            -> {}
         }
     }
 }

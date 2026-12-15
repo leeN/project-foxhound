@@ -7,9 +7,9 @@
 
 #include <unordered_map>
 
+#include "mozilla/Mutex.h"
 #include "mozilla/gfx/FileHandleWrapper.h"
 #include "mozilla/layers/Fence.h"
-#include "mozilla/Mutex.h"
 
 struct ID3D11Device;
 struct ID3D11Fence;
@@ -75,7 +75,7 @@ class FenceD3D11 final : public Fence {
   FenceD3D11(const OwnsFence aOwnsFence, const RefPtr<ID3D11Device> aDevice,
              const RefPtr<ID3D11Fence> aSignalFence,
              const RefPtr<gfx::FileHandleWrapper>& aHandle);
-  virtual ~FenceD3D11();
+  virtual ~FenceD3D11() = default;
 
   uint64_t mFenceValue = 0;
 

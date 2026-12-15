@@ -5,8 +5,6 @@
  * Modifications Copyright SAP SE. 2019-2021.  All rights reserved.
  */
 
-#include "vm/Compartment-inl.h"
-
 #include "mozilla/MemoryReporting.h"
 
 #include <stddef.h>
@@ -32,6 +30,7 @@
 
 #include "gc/Marking-inl.h"
 #include "gc/WeakMap-inl.h"
+#include "vm/Compartment-inl.h"
 #include "vm/JSObject-inl.h"
 #include "vm/Realm-inl.h"
 #include "vm/StringType-inl.h"
@@ -181,7 +180,7 @@ bool Compartment::wrap(JSContext* cx, MutableHandleString strp) {
    * the atom as being in use by the new zone.
    */
   if (str->isAtom()) {
-    cx->markAtom(&str->asAtom());
+    cx->recordRef(&str->asAtom());
     return true;
   }
 
@@ -349,7 +348,7 @@ bool Compartment::getOrCreateWrapper(JSContext* cx, HandleObject existing,
     // took this path, for example if the object metadata callback stashes a
     // reference to it.
     if (wrapper->is<CrossCompartmentWrapperObject>()) {
-      NukeCrossCompartmentWrapper(cx, wrapper);
+      NukeRemovedCrossCompartmentWrapper(cx, wrapper);
     }
     return false;
   }

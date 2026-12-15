@@ -18,7 +18,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
     "resource:///modules/sessionstore/RecentlyClosedTabsAndWindowsMenuUtils.sys.mjs",
   Sanitizer: "resource:///modules/Sanitizer.sys.mjs",
   SessionStore: "resource:///modules/sessionstore/SessionStore.sys.mjs",
-  SharingUtils: "resource:///modules/SharingUtils.sys.mjs",
+  SharingUtils: "moz-src:///browser/components/sharing/SharingUtils.sys.mjs",
   ShortcutUtils: "resource://gre/modules/ShortcutUtils.sys.mjs",
 });
 
@@ -800,3 +800,12 @@ if (Services.prefs.getBoolPref("browser.tabs.groups.alternateMenu", false)) {
     l10nId: "toolbar-button-tab-groups",
   });
 }
+
+CustomizableWidgets.push({
+  id: "firefox-view-button",
+  l10nId: "toolbar-button-firefox-view-2",
+  onCreated(node) {
+    node.setAttribute("role", "button");
+    node.setAttribute("aria-pressed", "false");
+  },
+});

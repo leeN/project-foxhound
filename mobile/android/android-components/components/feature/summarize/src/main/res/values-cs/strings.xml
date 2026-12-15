@@ -51,6 +51,8 @@
   <string name="mozac_summarize_download_error_negative_button">Zrušit</string>
   <!-- Title for the error screen when page is too long to summarize -->
   <string name="mozac_summarize_content_too_long_error_title">Stránka je pro shrnutí příliš dlouhá</string>
+  <!-- Title for the error screen when the page content is behind a paywall -->
+  <string name="mozac_summarize_paywalled_content_error_title">Nelze vytvořit souhrn placeného obsahu</string>
   <!-- Title for the info error screen -->
   <string name="mozac_summarize_info_error_title">Shrnutí teď nelze provést</string>
   <!-- Generic fallback message for the info error screen -->
@@ -75,6 +77,10 @@
   <string name="mozac_summarize_settings_shake_to_summarize">Vytvořit souhrn zatřesením</string>
   <!-- Description for the shake to summarize toggle in settings -->
   <string name="mozac_summarize_settings_shake_to_summarize_description">Pro zobrazení souhrnu stránky zatřeste zařízením ze strany na stranu.</string>
+  <!-- Label for the shake sensitivity slider in settings -->
+  <string name="mozac_summarize_settings_shake_sensitivity">Citlivost na otřesy</string>
+  <!-- Description for the shake sensitivity slider in settings -->
+  <string name="mozac_summarize_settings_shake_sensitivity_description">Nastavte, jak silně je třeba zatřást, aby se spustilo shrnutí.</string>
   <!-- Low option label for the shake sensitivity slider in settings -->
   <string name="mozac_summarize_settings_shake_sensitivity_low">Nízká</string>
   <!-- Medium option label for the shake sensitivity slider in settings -->
@@ -91,4 +97,10 @@
   <string name="mozac_ai_controls_page_summary_description">Stránky a souhrny se nikdy neukládají.</string>
   <!-- Button text for the Error dismiss button on Shake to Summarize -->
   <string name="mozac_summarize_error_dissmiss">Zavřít</string>
+  <!-- Title for the Mozilla account sign-in screen, shown when summarization results in a connection failure. -->
+  <string name="mozac_summarize_fxa_sign_in_title">Přihlásit se a vytvořit souhrn</string>
+  <!-- Message on the sign-in screen, inviting the user to continue with an existing Mozilla account or create a new one -->
+  <string xmlns:ns0="http://schemas.android.com/tools" name="mozac_summarize_fxa_sign_in_message" ns0:ignore="BrandUsage">Chcete-li pokračovat, použijte svůj účet Mozilla, nebo si jej vytvořte a začněte.</string>
+  <!-- Label for the button that starts the sign-in flow -->
+  <string name="mozac_summarize_fxa_sign_in_button_positive">Přihlásit se</string>
 </resources>

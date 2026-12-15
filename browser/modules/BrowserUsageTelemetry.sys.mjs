@@ -67,6 +67,7 @@ const TELEMETRY_SUBSESSIONSPLIT_TOPIC =
 const DOMWINDOW_OPENED_TOPIC = "domwindowopened";
 const SESSION_STORE_SAVED_TAB_GROUPS_TOPIC =
   "sessionstore-saved-tab-groups-changed";
+const IDLE_DAILY_TOPIC = "idle-daily";
 
 export const MINIMUM_TAB_COUNT_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes, in ms
 
@@ -533,10 +534,10 @@ export let BrowserUsageTelemetry = {
     this._inited = true;
 
     Services.prefs.addObserver("browser.tabs.inTitlebar", this);
-    Services.prefs.addObserver("idle-daily", this);
+    Services.obs.addObserver(this, IDLE_DAILY_TOPIC, true);
 
     this._recordUITelemetry();
-    this._recordInitialPrefValues();
+    this._recordPrefValues();
     this.recordPinnedTabsCount();
 
     this._onTabsOpenedTask = new lazy.DeferredTask(
@@ -623,6 +624,7 @@ export let BrowserUsageTelemetry = {
     Services.obs.removeObserver(this, DOMWINDOW_OPENED_TOPIC);
     Services.obs.removeObserver(this, TELEMETRY_SUBSESSIONSPLIT_TOPIC);
     Services.obs.removeObserver(this, SESSION_STORE_SAVED_TAB_GROUPS_TOPIC);
+    Services.obs.removeObserver(this, IDLE_DAILY_TOPIC);
   },
 
   observe(subject, topic, data) {
@@ -636,6 +638,9 @@ export let BrowserUsageTelemetry = {
       case SESSION_STORE_SAVED_TAB_GROUPS_TOPIC:
         this._onSavedTabGroupsChange();
         break;
+      case IDLE_DAILY_TOPIC:
+        this._recordPrefValues();
+        break;
       case "nsPref:changed":
         switch (data) {
           case "browser.tabs.inTitlebar":
@@ -644,9 +649,6 @@ export let BrowserUsageTelemetry = {
               Services.appinfo.drawInTitlebar ? "off" : "on",
               "pref"
             );
-            break;
-          case "idle-daily":
-            this._recordInitialPrefValues();
             break;
         }
         break;
@@ -1274,11 +1276,13 @@ export let BrowserUsageTelemetry = {
   },
 
   /**
-   * Records the startup values of prefs that govern important browser behavior
-   * options.
+   * Records the current values of prefs that govern important browser behavior
+   * options. Runs at startup and again on each daily idle, so mid-session
+   * changes are picked up.
    */
-  _recordInitialPrefValues() {
+  _recordPrefValues() {
     this._recordOpenNextToActiveTabSettingValue();
+    this._recordNovaEnabledValue();
   },
 
   /**
@@ -1297,6 +1301,12 @@ export let BrowserUsageTelemetry = {
   _recordOpenNextToActiveTabSettingValue() {
     Glean.linkHandling.openNextToActiveTabSettingsEnabled.set(
       this._isOpenNextToActiveTabSettingEnabled()
+    );
+  },
+
+  _recordNovaEnabledValue() {
+    Glean.nova.enabled.set(
+      Services.prefs.getBoolPref("browser.nova.enabled", false)
     );
   },
 
@@ -1429,13 +1439,20 @@ export let BrowserUsageTelemetry = {
    */
   _onTabClosed(event) {
     const group = event.target?.group;
-    const isUserTriggered = event.detail?.isUserTriggered;
-    const source = event.detail?.telemetrySource;
+    const metricsContext = event.detail.metricsContext;
 
-    if (group && isUserTriggered) {
-      if (source == lazy.TabMetrics.METRIC_SOURCE.TAB_STRIP) {
+    if (group && metricsContext.isUserTriggered) {
+      if (
+        metricsContext.telemetrySource ==
+        lazy.TabMetrics.METRIC_SOURCE.TAB_STRIP
+      ) {
         Glean.tabgroup.tabInteractions.close_tabstrip.add();
-      } else if (source == lazy.TabMetrics.METRIC_SOURCE.TAB_OVERFLOW_MENU) {
+      } else if (
+        metricsContext.telemetrySource ==
+          lazy.TabMetrics.METRIC_SOURCE.TAB_MENU ||
+        metricsContext.telemetrySource ==
+          lazy.TabMetrics.METRIC_SOURCE.TAB_OVERFLOW_MENU
+      ) {
         Glean.tabgroup.tabInteractions.close_tabmenu.add();
       } else {
         Glean.tabgroup.tabInteractions.close_tab_other.add();
@@ -1478,7 +1495,7 @@ export let BrowserUsageTelemetry = {
     this.recordPinnedTabsCount(pinnedTabs);
     Glean.pinnedTabs.pin.record({
       layout: lazy.sidebarVerticalTabs ? "vertical" : "horizontal",
-      source: event.detail?.telemetrySource,
+      source: event.detail.metricsContext.telemetrySource,
     });
   },
 
@@ -1492,7 +1509,7 @@ export let BrowserUsageTelemetry = {
       layout: lazy.sidebarVerticalTabs
         ? lazy.TabMetrics.METRIC_TABS_LAYOUT.VERTICAL
         : lazy.TabMetrics.METRIC_TABS_LAYOUT.HORIZONTAL,
-      source: event.detail.telemetryUserCreateSource,
+      source: event.detail.metricsContext.telemetrySource,
       tabs: event.target.tabs.length,
     });
 
@@ -1500,14 +1517,14 @@ export let BrowserUsageTelemetry = {
   },
 
   _onTabGroupSave(event) {
-    const { isUserTriggered } = event.detail;
+    const { metricsContext } = event.detail;
 
     Glean.tabgroup.save.record({
-      user_triggered: isUserTriggered,
+      user_triggered: metricsContext.isUserTriggered,
       id: event.target.id,
     });
 
-    if (isUserTriggered) {
+    if (metricsContext.isUserTriggered) {
       Glean.tabgroup.groupInteractions.save.add(1);
     }
 
@@ -1523,13 +1540,16 @@ export let BrowserUsageTelemetry = {
    * @param {CustomEvent} event `TabGroupUngroup` event
    */
   _onTabGroupUngroup(event) {
-    const { isUserTriggered, telemetrySource } = event.detail;
-    if (isUserTriggered) {
-      Glean.tabgroup.ungroup.record({ source: telemetrySource });
+    const { metricsContext } = event.detail;
+    if (metricsContext.isUserTriggered) {
+      Glean.tabgroup.ungroup.record({ source: metricsContext.telemetrySource });
       // Only count explicit user actions (i.e. "Ungroup tabs" in the tab group
       // context menu) toward the total number of tab group ungroup interations.
       // This excludes implicit user actions, e.g. canceling tab group creation.
-      if (telemetrySource == lazy.TabMetrics.METRIC_SOURCE.TAB_GROUP_MENU) {
+      if (
+        metricsContext.telemetrySource ==
+        lazy.TabMetrics.METRIC_SOURCE.TAB_GROUP_MENU
+      ) {
         Glean.tabgroup.groupInteractions.ungroup.add(1);
       }
     }
@@ -1628,15 +1648,12 @@ export let BrowserUsageTelemetry = {
    * @param {CustomEvent} event
    */
   _onTabGroupRemoveRequested(event) {
-    let {
-      isUserTriggered = false,
-      telemetrySource = lazy.TabMetrics.METRIC_SOURCE.UNKNOWN,
-    } = event.detail;
+    let { metricsContext = lazy.TabMetrics.UNKNOWN_CONTEXT } = event.detail;
 
-    if (isUserTriggered) {
+    if (metricsContext.isUserTriggered) {
       Glean.tabgroup.delete.record({
         id: event.target.id,
-        source: telemetrySource,
+        source: metricsContext.telemetrySource,
       });
       Glean.tabgroup.groupInteractions.delete.add(1);
     }
@@ -1653,9 +1670,9 @@ export let BrowserUsageTelemetry = {
    * @param {CustomEvent} event
    */
   _onTabMove(event) {
-    let { isUserTriggered, telemetrySource } = event.detail;
+    let { metricsContext } = event.detail;
 
-    if (!isUserTriggered) {
+    if (!metricsContext.isUserTriggered) {
       return;
     }
 
@@ -1666,14 +1683,14 @@ export let BrowserUsageTelemetry = {
         : lazy.TabMetrics.METRIC_GROUP_TYPE.EXPANDED;
     }
 
-    let segmentKey = [telemetrySource, groupType].join(",");
+    let segmentKey = [metricsContext.telemetrySource, groupType].join(",");
 
     let tabMovementsRecord = this._tabMovementsBySegment.get(segmentKey);
     if (!tabMovementsRecord) {
       let deferredTask = new lazy.DeferredTask(() => {
         if (tabMovementsRecord.numberAddedToTabGroup) {
           Glean.tabgroup.addTab.record({
-            source: telemetrySource,
+            source: metricsContext.telemetrySource,
             tabs: tabMovementsRecord.numberAddedToTabGroup,
             layout: lazy.sidebarVerticalTabs
               ? lazy.TabMetrics.METRIC_TABS_LAYOUT.VERTICAL

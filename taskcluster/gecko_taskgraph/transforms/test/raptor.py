@@ -211,6 +211,7 @@ def handle_keyed_by(config, tests):
         "raptor.network-conditions",
         "limit-platforms",
         "fetches.fetch",
+        "fetches.toolchain",
         "max-run-time",
         "run-on-projects",
         "target",
@@ -600,17 +601,6 @@ def select_tasks_to_lambda(config, tasks):
             th["tier"] = max(th.get("tier", 1), 2)
         return task
 
-    def make_sp3_lt_copy(task):
-        lt_task = deepcopy(task)
-        lt_task["label"] = lt_task["label"].replace("-a55-", "-a55-lt-")
-        if "treeherder" in lt_task:
-            group, symbol = split_symbol(lt_task["treeherder"]["symbol"])
-            lt_task["treeherder"]["symbol"] = join_symbol(group, f"{symbol}-LT")
-            lt_task["treeherder"]["platform"] = lt_task["treeherder"][
-                "platform"
-            ].replace("-a55-", "-a55-lt-")
-        return redirect_to_lt(lt_task)
-
     for task in tasks:
         if not ("android" in task["label"] and "a55" in task["label"]):
             yield task
@@ -621,96 +611,302 @@ def select_tasks_to_lambda(config, tasks):
         if task["worker-type"] != "t-bitbar-gw-perf-a55":
             yield task
             continue
-        if "speedometer3" in task["label"]:
-            # Bug 2017152 - temporary: run SP3 on both BitBar and LT for comparison
-            # deepcopy must happen before yielding task, as downstream transforms
-            # mutate task["routes"] in-place.
-            # Copying after yield picks up those mutations.
-            lt_task = make_sp3_lt_copy(task)
-            yield task
-            yield lt_task
-        else:
-            yield redirect_to_lt(task)
+        yield redirect_to_lt(task)
 
 
 @transforms.add
 def add_simpleperf(config, tests):
-    is_native_profiling = config.params.get("try_task_config", {}).get(
-        "native-profiling", False
-    )
     app_packages = {
         "fenix": "org.mozilla.fenix",
         "geckoview": "org.mozilla.geckoview_example",
     }
+
+    def _setup_simpleperf_profiling(test):
+        extra_options = test.setdefault("mozharness", {}).setdefault(
+            "extra-options", []
+        )
+        extra_options.extend([
+            "--simpleperf",
+            "--browsertime-arg=androidSimpleperf=$MOZ_FETCHES_DIR/android-simpleperf",
+        ])
+        app_data_dir = (
+            f"/storage/emulated/0/Android/data/{app_packages[test.get('app')]}/files"
+        )
+        extra_options.extend([
+            "--setenv MOZ_USE_PERFORMANCE_MARKER_FILE=1",
+            f"--setenv MOZ_PERFORMANCE_MARKER_DIR={app_data_dir}",
+            f"--setenv PERF_SPEW_DIR={app_data_dir}",
+            "--setenv IONPERF=func",
+            "--setenv JIT_OPTION_onlyInlineSelfHosted=true",
+        ])
+
+        fetches = test.setdefault("fetches", {})
+        fetches.setdefault("build", []).append({
+            "artifact": "target.crashreporter-symbols.zip",
+            "extract": False,
+        })
+        toolchains = [
+            "linux64-android-simpleperf-linux-repack",
+            "linux64-samply",
+        ]
+        toolchain_fetches = fetches.setdefault("toolchain", [])
+        for toolchain in toolchains:
+            if toolchain not in toolchain_fetches:
+                toolchain_fetches.append(toolchain)
+
     for test in tests:
-        test_name = test.get("test-name", None)
         app = test.get("app")
-
-        def _setup_simpleperf_profiling(test):
-            extra_options = test.setdefault("mozharness", {}).setdefault(
-                "extra-options", []
+        if (
+            app in app_packages
+            and "speedometer3-mobile" in test.get("test-name", "")
+            and (
+                "no-fission"
+                not in (test.get("attributes", {}).get("unittest_variant") or "")
             )
-            extra_options.extend([
-                "--simpleperf",
-                "--browsertime-arg=androidSimpleperf=$MOZ_FETCHES_DIR/android-simpleperf",
-            ])
-            app_data_dir = f"/storage/emulated/0/Android/data/{app_packages[app]}/files"
-            extra_options.extend([
-                "--setenv MOZ_USE_PERFORMANCE_MARKER_FILE=1",
-                f"--setenv MOZ_PERFORMANCE_MARKER_DIR={app_data_dir}",
-                f"--setenv PERF_SPEW_DIR={app_data_dir}",
-                "--setenv IONPERF=func",
-                "--setenv JIT_OPTION_onlyInlineSelfHosted=true",
-            ])
+        ):
+            np_test = deepcopy(test)
+            np_test["test-name"] += "-native-profiling"
+            np_test["try-name"] += "-native-profiling"
+            _setup_simpleperf_profiling(np_test)
 
-            fetches = test.setdefault("fetches", {})
-            fetches.setdefault("build", []).append({
-                "artifact": "target.crashreporter-symbols.zip",
-                "extract": False,
-            })
-            toolchains = [
-                "linux64-android-simpleperf-linux-repack",
-                "linux64-samply",
-            ]
-            by_app = fetches.setdefault("toolchain", {}).setdefault("by-app", {})
-            default_toolchains = by_app.setdefault("default", [])
-            for toolchain in toolchains:
-                if toolchain not in default_toolchains:
-                    default_toolchains.append(toolchain)
-
-        if app in app_packages and "speedometer3-mobile" in test_name:
             # On autoland, run a copy of the Speedometer 3 a55 Fenix task
             # with native (Simpleperf) profiling
 
             is_autoland_job = (
-                config.params["project"] == "autoland"
-                and app == "fenix"
+                app == "fenix"
                 and "a55" in test.get("test-platform", "")
                 and test["attributes"].get("shippable", False)
-                and "no-fission"
-                not in (test.get("attributes", {}).get("unittest_variant") or "")
             )
 
             if is_autoland_job:
-                # Modify a duplicate test
-                autoland_test = deepcopy(test)
-                autoland_test["run-on-projects"] = ["autoland-only"]
-                autoland_test["test-name"] += "-native-profiling"
-                autoland_test["try-name"] += "-native-profiling"
-                _setup_simpleperf_profiling(autoland_test)
-                yield autoland_test
-            elif is_native_profiling:
-                # Modify the test in-place
-                _setup_simpleperf_profiling(test)
+                np_test["run-on-projects"] = ["autoland-only"]
+            else:
+                np_test["run-on-projects"] = []
+
+            yield np_test
 
         yield test
 
 
 @transforms.add
-def handle_simpleperf_symbol(config, tests):
+def add_etw_profile(config, tests):
+
+    def _setup_etw_profiling(test):
+
+        extra_options = test.setdefault("mozharness", {}).setdefault(
+            "extra-options", []
+        )
+
+        extra_options.extend([
+            "--etw-profile",
+            "--setenv ETW_ENABLED=1",
+            "--setenv JIT_OPTION_enableICFramePointers=true",
+            "--setenv JIT_OPTION_onlyInlineSelfHosted=true",
+            "--setenv JIT_OPTION_emitInterpreterEntryTrampoline=true",
+        ])
+
+        if test.get("app") in ["chrome", "custom-car"]:
+            extra_options.extend([
+                "--browsertime-arg=chrome.args=--enable-features=EnableEtwExports",
+                "--browsertime-arg=chrome.args=--enable-benchmarking",
+                "--browsertime-arg=chrome.args=--js-flags=--perf-prof",
+                "--browsertime-arg=chrome.args=--js-flags=--enable-etw-stack-walking",
+                "--browsertime-arg=chrome.args=--js-flags=--interpreted-frames-native-stack",
+                "--browsertime-arg=chrome.args=--js-flags=--no-turbo-inlining",
+                "--browsertime-arg=chrome.args=--js-flags=--no-compact-code-space",
+            ])
+
+        if "speedometer3" in test.get("test-name", ""):
+            test["max-run-time"] = 4200  # seconds
+            if "--extra-profiler-run" in extra_options:
+                extra_options.remove("--extra-profiler-run")
+
+        fetches = test.setdefault("fetches", {})
+
+        toolchain_fetches = fetches.setdefault("toolchain", [])
+        for toolchain in ("win64-samply", "profiler-node-tools"):
+            if toolchain not in toolchain_fetches:
+                toolchain_fetches.append(toolchain)
+
+        if not is_external_browser(test["app"]):
+            fetches.setdefault("build", []).append({
+                "artifact": "target.crashreporter-symbols.zip",
+                "extract": False,
+            })
+
+    for test in tests:
+        if "win" in test.get("test-platform", "") and "speedometer3" in test.get(
+            "test-name", ""
+        ):
+            np_test = deepcopy(test)
+            np_test["test-name"] += "-native-profiling"
+            np_test["try-name"] += "-native-profiling"
+            _setup_etw_profiling(np_test)
+
+            run_on_projects = test.get("run-on-projects", [])
+            if "autoland" in run_on_projects or "trunk" in run_on_projects:
+                # On Autoland, run duplicates of the following Windows tasks with native profiling:
+                # - Sp3 on Firefox Windows 11 24H2 Shippable (trunk)
+                # - Sp3 on Firefox Windows 11 24H2 Ref HW Shippable (trunk)
+                # - Sp3 on Firefox Windows 11 24H2 NightlyAsRelease (autoland)
+                np_test["run-on-projects"] = ["autoland-only"]
+            else:
+                np_test["run-on-projects"] = []
+
+            yield np_test
+
+        yield test
+
+
+@transforms.add
+def add_samply_profile(config, tests):
+    def _setup_samply_profiling(test):
+        extra_options = test.setdefault("mozharness", {}).setdefault(
+            "extra-options", []
+        )
+
+        if "speedometer3" in test.get("test-name", ""):
+            test["max-run-time"] = 4200  # seconds
+            if "--extra-profiler-run" in extra_options:
+                extra_options.remove("--extra-profiler-run")
+
+        extra_options.extend([
+            "--samply-profile",
+        ])
+
+        fetches = test.setdefault("fetches", {})
+        toolchain = fetches.setdefault("toolchain", [])
+
+        if "macos" in test.get("test-platform", ""):
+            if "aarch64" in test.get("test-platform", ""):
+                toolchains = [
+                    "macosx64-aarch64-clang",
+                    "macosx64-sdk-toolchain",
+                    "macosx64-aarch64-samply",
+                    "profiler-node-tools",
+                ]
+            else:
+                toolchains = [
+                    "macosx64-clang",
+                    "macosx64-sdk-toolchain",
+                    "macosx64-samply",
+                    "profiler-node-tools",
+                ]
+
+            for tool in toolchains:
+                if tool not in toolchain:
+                    toolchain.append(tool)
+
+        fetches.setdefault("build", []).append({
+            "artifact": "target.crashreporter-symbols.zip",
+            "extract": False,
+        })
+
+    for test in tests:
+        if (
+            "speedometer3" in test.get("test-name", "")
+            and "macos" in test.get("test-platform", "")
+            and test.get("app") in ["firefox"]
+        ):
+            np_test = deepcopy(test)
+            np_test["test-name"] += "-native-profiling"
+            np_test["try-name"] += "-native-profiling"
+            _setup_samply_profiling(np_test)
+
+            run_on_projects = test.get("run-on-projects", [])
+            if "autoland" in run_on_projects or "trunk" in run_on_projects:
+                # On Autoland, run duplicates of the following macOS tasks with native profiling:
+                # - Sp3 on Firefox macOS x86_64 Shippable base variant (trunk)
+                # - Sp3 on Firefox macOS AArch64 Shippable  base variant (trunk)
+                # - Sp3 on Firefox macOS x86_64 NightlyAsRelease base variant (autoland)
+                np_test["run-on-projects"] = ["autoland-only"]
+            else:
+                np_test["run-on-projects"] = []
+
+            yield np_test
+
+        yield test
+
+
+@transforms.add
+def add_perf_profile(config, tests):
+    def _setup_perf_profiling(test):
+        extra_options = test.setdefault("mozharness", {}).setdefault(
+            "extra-options", []
+        )
+
+        if "speedometer3" in test.get("test-name", ""):
+            test["max-run-time"] = 4200  # seconds
+            if "--extra-profiler-run" in extra_options:
+                extra_options.remove("--extra-profiler-run")
+
+        extra_options.extend([
+            "--perf-profile",
+        ])
+
+        fetches = test.setdefault("fetches", {})
+        toolchain = fetches.setdefault("toolchain", [])
+
+        if "linux" in test.get("test-platform", ""):
+            toolchains = ["linux64-samply", "profiler-node-tools"]
+            for tool in toolchains:
+                if tool not in toolchain:
+                    toolchain.append(tool)
+
+        fetches.setdefault("build", []).append({
+            "artifact": "target.crashreporter-symbols.zip",
+            "extract": False,
+        })
+
+    for test in tests:
+        if (
+            "speedometer3" in test.get("test-name", "")
+            and "linux" in test.get("test-platform", "")
+            and test.get("app") == "firefox"
+        ):
+            np_test = deepcopy(test)
+            np_test["test-name"] += "-native-profiling"
+            np_test["try-name"] += "-native-profiling"
+            _setup_perf_profiling(np_test)
+
+            run_on_projects = test.get("run-on-projects", [])
+            if "autoland" in run_on_projects or "trunk" in run_on_projects:
+                # On Autoland, run duplicates of the following Linux tasks with native profiling:
+                # - Sp3 on Firefox Linux Shippable base variant (trunk)
+                # - Sp3 on Firefox Linux NightlyAsRelease base variant (autoland)
+                np_test["run-on-projects"] = ["autoland-only"]
+            else:
+                np_test["run-on-projects"] = []
+
+            yield np_test
+
+        yield test
+
+
+@transforms.add
+def handle_native_profiling_symbol(config, tests):
     for test in tests:
         extra_options = test.get("mozharness", {}).get("extra-options", [])
-        if "--simpleperf" in extra_options:
+
+        native_profiling_args = [
+            "--simpleperf",
+            "--etw-profile",
+            "--samply-profile",
+            "--perf-profile",
+        ]
+
+        if any(arg in extra_options for arg in native_profiling_args):
             group, symbol = split_symbol(test["treeherder-symbol"])
             test["treeherder-symbol"] = join_symbol(group, f"{symbol}-p")
         yield test
+
+
+@task_transforms.add
+def setup_native_profiling_autoland_retriggers(config, tasks):
+    for task in tasks:
+        if config.params["project"] == "autoland":
+            attrs = task.setdefault("attributes", {})
+            raptor_try_name = attrs.get("raptor_try_name", "")
+            if "native-profiling" in raptor_try_name and "task_duplicates" in attrs:
+                attrs["task_duplicates"] = 1
+        yield task

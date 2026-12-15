@@ -464,7 +464,7 @@ nsresult HTMLEditor::ComputeTargetRanges(
     AutoClonedSelectionRangeArray& aRangesToDelete) const {
   MOZ_ASSERT(IsEditActionDataAvailable());
 
-  Element* editingHost = ComputeEditingHost();
+  RefPtr<Element> editingHost = ComputeEditingHost();
   if (!editingHost) {
     aRangesToDelete.RemoveAllRanges();
     return NS_ERROR_EDITOR_NO_EDITABLE_RANGE;
@@ -524,7 +524,7 @@ Result<EditActionResult, nsresult> HTMLEditor::HandleDeleteSelection(
   MOZ_ASSERT(aStripWrappers == nsIEditor::eStrip ||
              aStripWrappers == nsIEditor::eNoStrip);
 
-  if (RefPtr<EditContext> editContext = GetEditContext()) {
+  if (RefPtr editContext = GetEditActionEditContext()) {
     MOZ_ASSERT(
         GetTopLevelEditSubAction() == EditSubAction::eDeleteSelectedContent,
         "Should not reach here if deletion is for preparing to insert text.");
@@ -541,7 +541,7 @@ Result<EditActionResult, nsresult> HTMLEditor::HandleDeleteSelection(
       if (NS_WARN_IF(Destroyed())) {
         return Err(NS_ERROR_EDITOR_DESTROYED);
       }
-      if (editContext != GetEditContext()) {
+      if (EditContextChangedSinceStartOfEditAction()) {
         // textupdate handler deactivated this EditContext
         return Err(NS_ERROR_EDITOR_UNEXPECTED_DOM_TREE);
       }
@@ -556,7 +556,7 @@ Result<EditActionResult, nsresult> HTMLEditor::HandleDeleteSelection(
     if (NS_WARN_IF(Destroyed())) {
       return Err(NS_ERROR_EDITOR_DESTROYED);
     }
-    if (NS_WARN_IF(editContext != GetEditContext())) {
+    if (EditContextChangedSinceStartOfEditAction()) {
       // EditContext was deactivated by reflow
       return Err(NS_ERROR_FAILURE);
     }
@@ -576,20 +576,43 @@ Result<EditActionResult, nsresult> HTMLEditor::HandleDeleteSelection(
     nsresult rv = deleteHandler.ComputeRangesToDelete(
         *this, aDirectionAndAmount, rangeArray, *textContainer);
     NS_ENSURE_SUCCESS(rv, Err(rv));
+    if (rangeArray.Ranges().IsEmpty()) {
+      // Deletion was cancelled by AutoCaretBidiLevelManager
+      return EditActionResult::HandledResult();
+    }
     EditorDOMPoint deletionStart =
         rangeArray.GetFirstRangeStartPoint<EditorDOMPoint>();
     EditorDOMPoint deletionEnd =
         rangeArray.GetFirstRangeEndPoint<EditorDOMPoint>();
     MOZ_ASSERT(deletionStart.GetContainer() == text);
     MOZ_ASSERT(deletionEnd.GetContainer() == text);
+    RefPtr<nsFrameSelection> frameSelection = GetEditableFrameSelection();
+    AutoCaretBidiLevelManager bidiLevelManager(*this, aDirectionAndAmount,
+                                               *editContext);
     editContext->UpdateTextAndFireEvent(deletionStart.Offset(),
                                         deletionEnd.Offset(), u""_ns);
     if (NS_WARN_IF(Destroyed())) {
       return Err(NS_ERROR_EDITOR_DESTROYED);
     }
-    if (editContext != GetEditContext()) {
+    if (EditContextChangedSinceStartOfEditAction()) {
       // textupdate handler deactivated this EditContext
       return Err(NS_ERROR_EDITOR_UNEXPECTED_DOM_TREE);
+    }
+
+    // Set caret association according to whether this is a forward or backward
+    // deletion, so that the caret moves to the position of the deleted text in
+    // BiDi cases.
+    // However, we don't want to do this if the textupdate handler
+    // changed the text next to the caret, since then this may not be a simple
+    // deletion.
+    if (frameSelection &&
+        !editContext->WasTextNextToCaretChangedByTextUpdateHandler()) {
+      bidiLevelManager.MaybeUpdateCaretBidiLevel(*this);
+      frameSelection->SetHint(DirectionIsBackspace(aDirectionAndAmount)
+                                  ? CaretAssociationHint::Before
+                                  : CaretAssociationHint::After);
+      // Otherwise DeleteSelectionAsSubAction will overwrite this.
+      TopLevelEditSubActionDataRef().mDidExplicitlySetInterLine = true;
     }
     return EditActionResult::HandledResult();
   }
@@ -1908,6 +1931,9 @@ HTMLEditor::AutoDeleteRangesHandler::HandleDeleteTextAroundCollapsedRanges(
         "HTMLEditor::DeleteTextAndNormalizeSurroundingWhiteSpaces() failed");
     return caretPointOrError;
   }
+  // Remember that we did a ranged delete for the benefit of
+  // OnEndHandlingTopLevelEditSubActionInternal().
+  aHTMLEditor.TopLevelEditSubActionDataRef().mDidDeleteNonCollapsedRange = true;
   if (!needsToPutPaddingBRForLastEmptyLine) {
     return caretPointOrError;
   }
@@ -3338,7 +3364,8 @@ HTMLEditor::AutoDeleteRangesHandler::HandleDeleteNonCollapsedRanges(
     MOZ_ASSERT(aRangesToDelete.IsFirstRangeEditable(aEditingHost));
   }
 
-  // Remember that we did a ranged delete for the benefit of AfterEditInner().
+  // Remember that we did a ranged delete for the benefit of
+  // OnEndHandlingTopLevelEditSubActionInternal().
   aHTMLEditor.TopLevelEditSubActionDataRef().mDidDeleteNonCollapsedRange = true;
 
   // Figure out if the endpoints are in nodes that can be merged.  Adjust

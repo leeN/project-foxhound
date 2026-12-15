@@ -227,6 +227,9 @@ class ChromeUtils {
   static already_AddRefed<Promise> RequestProcInfo(GlobalObject& aGlobal,
                                                    ErrorResult& aRv);
 
+  static already_AddRefed<Promise> RequestXDGActivationToken(
+      GlobalObject& aGlobal, ErrorResult& aRv);
+
   static uint64_t GetCurrentProcessMemoryUsage(GlobalObject& aGlobal,
                                                ErrorResult& aRv);
   static uint64_t GetCpuTimeSinceProcessStart(GlobalObject& aGlobal,
@@ -371,6 +374,13 @@ class ChromeUtils {
                                       const PredictRemoteTypeOptions& aOptions,
                                       nsACString& aRemoteType,
                                       ErrorResult& aRv);
+
+  static bool IsBlobURLValid(GlobalObject& aGlobal, nsIPrincipal* aPrincipal,
+                             const nsACString& aURIString);
+
+  static void ValidateServiceWorkerScope(GlobalObject&,
+                                         nsIPrincipal* aPrincipal,
+                                         nsIURI* aScopeURI, ErrorResult& aRv);
 
 #ifdef MOZ_WMF_CDM
   static already_AddRefed<Promise> GetWMFContentDecryptionModuleInformation(

@@ -10,6 +10,7 @@
 // where is the = operator? need to ensure taint propogation
 
 #include "nsTString.h"
+
 #include "nsString.h"
 #include "prdtoa.h"
 

@@ -67,6 +67,7 @@ rtc_library("call_interfaces") {
     "../api/units:time_delta",
     "../api/units:timestamp",
     "../api/video:video_stream_encoder",
+    "../api/video/timing:video_jitter_timing_factory",
     "../modules/async_audio_processing",
     "../modules/congestion_controller/rtp:congestion_controller_feedback_stats",
     "../modules/rtp_rtcp",
@@ -78,6 +79,7 @@ rtc_library("call_interfaces") {
     "../rtc_base/network:sent_packet",
     "../system_wrappers",
     "../video/config:encoder_config",
+    "//third_party/abseil-cpp/absl/base:nullability",
     "//third_party/abseil-cpp/absl/functional:any_invocable",
     "//third_party/abseil-cpp/absl/strings",
     "//third_party/abseil-cpp/absl/strings:string_view",
@@ -116,9 +118,11 @@ rtc_library("rtp_interfaces") {
     "../api:scoped_refptr",
     "../api/crypto:options",
     "../api/environment",
+    "../api/task_queue",
     "../api/transport:bandwidth_estimation_settings",
     "../api/transport:bitrate_settings",
     "../api/transport:network_control",
+    "../api/units:data_size",
     "../api/units:time_delta",
     "../api/units:timestamp",
     "../common_video:frame_counts",
@@ -145,8 +149,11 @@ rtc_library("rtp_receiver") {
   ]
   deps = [
     ":rtp_interfaces",
+    "../api:scoped_refptr",
     "../api:sequence_checker",
     "../api/environment",
+    "../api/task_queue",
+    "../api/task_queue:pending_task_safety_flag",
     "../logging:rtc_event_rtp_rtcp",
     "../modules/rtp_rtcp",
     "../modules/rtp_rtcp:rtp_rtcp_format",
@@ -157,6 +164,7 @@ rtc_library("rtp_receiver") {
     "../rtc_base/containers:flat_map",
     "../rtc_base/containers:flat_set",
     "../rtc_base/system:no_unique_address",
+    "//third_party/abseil-cpp/absl/base:nullability",
     "//third_party/abseil-cpp/absl/strings:string_view",
   ]
 }
@@ -178,6 +186,7 @@ rtc_library("rtp_sender") {
     "../api:fec_controller_api",
     "../api:field_trials_view",
     "../api:frame_transformer_interface",
+    "../api:rtp_header_extension_id",
     "../api:rtp_headers",
     "../api:rtp_packet_sender",
     "../api:rtp_parameters",
@@ -319,6 +328,8 @@ rtc_library("call") {
     "../api/units:time_delta",
     "../api/units:timestamp",
     "../api/video:video_stream_encoder",
+    "../api/video/timing:video_jitter_timing_factory",
+    "../api/video/timing:video_jitter_timing_interface",
     "../audio",
     "../logging:rtc_event_audio",
     "../logging:rtc_event_rtp_rtcp",
@@ -340,6 +351,7 @@ rtc_library("call") {
     "../rtc_base:stringutils",
     "../rtc_base:threading",
     "../rtc_base:timeutils",
+    "../rtc_base/containers:flat_set",
     "../rtc_base/experiments:field_trial_parser",
     "../rtc_base/network:sent_packet",
     "../rtc_base/system:no_unique_address",
@@ -350,6 +362,7 @@ rtc_library("call") {
     "../video:decode_synchronizer",
     "../video/config:encoder_config",
     "adaptation:resource_adaptation",
+    "//third_party/abseil-cpp/absl/base:nullability",
     "//third_party/abseil-cpp/absl/functional:bind_front",
     "//third_party/abseil-cpp/absl/strings:string_view",
   ]
@@ -362,10 +375,13 @@ rtc_library("payload_type_picker") {
   ]
   deps = [
     ":payload_type",
+    "../api:field_trials_view",
     "../api:payload_type",
     "../api:rtc_error",
+    "../api:rtp_header_extension_id",
     "../api:rtp_parameters",
     "../api/audio_codecs:audio_codecs_api",
+    "../api/environment",
     "../media:codec",
     "../media:media_constants",
     "../rtc_base:checks",
@@ -373,6 +389,7 @@ rtc_library("payload_type_picker") {
     "../rtc_base:stringutils",
     "../rtc_base/containers:flat_map",
     "../rtc_base/containers:flat_set",
+    "../system_wrappers:metrics",
     "//third_party/abseil-cpp/absl/strings",
   ]
 }
@@ -382,6 +399,7 @@ rtc_source_set("payload_type") {
   deps = [
     "../api:payload_type",
     "../api:rtc_error",
+    "../api:rtp_header_extension_id",
     "../api:rtp_parameters",
     "../media:codec",
     "//third_party/abseil-cpp/absl/strings:string_view",
@@ -455,7 +473,8 @@ rtc_library("video_receive_stream_api") {
 }
 
 rtc_library("simulated_network") {
-  # TODO(bugs.webrtc.org/14525): Remove target and directly depend on test/network:simulated_network.
+  # TODO(bugs.webrtc.org/14525): Remove target and directly depend on
+  # test/network:simulated_network.
   sources = [ "simulated_network.h" ]
   deps = [ "../test/network:simulated_network" ]
 }
@@ -526,6 +545,7 @@ if (rtc_include_tests) {
         "../api:mock_frame_transformer",
         "../api:mock_video_codec_factory",
         "../api:payload_type",
+        "../api:rtp_header_extension_id",
         "../api:rtp_headers",
         "../api:rtp_parameters",
         "../api:scoped_refptr",
@@ -535,7 +555,6 @@ if (rtc_include_tests) {
         "../api/audio_codecs:audio_codecs_api",
         "../api/crypto:options",
         "../api/environment",
-        "../api/environment:environment_factory",
         "../api/rtc_event_log",
         "../api/test/network_emulation",
         "../api/test/video:function_video_factory",
@@ -624,6 +643,7 @@ if (rtc_include_tests) {
         "../api/audio_codecs:audio_codecs_api",
         "../api/environment",
         "../api/rtc_event_log",
+        "../api/task_queue",
         "../api/test/video:function_video_factory",
         "../api/units:time_delta",
         "../api/units:timestamp",
@@ -654,13 +674,15 @@ if (rtc_include_tests) {
       deps = [
         ":call",
         ":call_interfaces",
+        ":rtp_interfaces",
         ":rtp_receiver",
         "../api:rtp_headers",
+        "../api:scoped_refptr",
         "../api:transport_api",
-        "../api/environment:environment_factory",
         "../logging:mocks",
         "../modules/rtp_rtcp:mock_rtp_rtcp",
         "../modules/rtp_rtcp:rtp_rtcp_format",
+        "../test:create_test_environment",
         "../test:mock_transport",
         "../test:run_loop",
         "../test:test_support",
@@ -674,10 +696,16 @@ if (rtc_include_tests) {
         ":call_interfaces",
         ":payload_type",
         ":payload_type_picker",
+        "../api:field_trials",
         "../api:payload_type",
+        "../api:rtc_error",
+        "../api:rtp_header_extension_id",
+        "../api:rtp_parameters",
+        "../api/environment",
         "../api/video_codecs:video_codecs_api",
         "../media:codec",
         "../media:media_constants",
+        "../test:create_test_environment",
         "../test:test_support",
         "//third_party/abseil-cpp/absl/strings",
       ]
@@ -714,6 +742,7 @@ if (rtc_include_tests) {
         ":call_interfaces",
         ":mock_rtp_interfaces",
         ":rtp_receiver",
+        "../api:rtp_header_extension_id",
         "../modules/rtp_rtcp:rtp_rtcp_format",
         "../rtc_base:checks",
         "../rtc_base:safe_conversions",
@@ -778,12 +807,12 @@ if (rtc_include_tests) {
         "../api:frame_transformer_interface",
         "../api:make_ref_counted",
         "../api:mock_frame_transformer",
+        "../api:rtp_header_extension_id",
         "../api:rtp_parameters",
         "../api:scoped_refptr",
         "../api:transport_api",
         "../api/crypto:options",
         "../api/environment",
-        "../api/environment:environment_factory",
         "../api/test/network_emulation",
         "../api/transport:bitrate_settings",
         "../api/transport/rtp:dependency_descriptor",
@@ -806,6 +835,7 @@ if (rtc_include_tests) {
         "../rtc_base:buffer",
         "../rtc_base:checks",
         "../rtc_base:rate_limiter",
+        "../test:create_test_environment",
         "../test:create_test_field_trials",
         "../test:mock_transport",
         "../test:test_support",
@@ -824,6 +854,7 @@ if (rtc_include_tests) {
         ":call_interfaces",
         ":mock_rtp_interfaces",
         ":rtp_receiver",
+        "../api:rtp_header_extension_id",
         "../api/environment",
         "../api/rtc_event_log",
         "../api/units:timestamp",
@@ -869,6 +900,7 @@ if (rtc_include_tests) {
         "../api:field_trials_view",
         "../api:make_ref_counted",
         "../api:rtc_event_log_output_file",
+        "../api:rtp_header_extension_id",
         "../api:rtp_parameters",
         "../api:scoped_refptr",
         "../api:sequence_checker",
@@ -940,6 +972,7 @@ if (rtc_include_tests) {
       "../api/transport:bandwidth_estimation_settings",
       "../api/transport:bitrate_settings",
       "../api/transport:network_control",
+      "../api/units:data_size",
       "../api/units:timestamp",
       "../modules/congestion_controller/rtp:congestion_controller_feedback_stats",
       "../modules/pacing",
@@ -994,8 +1027,12 @@ if (rtc_include_tests) {
       ":payload_type_picker",
       "../api:payload_type",
       "../api:rtc_error",
+      "../api:rtp_header_extension_id",
       "../api:rtp_parameters",
       "../media:codec",
+      "../rtc_base:checks",
+      "../rtc_base/containers:flat_map",
+      "//third_party/abseil-cpp/absl/strings",
       "//third_party/abseil-cpp/absl/strings:string_view",
     ]
   }
@@ -1006,6 +1043,7 @@ if (rtc_include_tests) {
     sources = [ "fake_network_pipe_unittest.cc" ]
     deps = [
       ":fake_network",
+      "../api:rtp_header_extension_id",
       "../api:simulated_network_api",
       "../api/units:data_rate",
       "../api/units:time_delta",

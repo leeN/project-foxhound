@@ -41,6 +41,7 @@
 #include "api/task_queue/pending_task_safety_flag.h"
 #include "api/task_queue/task_queue_base.h"
 #include "api/video/video_bitrate_allocator_factory.h"
+#include "media/base/codec.h"
 #include "media/base/media_channel.h"
 #include "media/base/media_config.h"
 #include "media/base/media_engine.h"
@@ -110,7 +111,9 @@ class RtpTransceiver : public RtpTransceiverInterface {
                  MediaType media_type,
                  ConnectionContext* context,
                  CodecLookupHelper* codec_lookup_helper,
-                 LegacyStatsCollectorInterface* legacy_stats);
+                 LegacyStatsCollectorInterface* legacy_stats,
+                 const AudioOptions& audio_options,
+                 const VideoOptions& video_options);
   // Construct a Unified Plan-style RtpTransceiver with the given sender and
   // receiver. The media type will be derived from the media types of the sender
   // and receiver. The sender and receiver should have the same media type.
@@ -123,7 +126,9 @@ class RtpTransceiver : public RtpTransceiverInterface {
       ConnectionContext* context,
       CodecLookupHelper* codec_lookup_helper,
       std::vector<RtpHeaderExtensionCapability> HeaderExtensionsToNegotiate,
-      absl::AnyInvocable<void()> on_negotiation_needed);
+      absl::AnyInvocable<void()> on_negotiation_needed,
+      const AudioOptions& audio_options,
+      const VideoOptions& video_options);
   RtpTransceiver(
       const Environment& env,
       Call* call,
@@ -145,7 +150,6 @@ class RtpTransceiver : public RtpTransceiverInterface {
       std::vector<RtpHeaderExtensionCapability> header_extensions_to_negotiate,
       bool simulcast_rejected,
       const std::vector<SimulcastLayer>& initial_simulcast_layers,
-      ScopedOperationsBatcher& worker_tasks,
       absl::AnyInvocable<void()> on_negotiation_needed);
   ~RtpTransceiver() override;
 
@@ -164,8 +168,6 @@ class RtpTransceiver : public RtpTransceiverInterface {
       const MediaConfig& media_config,
       bool srtp_required,
       CryptoOptions crypto_options,
-      const AudioOptions& audio_options,
-      const VideoOptions& video_options,
       VideoBitrateAllocatorFactory* video_bitrate_allocator_factory,
       absl::AnyInvocable<RtpTransportInternal*() &&> transport_lookup,
       ScopedOperationsBatcher& worker_tasks,
@@ -357,7 +359,7 @@ class RtpTransceiver : public RtpTransceiverInterface {
   std::optional<RtpTransceiverDirection> fired_direction() const override;
   // Records the user's intent to use Sframe and fires negotiation needed.
   // Triggered by the sender/receiver when
-  // CreateSframeEncrypterOrError/CreateSframeDecrypterOrError is called.
+  // CreateSframeEncryptorOrError/CreateSframeDecryptorOrError is called.
   // Returns an error if Sframe has already been locked to false by a
   // completed negotiation.
   RTCError TryToEnableSframe();
@@ -399,8 +401,7 @@ class RtpTransceiver : public RtpTransceiverInterface {
 
   // Wrappers for ChannelInterface
   bool HasChannel() const {
-    // Accessed from multiple threads.
-    // See https://issues.webrtc.org/475126742
+    RTC_DCHECK_RUN_ON(thread_);
     return channel_ != nullptr;
   }
 
@@ -437,11 +438,17 @@ class RtpTransceiver : public RtpTransceiverInterface {
   VoiceMediaReceiveChannelInterface* voice_media_receive_channel();
 
  private:
-  MediaEngineInterface* media_engine() RTC_RUN_ON(context()->worker_thread());
+  VoiceChannelFactoryInterface* voice_channel_factory() const {
+    return context_->voice_channel_factory();
+  }
+  VideoChannelFactoryInterface* video_channel_factory() const {
+    return context_->video_channel_factory();
+  }
   ConnectionContext* context() const { return context_; }
   CodecVendor& codec_vendor() {
     return *codec_lookup_helper_->GetCodecVendor();
   }
+  std::vector<Codec> GetSendCodecs();
   void OnFirstPacketReceived(uint32_t ssrc);
   void OnPacketReceived(uint32_t ssrc,
                         scoped_refptr<PendingTaskSafetyFlag> safety)
@@ -469,6 +476,8 @@ class RtpTransceiver : public RtpTransceiverInterface {
 
   VideoMediaSendChannelInterface::EncoderSwitchRequestCallback
   GetEncoderSwitchRequestCallback();
+
+  absl::AnyInvocable<void()> GetParametersChangedCallback();
 
   RTCError UpdateCodecPreferencesCaches(
       const std::vector<RtpCodecCapability>& codecs);
@@ -547,8 +556,6 @@ class RtpTransceiver : public RtpTransceiverInterface {
   // because all access on the network thread is within an invoke()
   // from thread_.
   std::unique_ptr<ChannelInterface> channel_ = nullptr;
-  std::unique_ptr<ConnectionContext::MediaEngineReference> media_engine_ref_
-      RTC_GUARDED_BY(context()->worker_thread());
   ConnectionContext* const context_;
   CodecLookupHelper* const codec_lookup_helper_;
   LegacyStatsCollectorInterface* const legacy_stats_;
@@ -570,6 +577,8 @@ class RtpTransceiver : public RtpTransceiverInterface {
   absl::AnyInvocable<void()> on_negotiation_needed_;
   std::unique_ptr<MediaSendChannelInterface> owned_send_channel_;
   std::unique_ptr<MediaReceiveChannelInterface> owned_receive_channel_;
+  const AudioOptions audio_options_;
+  const VideoOptions video_options_;
 };
 
 BEGIN_PRIMARY_PROXY_MAP(RtpTransceiver)

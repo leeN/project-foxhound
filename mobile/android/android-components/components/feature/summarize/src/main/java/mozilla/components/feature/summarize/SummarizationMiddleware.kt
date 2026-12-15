@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.launch
@@ -26,8 +27,14 @@ import kotlin.time.Duration.Companion.seconds
 
 const val TAG = "SummarizationMiddleware"
 
-/** The initial middleware for the summarization feature */
+/**
+ * The initial middleware for the summarization feature.
+ *
+ * @property llmProvider The cloud provider used to source a summarization [Llm]. A token is renewed
+ * by preparing the provider when it does not already hold a usable one.
+ */
 class SummarizationMiddleware(
+    private val isPageLoadingFlow: Flow<Boolean>,
     private val settings: SummarizationSettings,
     private val llmProvider: CloudLlmProvider,
     private val contentProvider: ContentProvider,
@@ -45,8 +52,18 @@ class SummarizationMiddleware(
             is ViewAppeared -> scope.launch {
                 if (needsShakeConsent(store.state)) {
                     store.dispatch(ShakeConsentRequested)
+                } else if (isPageLoadingFlow.first()) {
+                    store.dispatch(PageLoadStarted)
+                    try {
+                        withTimeout(PAGE_LOADING_TIMEOUT) {
+                            isPageLoadingFlow.first { !it }
+                            store.dispatch(PageLoadCompleted)
+                        }
+                    } catch (e: TimeoutCancellationException) {
+                        store.dispatch(SummarizationFailed(e))
+                    }
                 } else {
-                    observeCloudLlmProvider(store, llmProvider)
+                    observeCloudLlmProvider(store)
                 }
             }
             OffDeviceSummarizationShakeConsentAction.CancelClicked -> scope.launch {
@@ -54,10 +71,7 @@ class SummarizationMiddleware(
             }
             OffDeviceSummarizationShakeConsentAction.AllowClicked -> scope.launch {
                 settings.setHasConsentedToShake(true)
-                observeCloudLlmProvider(store, llmProvider)
-            }
-            LlmProviderAction.ProviderAvailable -> scope.launch {
-                llmProvider.prepare()
+                observeCloudLlmProvider(store)
             }
             is LlmProviderAction.ProviderInitialized -> scope.launch {
                 observePrompt(store, action.llm)
@@ -65,6 +79,37 @@ class SummarizationMiddleware(
             is SummarizationFailed -> scope.launch {
                 errorReporter.report(TAG, action.exception)
             }
+            is PageLoadCompleted -> scope.launch {
+                observeCloudLlmProvider(store)
+            }
+
+            is ContentExtracted,
+            DownloadConsentAction.AllowClicked,
+            DownloadConsentAction.CancelClicked,
+            DownloadConsentAction.LearnMoreClicked,
+            DownloadErrorAction.CancelClicked,
+            DownloadErrorAction.LearnMoreClicked,
+            DownloadErrorAction.TryAgainClicked,
+            DownloadInProgressAction.CancelClicked,
+            ErrorAction.ErrorDismissed,
+            ErrorAction.LearnMoreClicked,
+            OffDeviceSummarizationShakeConsentAction.LearnMoreClicked,
+            OnDeviceSummarizationShakeConsentAction.AllowClicked,
+            OnDeviceSummarizationShakeConsentAction.CancelClicked,
+            OnDeviceSummarizationShakeConsentAction.LearnMoreClicked,
+            is LlmProviderAction.SignInRequired,
+            PageLoadStarted,
+            is ReceivedParsedDocument,
+            SettingsBackClicked,
+            SettingsClicked,
+            ShakeConsentRequested,
+            SignInSummarizationContentAction.DismissClicked,
+            SignInSummarizationContentAction.LearnMoreClicked,
+            SignInSummarizationContentAction.SignInClicked,
+            SummarizationCompleted,
+            is SummarizationRequested,
+            is ViewDismissed,
+            -> Unit
         }
 
         next(action)
@@ -95,10 +140,12 @@ class SummarizationMiddleware(
         }
     }
 
-    private suspend fun observeCloudLlmProvider(
-        store: SummarizationStore,
-        llmProvider: CloudLlmProvider,
-    ) = llmProvider.fetchLlm.collect { store.dispatch(it) }
+    private suspend fun observeCloudLlmProvider(store: SummarizationStore) {
+        if (llmProvider.state.value !is CloudLlmProvider.State.Ready) {
+            llmProvider.prepare()
+        }
+        llmProvider.fetchLlm.collect { store.dispatch(it) }
+    }
 
     private suspend fun needsShakeConsent(state: SummarizationState): Boolean =
         state is SummarizationState.Inert &&
@@ -107,5 +154,6 @@ class SummarizationMiddleware(
 
     private companion object {
         val SUMMARIZE_TIMEOUT = 60.seconds
+        val PAGE_LOADING_TIMEOUT = 60.seconds
     }
 }

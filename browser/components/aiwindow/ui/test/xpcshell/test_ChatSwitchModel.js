@@ -13,17 +13,17 @@ const { _setLoadPromptForTesting } = ChromeUtils.importESModule(
   "moz-src:///browser/components/aiwindow/ui/modules/ChatConversation.sys.mjs"
 );
 
-add_task(async function test_ChatConversation_updateSystemPromptForModel() {
+add_task(async function test_ChatConversation_loadSystemPrompt() {
   _setLoadPromptForTesting(async () => "Updated system prompt");
   registerCleanupFunction(() => _setLoadPromptForTesting(null));
 
   const conversation = new ChatConversation({});
-  conversation.addSystemMessage(
-    SYSTEM_PROMPT_TYPE.TEXT,
-    "Initial system prompt"
-  );
+  conversation.setSystemMessage({
+    type: SYSTEM_PROMPT_TYPE.TEXT,
+    body: "Initial system prompt",
+  });
 
-  await conversation.updateSystemPromptForModel("1");
+  await conversation.loadSystemPrompt({ modelChoiceIdOverride: "1" });
 
   const systemMessage = conversation.messages.find(
     message =>
@@ -38,7 +38,7 @@ add_task(async function test_ChatConversation_updateSystemPromptForModel() {
 });
 
 add_task(
-  async function test_ChatConversation_updateSystemPromptForModel_preserves_messages() {
+  async function test_ChatConversation_loadSystemPrompt_preserves_messages() {
     _setLoadPromptForTesting(async () => "Updated system prompt");
 
     const conversation = new ChatConversation({});
@@ -48,15 +48,15 @@ add_task(
       { role: MESSAGE_ROLE.USER, body: "How are you?" },
     ];
 
-    conversation.addSystemMessage(
-      SYSTEM_PROMPT_TYPE.TEXT,
-      "Original system prompt"
-    );
+    conversation.setSystemMessage({
+      type: SYSTEM_PROMPT_TYPE.TEXT,
+      body: "Original system prompt",
+    });
     conversation.addUserMessage(mockMessages[0].body, null);
     conversation.addAssistantMessage("text", mockMessages[1].body);
     conversation.addUserMessage(mockMessages[2].body, null);
 
-    await conversation.updateSystemPromptForModel("1");
+    await conversation.loadSystemPrompt({ modelChoiceIdOverride: "1" });
 
     const nonSystemMessages = conversation.messages.filter(
       message => message.role !== MESSAGE_ROLE.SYSTEM

@@ -12,7 +12,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   TelemetryReportingPolicy:
     "resource://gre/modules/TelemetryReportingPolicy.sys.mjs",
   UrlbarPrefs: "moz-src:///browser/components/urlbar/UrlbarPrefs.sys.mjs",
-  UrlbarUtils: "moz-src:///browser/components/urlbar/UrlbarUtils.sys.mjs",
+  UrlbarShared: "chrome://browser/content/urlbar/UrlbarShared.mjs",
 });
 
 // See the `QuickSuggest.SETTINGS_UI` jsdoc below.
@@ -353,7 +353,7 @@ class _QuickSuggest {
 
   get logger() {
     if (!this._logger) {
-      this._logger = lazy.UrlbarUtils.getLogger({ prefix: "QuickSuggest" });
+      this._logger = lazy.UrlbarShared.getLogger({ prefix: "QuickSuggest" });
     }
     return this._logger;
   }
@@ -771,14 +771,14 @@ class _QuickSuggest {
    * @param {object} options
    * @param {Array} options.tokens
    *   It is compatible to UrlbarQueryContext.tokens.
-   * @param {Values<typeof lazy.UrlbarUtils.HIGHLIGHT>} [options.highlightType]
+   * @param {Values<typeof lazy.lazy.UrlbarShared.HIGHLIGHT>} [options.highlightType]
    * @param {string} [options.fullKeyword]
    *   Full keyword if there is.
    * @param {string} options.title
    *   Suggestion title.
    * @returns {object} { value, highlights }
    *   The value will be used for title.
-   *   The highlights will be created by UrlbarUtils.getTokenMatches().
+   *   The highlights will be created by UrlbarShared.getTokenMatches().
    */
   getFullKeywordTitleAndHighlights({
     tokens,
@@ -789,7 +789,7 @@ class _QuickSuggest {
     return {
       value: fullKeyword ? `${fullKeyword} — ${title}` : title,
       highlights: fullKeyword
-        ? lazy.UrlbarUtils.getTokenMatches(tokens, fullKeyword, highlightType)
+        ? lazy.UrlbarShared.getTokenMatches(tokens, fullKeyword, highlightType)
         : [],
     };
   }

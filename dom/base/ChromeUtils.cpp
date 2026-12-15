@@ -5,6 +5,7 @@
 #include "ChromeUtils.h"
 
 #include "JSOracleParent.h"
+#include "NonSharedGlobalSyncModuleLoaderScope.h"
 #include "ThirdPartyUtil.h"
 #include "VsyncSource.h"
 #include "WrapperFactory.h"
@@ -42,6 +43,7 @@
 #include "mozilla/SpinEventLoopUntil.h"
 #include "mozilla/TimeStamp.h"
 #include "mozilla/WheelHandlingHelper.h"
+#include "mozilla/dom/BlobURLProtocolHandler.h"
 #include "mozilla/dom/ContentParent.h"
 #include "mozilla/dom/IdleDeadline.h"
 #include "mozilla/dom/InProcessParent.h"
@@ -53,6 +55,7 @@
 #include "mozilla/dom/Promise.h"
 #include "mozilla/dom/Record.h"
 #include "mozilla/dom/ReportingHeader.h"
+#include "mozilla/dom/ServiceWorkerUtils.h"
 #include "mozilla/dom/SharedScriptCache.h"
 #include "mozilla/dom/UnionTypes.h"
 #include "mozilla/dom/WindowBinding.h"  // For IdleRequestCallback/Options
@@ -98,6 +101,10 @@
 
 #ifdef MOZ_WIDGET_ANDROID
 #  include "mozilla/java/GeckoAppShellWrappers.h"
+#endif
+
+#ifdef MOZ_WAYLAND
+#  include "mozilla/WidgetUtilsGtk.h"
 #endif
 
 namespace mozilla::dom {
@@ -2209,6 +2216,31 @@ already_AddRefed<Promise> ChromeUtils::RequestProcInfo(GlobalObject& aGlobal,
 }
 
 /* static */
+already_AddRefed<Promise> ChromeUtils::RequestXDGActivationToken(
+    GlobalObject& aGlobal, ErrorResult& aRv) {
+  nsCOMPtr<nsIGlobalObject> global = do_QueryInterface(aGlobal.GetAsSupports());
+  MOZ_ASSERT(global);
+
+  RefPtr<Promise> promise = Promise::Create(global, aRv);
+  if (aRv.Failed()) {
+    return nullptr;
+  }
+
+#ifdef MOZ_WAYLAND
+  if (RefPtr tokenPromise = widget::RequestWaylandFocusPromise()) {
+    tokenPromise->Then(
+        GetCurrentSerialEventTarget(), __func__,
+        [promise](const nsCString& aToken) { promise->MaybeResolve(aToken); },
+        [promise](bool) { promise->MaybeResolve(JS::NullHandleValue); });
+    return promise.forget();
+  }
+#endif
+
+  promise->MaybeResolve(JS::NullHandleValue);
+  return promise.forget();
+}
+
+/* static */
 uint64_t ChromeUtils::GetCurrentProcessMemoryUsage(GlobalObject& aGlobal,
                                                    ErrorResult& aRv) {
   uint64_t retVal = 0;
@@ -3044,6 +3076,19 @@ void ChromeUtils::PredictRemoteTypeForURI(
   }
 
   PredictRemoteTypeForURI(aGlobal, preferredURI, newOptions, aRemoteType, aRv);
+}
+
+bool ChromeUtils::IsBlobURLValid(GlobalObject& aGlobal,
+                                 nsIPrincipal* aPrincipal,
+                                 const nsACString& aURIString) {
+  return BlobURLProtocolHandler::IsBlobURLValid(aPrincipal, aURIString);
+}
+
+void ChromeUtils::ValidateServiceWorkerScope(GlobalObject&,
+                                             nsIPrincipal* aPrincipal,
+                                             nsIURI* aScopeURI,
+                                             ErrorResult& aRv) {
+  ServiceWorkerScopeIsValid(aPrincipal, aScopeURI, aRv);
 }
 
 }  // namespace mozilla::dom

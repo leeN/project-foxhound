@@ -773,6 +773,16 @@ partial namespace ChromeUtils {
   Promise<ParentProcInfoDictionary> requestProcInfo();
 
   /**
+   * Requests an XDG activation token from the Wayland compositor.
+   * See: https://wayland.app/protocols/xdg-activation-v1
+   *
+   * Resolves with null on non-Wayland platforms, or when no token could be
+   * obtained.
+   */
+  [NewObject]
+  Promise<UTF8String?> requestXDGActivationToken();
+
+  /**
    * For testing purpose.
    */
   [ChromeOnly]
@@ -982,6 +992,14 @@ partial namespace ChromeUtils {
   [Throws]
   UTF8String? predictRemoteTypeForURI(UTF8String uriString,
                                       optional PredictRemoteTypeOptions options = {});
+
+  boolean isBlobURLValid(Principal principal, UTF8String uriString);
+
+  /*
+   * Validates the given service worker scope and throws an exception when invalid.
+   */
+  [Throws]
+  undefined validateServiceWorkerScope(Principal principal, URI uri);
 };
 
 /*

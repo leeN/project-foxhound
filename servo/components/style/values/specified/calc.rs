@@ -7,18 +7,21 @@
 //! [calc]: https://drafts.csswg.org/css-values/#calc-notation
 
 use crate::color::parsing::ChannelKeyword;
+use crate::color::AbsoluteColor;
 use crate::derives::*;
 use crate::parser::{Parse, ParserContext};
-use crate::typed_om::{ToTyped, TypedValue};
+use crate::typed_om::{NumericBaseType, NumericType, ToTyped, TypedValue};
 use crate::values::computed::{self, ToComputedValue};
 use crate::values::generics::calc::{
-    self as generic, CalcNodeLeaf, CalcUnits, GenericAnchorFunctionFallback, MinMaxOp, ModRemOp,
-    PositivePercentageBasis, RoundingStrategy, SimplificationResult, SortKey,
+    self as generic, CalcNodeLeaf, CalcType, GenericAnchorFunctionFallback,
+    GenericCalcPercentageLeaf, MinMaxOp, ModRemOp, ProgressClampingMode, RoundingStrategy,
+    SimplificationResult, SortKey,
 };
 use crate::values::generics::length::GenericAnchorSizeFunction;
 use crate::values::generics::position::{
     AnchorSideKeyword, GenericAnchorFunction, GenericAnchorSide, TreeScoped,
 };
+use crate::values::generics::Optional;
 use crate::values::specified::length::NoCalcLength;
 use crate::values::specified::{
     NoCalcAngle, NoCalcNumber, NoCalcPercentage, NoCalcResolution, NoCalcTime, TreeCountingFunction,
@@ -29,8 +32,8 @@ use debug_unreachable::debug_unreachable;
 use smallvec::SmallVec;
 use std::cmp;
 use std::convert::AsRef;
-use strum::{EnumIter, IntoEnumIterator};
-use strum_macros::AsRefStr;
+use strum::IntoEnumIterator;
+use strum_macros::{AsRefStr, EnumIter};
 use style_traits::values::specified::AllowedNumericType;
 use style_traits::{ParseError, SpecifiedValueInfo, StyleParseErrorKind};
 use thin_vec::ThinVec;
@@ -81,9 +84,13 @@ pub enum MathFunction {
     Abs,
     /// `sign()`: https://drafts.csswg.org/css-values-4/#funcdef-sign
     Sign,
+    /// `progress()`: https://drafts.csswg.org/css-values-5/#funcdef-progress
+    Progress,
     /// `sibling-count()`: https://drafts.csswg.org/css-values-5/#funcdef-sibling-count
+    #[strum(serialize = "sibling-count")]
     SiblingCount,
     /// `sibling-index()`: https://drafts.csswg.org/css-values-5/#funcdef-sibling-index
+    #[strum(serialize = "sibling-index")]
     SiblingIndex,
 }
 
@@ -93,6 +100,9 @@ impl MathFunction {
         return MathFunction::iter();
     }
 }
+
+/// The value of a percentage leaf node that contains an associated percent hint.
+pub type CalcPercentageLeaf = GenericCalcPercentageLeaf<NoCalcPercentage>;
 
 /// A leaf node inside a `Calc` expression's AST.
 #[derive(Clone, Debug, MallocSizeOf, PartialEq, ToCss, ToShmem)]
@@ -109,7 +119,7 @@ pub enum Leaf {
     /// A component of a color.
     ColorComponent(ChannelKeyword),
     /// `<percentage>`
-    Percentage(NoCalcPercentage),
+    Percentage(CalcPercentageLeaf),
     /// `<number>`
     Number(NoCalcNumber),
     /// A tree-counting function.
@@ -118,15 +128,63 @@ pub enum Leaf {
 
 impl ToTyped for Leaf {
     fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
-        // XXX Only supporting Length, Number, Percentage, Angle and Time for
-        // now
+        // XXX Only supporting Length, Number, Percentage, Angle and Time for now
         match *self {
             Self::Length(ref l) => l.to_typed(dest),
             Self::Number(n) => n.to_typed(dest),
-            Self::Percentage(p) => p.to_typed(dest),
+            Self::Percentage(ref p) => p.to_typed(dest),
             Self::Angle(ref a) => a.to_typed(dest),
             Self::Time(t) => t.to_typed(dest),
             _ => Err(()),
+        }
+    }
+}
+
+impl Leaf {
+    /// Computes this leaf against the given context (if any), substituting color
+    /// channel references with the matching channel of `origin_color` when it is
+    /// provided. If no origin color is available, channel references are kept
+    /// symbolic so they can be resolved later.
+    pub fn to_computed_value(
+        &self,
+        context: Option<&computed::Context>,
+        origin_color: Option<&AbsoluteColor>,
+    ) -> Self {
+        match self {
+            Self::Length(l) => {
+                let px = match context {
+                    Some(context) => Ok(l.to_computed_value(context).px()),
+                    None => l.to_computed_pixel_length_without_context(),
+                };
+                match px {
+                    Ok(px) => Self::Length(NoCalcLength::from_px(px)),
+                    Err(()) => self.clone(),
+                }
+            },
+            Self::TreeCountingFunction(f) => match context {
+                Some(context) => {
+                    Self::Number(NoCalcNumber::new(f.to_computed_value(context) as f32))
+                },
+                None => self.clone(),
+            },
+            Self::ColorComponent(channel_keyword) => match origin_color {
+                Some(origin_color) => {
+                    match origin_color.get_component_by_channel_keyword(*channel_keyword) {
+                        Ok(value) => Self::Number(NoCalcNumber::new(value.unwrap_or(0.0))),
+                        // The channel is not valid for this color; keep it
+                        // symbolic, which makes resolution fail later.
+                        Err(()) => self.clone(),
+                    }
+                },
+                None => self.clone(),
+            },
+            // The remaining leaves are already absolute (and thus
+            // context-independent).
+            Self::Angle(..)
+            | Self::Time(..)
+            | Self::Resolution(..)
+            | Self::Percentage(..)
+            | Self::Number(..) => self.clone(),
         }
     }
 }
@@ -168,10 +226,8 @@ impl CalcNumeric {
         context: &computed::Context,
         leaf_to_f32: impl FnOnce(Result<Leaf, ()>) -> f32,
     ) -> f32 {
-        let result = self
-            .node
-            .resolve_computed(Some(context), |leaf| Ok(leaf.clone()));
-        self.clamping_mode.clamp(leaf_to_f32(result))
+        let result = self.node.to_computed_value(Some(context), None);
+        self.clamping_mode.clamp(leaf_to_f32(result.resolve()))
     }
 
     /// Gets this calc expression as a number
@@ -185,7 +241,7 @@ impl CalcNumeric {
     /// Gets this calc expression as a percentage
     pub fn as_percentage(&self) -> Option<NoCalcPercentage> {
         match self.node.resolve() {
-            Ok(Leaf::Percentage(p)) => Some(p),
+            Ok(Leaf::Percentage(p)) => Some(p.value),
             _ => None,
         }
     }
@@ -238,7 +294,7 @@ bitflags! {
     /// Additional functions within math functions that are permitted to be parsed depending on
     /// the context of parsing (e.g. Parsing `inset` allows use of `anchor()` within `calc()`).
     #[derive(Clone, Copy, PartialEq, Eq)]
-    struct AdditionalFunctions: u8 {
+    pub struct AdditionalFunctions: u8 {
         /// `anchor()` function.
         const ANCHOR = 1 << 0;
         /// `anchor-size()` function.
@@ -246,59 +302,79 @@ bitflags! {
     }
 }
 
+/// Dictates whether percentages are allowed in the calculation that
+/// is parsed using this context, and whether such percentages have a
+/// known "percent hint" (the type that they will eventually resolve to).
+/// https://drafts.csswg.org/css-values-4/#calc-context
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum PercentageContext {
+    /// Percentages are not allowed in this calculation context.
+    NotAllowed,
+    /// Percentages are allowed with the given pecent hint information.
+    Allowed(Optional<NumericBaseType>),
+}
+
+#[allow(missing_docs)]
+impl PercentageContext {
+    pub fn not_allowed() -> Self {
+        Self::NotAllowed
+    }
+
+    pub fn allowed() -> Self {
+        Self::Allowed(Optional::None)
+    }
+
+    pub fn allowed_with_hint(hint: NumericBaseType) -> Self {
+        Self::Allowed(Optional::Some(hint))
+    }
+}
+
 /// What is allowed to be parsed for math functions within in this context?
 #[derive(Clone, Copy)]
 pub struct CalcParseFlags {
-    /// Units allowed to be parsed.
-    units: CalcUnits,
+    /// Whether percentages are allowed in this context, and what numeric type they are relative
+    /// to. Used both to control parsing as well as to type check calculation trees.
+    pub percentage_context: PercentageContext,
     /// Which relative color components, if any, are allowed.
     pub color_components: ChannelKeyword,
     /// Additional functions allowed to be parsed in this context.
-    additional_functions: AdditionalFunctions,
+    pub additional_functions: AdditionalFunctions,
     /// Whether or not in place operations should be performed. Normally, we aggressive
     /// simplify via in-place operations, but it is disabled for generating a trace of steps.
-    in_place_operations: CalcNodeParseInPlaceOperations,
+    pub in_place_operations: CalcNodeParseInPlaceOperations,
 }
 
 impl CalcParseFlags {
-    /// Allow only specified units to be parsed, without any additional functions
-    pub fn new(units: CalcUnits) -> Self {
+    /// Builds parse flags with the given percentage calculation context.
+    pub fn new(percentage_context: PercentageContext) -> Self {
         Self {
-            units,
+            percentage_context,
+            ..Default::default()
+        }
+    }
+}
+
+impl Default for CalcParseFlags {
+    fn default() -> Self {
+        Self {
+            percentage_context: PercentageContext::not_allowed(),
             color_components: ChannelKeyword::empty(),
             additional_functions: AdditionalFunctions::empty(),
             in_place_operations: CalcNodeParseInPlaceOperations::Yes,
         }
     }
-
-    /// Add new units to the allowed units to be parsed.
-    fn new_including(mut self, units: CalcUnits) -> Self {
-        self.units |= units;
-        self
-    }
-
-    /// Prevents in place operations to be performed
-    pub fn new_without_in_place_operations(mut self) -> Self {
-        self.in_place_operations = CalcNodeParseInPlaceOperations::No;
-        self
-    }
-
-    /// Should given unit be allowed to parse?
-    fn includes(&self, unit: CalcUnits) -> bool {
-        self.units.intersects(unit)
-    }
 }
 
 impl generic::CalcNodeLeaf for Leaf {
-    fn unit(&self) -> CalcUnits {
+    fn numeric_type(&self) -> NumericType {
         match self {
-            Leaf::Length(_) => CalcUnits::LENGTH,
-            Leaf::Angle(_) => CalcUnits::ANGLE,
-            Leaf::Time(_) => CalcUnits::TIME,
-            Leaf::Resolution(_) => CalcUnits::RESOLUTION,
-            Leaf::Percentage(_) => CalcUnits::PERCENTAGE,
+            Leaf::Length(_) => NumericType::length(),
+            Leaf::Angle(_) => NumericType::angle(),
+            Leaf::Time(_) => NumericType::time(),
+            Leaf::Resolution(_) => NumericType::resolution(),
+            Leaf::Percentage(p) => p.numeric_type(),
             Leaf::ColorComponent(_) | Leaf::Number(_) | Leaf::TreeCountingFunction(_) => {
-                CalcUnits::empty()
+                NumericType::number()
             },
         }
     }
@@ -307,6 +383,24 @@ impl generic::CalcNodeLeaf for Leaf {
         Some(match *self {
             Self::Length(ref l) => l.unitless_value(),
             Self::Percentage(ref p) => p.get(),
+            Self::Number(ref n) => n.value(),
+            Self::Resolution(ref r) => r.dppx(),
+            Self::Angle(ref a) => a.degrees(),
+            Self::Time(ref t) => t.seconds(),
+            Self::ColorComponent(_) | Self::TreeCountingFunction(_) => return None,
+        })
+    }
+
+    fn canonical_value(&self) -> Option<f32> {
+        Some(match *self {
+            Self::Length(ref l) => l.to_px_if_absolute()?,
+            Self::Percentage(ref p) => match p.hint {
+                // Percentages that are relative to some other value (indicated by a
+                // percent hint other than "percent") cannot yet resolve to a numeric
+                // value, as the percentage's basis is not available.
+                Optional::Some(NumericBaseType::Percent) => p.get(),
+                _ => return None,
+            },
             Self::Number(ref n) => n.value(),
             Self::Resolution(ref r) => r.dppx(),
             Self::Angle(ref a) => a.degrees(),
@@ -349,6 +443,13 @@ impl generic::CalcNodeLeaf for Leaf {
         }
     }
 
+    fn as_percentage(&self) -> Option<(f32, Optional<NumericBaseType>)> {
+        match *self {
+            Self::Percentage(p) => Some((p.get(), p.hint)),
+            _ => None,
+        }
+    }
+
     fn as_angle_radians(&self) -> Option<f32> {
         if let Self::Angle(ref a) = *self {
             Some(a.radians())
@@ -365,14 +466,28 @@ impl generic::CalcNodeLeaf for Leaf {
         Self::Number(NoCalcNumber::new(value))
     }
 
-    fn compare(&self, other: &Self, basis: PositivePercentageBasis) -> Option<cmp::Ordering> {
+    fn new_from_typed_value(value: f32, numeric_type: NumericType) -> Result<Self, ()> {
+        let calc_type = numeric_type.as_calc_type()?;
+        let percent_hint = numeric_type.percent_hint();
+        Ok(match calc_type {
+            CalcType::Number => Self::new_number(value),
+            CalcType::Length => Self::Length(NoCalcLength::from_px(value)),
+            CalcType::Angle => Self::Angle(NoCalcAngle::from_degrees(value)),
+            CalcType::Time => Self::Time(NoCalcTime::from_seconds(value)),
+            CalcType::Resolution => Self::Resolution(NoCalcResolution::from_dppx(value)),
+            CalcType::Percentage => Self::Percentage(CalcPercentageLeaf::new(value, percent_hint)),
+        })
+    }
+
+    fn compare(&self, other: &Self) -> Option<cmp::Ordering> {
         use self::Leaf::*;
 
         if std::mem::discriminant(self) != std::mem::discriminant(other) {
             return None;
         }
 
-        if matches!(self, Percentage(..)) && matches!(basis, PositivePercentageBasis::Unknown) {
+        // Percentages that resolve against some other basis value cannot be meaningfully compared.
+        if matches!(self, Percentage(p) if p.hint != Optional::Some(NumericBaseType::Percent)) {
             return None;
         }
 
@@ -481,7 +596,7 @@ impl generic::CalcNodeLeaf for Leaf {
                 *one = NoCalcNumber::new(one.value() + other.value());
             },
             (&mut Percentage(ref mut one), &Percentage(ref other)) => {
-                *one = NoCalcPercentage::new(one.get() + other.get());
+                *one = CalcPercentageLeaf::new(one.get() + other.get(), one.combined_hint(other));
             },
             (&mut Angle(ref mut one), &Angle(ref other)) => {
                 *one = NoCalcAngle::from_degrees(one.degrees() + other.degrees());
@@ -568,11 +683,11 @@ impl generic::CalcNodeLeaf for Leaf {
                     other.value(),
                 ))));
             },
-            (&Percentage(one), &Percentage(other)) => {
-                return Ok(Leaf::Percentage(NoCalcPercentage::new(op(
-                    one.get(),
-                    other.get(),
-                ))));
+            (&Percentage(ref one), &Percentage(ref other)) => {
+                return Ok(Leaf::Percentage(CalcPercentageLeaf::new(
+                    op(one.get(), other.get()),
+                    one.combined_hint(other),
+                )));
             },
             (&Angle(ref one), &Angle(ref other)) => {
                 return Ok(Leaf::Angle(NoCalcAngle::from_degrees(op(
@@ -625,7 +740,7 @@ impl generic::CalcNodeLeaf for Leaf {
             Leaf::Angle(one) => *one = NoCalcAngle::from_degrees(op(one.degrees())),
             Leaf::Time(one) => *one = NoCalcTime::from_seconds(op(one.seconds())),
             Leaf::Resolution(one) => *one = NoCalcResolution::from_dppx(op(one.dppx())),
-            Leaf::Percentage(one) => *one = NoCalcPercentage::new(op(one.get())),
+            Leaf::Percentage(one) => *one = CalcPercentageLeaf::new(op(one.get()), one.hint),
             Leaf::Number(one) => *one = NoCalcNumber::new(op(one.value())),
             Leaf::ColorComponent(..) | Leaf::TreeCountingFunction(..) => return Err(()),
         })
@@ -656,7 +771,9 @@ impl GenericAnchorSide<Box<CalcNode>> {
         Ok(Self::Percentage(Box::new(CalcNode::parse_argument(
             context,
             input,
-            CalcParseFlags::new(CalcUnits::PERCENTAGE),
+            CalcParseFlags::new(PercentageContext::allowed_with_hint(
+                NumericBaseType::Percent,
+            )),
         )?)))
     }
 }
@@ -680,9 +797,10 @@ fn parse_anchor_function_fallback<'i, 't>(
                 NoCalcLength::parse_dimension_with_context(context, value, unit)
                     .map_err(|_| i.new_custom_error(StyleParseErrorKind::UnspecifiedError))?,
             ),
-            &Token::Percentage { unit_value, .. } => {
-                Leaf::Percentage(NoCalcPercentage::new(unit_value))
-            },
+            &Token::Percentage { unit_value, .. } => Leaf::Percentage(CalcPercentageLeaf::new(
+                unit_value,
+                Optional::Some(NumericBaseType::Length),
+            )),
             _ => return Err(i.new_custom_error(StyleParseErrorKind::UnspecifiedError)),
         }))
     }) {
@@ -692,10 +810,9 @@ fn parse_anchor_function_fallback<'i, 't>(
         context,
         input,
         CalcParseFlags {
-            units: CalcUnits::LENGTH_PERCENTAGE,
-            color_components: ChannelKeyword::empty(),
             additional_functions,
-            in_place_operations: CalcNodeParseInPlaceOperations::Yes,
+            percentage_context: PercentageContext::allowed_with_hint(NumericBaseType::Length),
+            ..Default::default()
         },
     )?
     .into_length_or_percentage(AllowedNumericType::All)
@@ -711,9 +828,6 @@ impl GenericAnchorFunction<Box<CalcNode>, Box<GenericAnchorFunctionFallback<Leaf
         additional_functions: AdditionalFunctions,
         input: &mut Parser<'i, 't>,
     ) -> Result<Self, ParseError<'i>> {
-        if !static_prefs::pref!("layout.css.anchor-positioning.enabled") {
-            return Err(input.new_custom_error(StyleParseErrorKind::UnspecifiedError));
-        }
         input.parse_nested_block(|i| {
             let target_element = i.try_parse(|i| DashedIdent::parse(context, i)).ok();
             let side = GenericAnchorSide::parse_in_calc(context, i)?;
@@ -744,9 +858,6 @@ impl GenericAnchorSizeFunction<Box<GenericAnchorFunctionFallback<Leaf>>> {
         context: &ParserContext,
         input: &mut Parser<'i, 't>,
     ) -> Result<Self, ParseError<'i>> {
-        if !static_prefs::pref!("layout.css.anchor-positioning.enabled") {
-            return Err(input.new_custom_error(StyleParseErrorKind::UnspecifiedError));
-        }
         GenericAnchorSizeFunction::parse_inner(context, input, |i| {
             parse_anchor_function_fallback(context, AdditionalFunctions::ANCHOR_SIZE, i)
         })
@@ -788,32 +899,31 @@ impl CalcNode {
             &Token::Dimension {
                 value, ref unit, ..
             } => {
-                if flags.includes(CalcUnits::LENGTH) {
-                    if let Ok(l) = NoCalcLength::parse_dimension_with_context(context, value, unit)
-                    {
-                        return Ok(CalcNode::Leaf(Leaf::Length(l)));
-                    }
+                if let Ok(l) = NoCalcLength::parse_dimension_with_context(context, value, unit) {
+                    return Ok(CalcNode::Leaf(Leaf::Length(l)));
                 }
-                if flags.includes(CalcUnits::ANGLE) {
-                    if let Ok(a) = NoCalcAngle::parse_dimension(value, unit) {
-                        return Ok(CalcNode::Leaf(Leaf::Angle(a)));
-                    }
+                if let Ok(a) = NoCalcAngle::parse_dimension(value, unit) {
+                    return Ok(CalcNode::Leaf(Leaf::Angle(a)));
                 }
-                if flags.includes(CalcUnits::TIME) {
-                    if let Ok(t) = NoCalcTime::parse_dimension(value, unit) {
-                        return Ok(CalcNode::Leaf(Leaf::Time(t)));
-                    }
+                if let Ok(t) = NoCalcTime::parse_dimension(value, unit) {
+                    return Ok(CalcNode::Leaf(Leaf::Time(t)));
                 }
-                if flags.includes(CalcUnits::RESOLUTION) {
-                    if let Ok(t) = NoCalcResolution::parse_dimension(value, unit) {
-                        return Ok(CalcNode::Leaf(Leaf::Resolution(t)));
-                    }
+                if let Ok(t) = NoCalcResolution::parse_dimension(value, unit) {
+                    return Ok(CalcNode::Leaf(Leaf::Resolution(t)));
                 }
                 return Err(location.new_custom_error(StyleParseErrorKind::UnspecifiedError));
             },
-            &Token::Percentage { unit_value, .. } if flags.includes(CalcUnits::PERCENTAGE) => Ok(
-                CalcNode::Leaf(Leaf::Percentage(NoCalcPercentage::new(unit_value))),
-            ),
+            &Token::Percentage { unit_value, .. } => {
+                let hint = match flags.percentage_context {
+                    PercentageContext::NotAllowed => {
+                        return Err(location.new_custom_error(StyleParseErrorKind::UnspecifiedError))
+                    },
+                    PercentageContext::Allowed(hint) => hint,
+                };
+                Ok(CalcNode::Leaf(Leaf::Percentage(CalcPercentageLeaf::new(
+                    unit_value, hint,
+                ))))
+            },
             &Token::ParenthesisBlock => {
                 input.parse_nested_block(|input| CalcNode::parse_argument(context, input, flags))
             },
@@ -874,6 +984,34 @@ impl CalcNode {
         flags: CalcParseFlags,
     ) -> Result<Self, ParseError<'i>> {
         input.parse_nested_block(|input| {
+            fn consistent_type(a: &CalcNode, b: &CalcNode) -> Result<CalcType, ()> {
+                let a_ty = a.numeric_type()?;
+                let b_ty = b.numeric_type()?;
+                NumericType::add_two_types(&a_ty, &b_ty).and_then(|ty| ty.as_calc_type())
+            }
+
+            fn consistent_type_multi(arguments: &[CalcNode]) -> Result<CalcType, ()> {
+                let mut ty = arguments.first().unwrap().numeric_type()?;
+                for arg in arguments.iter().skip(1) {
+                    let arg_ty = arg.numeric_type()?;
+                    ty = NumericType::add_two_types(&ty, &arg_ty)?;
+                }
+                ty.as_calc_type()
+            }
+
+            macro_rules! require_consistent_type {
+                ($a:expr, $b:expr) => {{
+                    let _ = consistent_type(&$a, &$b).map_err(|_| {
+                        input.new_custom_error(StyleParseErrorKind::UnspecifiedError)
+                    })?;
+                }};
+                ($nodes:expr) => {{
+                    let _ = consistent_type_multi(&$nodes).map_err(|_| {
+                        input.new_custom_error(StyleParseErrorKind::UnspecifiedError)
+                    })?;
+                }};
+            }
+
             match function {
                 MathFunction::Calc => Self::parse_argument(context, input, flags),
                 MathFunction::Clamp => {
@@ -909,12 +1047,23 @@ impl CalcNode {
                     // clamp(none, VAL, none) is equivalent to just calc(VAL)
                     Ok(match (min_val, max_val) {
                         (None, None) => center,
-                        (None, Some(max)) => Self::MinMax(vec![center, max].into(), MinMaxOp::Min),
-                        (Some(min), None) => Self::MinMax(vec![min, center].into(), MinMaxOp::Max),
-                        (Some(min), Some(max)) => Self::Clamp {
-                            min: Box::new(min),
-                            center: Box::new(center),
-                            max: Box::new(max),
+                        (None, Some(max)) => {
+                            require_consistent_type!(center, max);
+                            Self::MinMax(vec![center, max].into(), MinMaxOp::Min)
+                        },
+                        (Some(min), None) => {
+                            require_consistent_type!(min, center);
+                            Self::MinMax(vec![min, center].into(), MinMaxOp::Max)
+                        },
+                        (Some(min), Some(max)) => {
+                            require_consistent_type!(min, center);
+                            require_consistent_type!(center, max);
+                            require_consistent_type!(min, max);
+                            Self::Clamp {
+                                min: Box::new(min),
+                                center: Box::new(center),
+                                max: Box::new(max),
+                            }
                         },
                     })
                 },
@@ -948,6 +1097,7 @@ impl CalcNode {
                     });
 
                     let step = step.unwrap_or(Self::Leaf(Leaf::Number(NoCalcNumber::new(1.0))));
+                    require_consistent_type!(value, step);
 
                     Ok(Self::Round {
                         strategy: strategy.unwrap_or(RoundingStrategy::Nearest),
@@ -959,6 +1109,7 @@ impl CalcNode {
                     let dividend = Self::parse_argument(context, input, flags)?;
                     input.expect_comma()?;
                     let divisor = Self::parse_argument(context, input, flags)?;
+                    require_consistent_type!(dividend, divisor);
 
                     let op = match function {
                         MathFunction::Mod => ModRemOp::Mod,
@@ -981,6 +1132,7 @@ impl CalcNode {
                         let result = Self::parse_argument(context, input, flags)?;
                         Ok(result)
                     })?;
+                    require_consistent_type!(arguments);
 
                     let op = match function {
                         MathFunction::Min => MinMaxOp::Min,
@@ -991,11 +1143,7 @@ impl CalcNode {
                     Ok(Self::MinMax(arguments.into(), op))
                 },
                 MathFunction::Sin | MathFunction::Cos | MathFunction::Tan => {
-                    let node = Self::parse_argument(
-                        context,
-                        input,
-                        flags.new_including(CalcUnits::ANGLE),
-                    )?;
+                    let node = Self::parse_argument(context, input, flags)?;
                     Ok(match function {
                         MathFunction::Sin => Self::Sin(Box::new(node)),
                         MathFunction::Cos => Self::Cos(Box::new(node)),
@@ -1013,14 +1161,10 @@ impl CalcNode {
                     })
                 },
                 MathFunction::Atan2 => {
-                    let allow_all = flags.new_including(CalcUnits::ALL);
-                    let a = Self::parse_argument(context, input, allow_all)?;
+                    let a = Self::parse_argument(context, input, flags)?;
                     input.expect_comma()?;
-                    let b = Self::parse_argument(context, input, allow_all)?;
-                    // TODO(Bug 2042060) - Allow combining length and percentage arguments (if it can be resolved).
-                    if a.unit() != b.unit() {
-                        return Err(input.new_custom_error(StyleParseErrorKind::UnspecifiedError));
-                    }
+                    let b = Self::parse_argument(context, input, flags)?;
+                    require_consistent_type!(a, b);
                     Ok(Self::Atan2(Box::new(a), Box::new(b)))
                 },
                 MathFunction::Pow => {
@@ -1038,7 +1182,7 @@ impl CalcNode {
                         let result = Self::parse_argument(context, input, flags)?;
                         Ok(result)
                     })?;
-
+                    require_consistent_type!(arguments);
                     Ok(Self::Hypot(arguments.into()))
                 },
                 MathFunction::Log => {
@@ -1060,15 +1204,34 @@ impl CalcNode {
                     Ok(Self::Abs(Box::new(node)))
                 },
                 MathFunction::Sign => {
-                    // The sign of a percentage is dependent on the percentage basis, so if
-                    // percentages aren't allowed (so there's no basis) we shouldn't allow them in
-                    // sign(). The rest of the units are safe tho.
-                    let node = Self::parse_argument(
-                        context,
-                        input,
-                        flags.new_including(CalcUnits::ALL - CalcUnits::PERCENTAGE),
-                    )?;
+                    let node = Self::parse_argument(context, input, flags)?;
                     Ok(Self::Sign(Box::new(node)))
+                },
+                MathFunction::Progress => {
+                    if !static_prefs::pref!("layout.css.progress-function.enabled") {
+                        return Err(input.new_custom_error(StyleParseErrorKind::UnspecifiedError));
+                    }
+
+                    let clamping_mode = input
+                        .try_parse(|i| ProgressClampingMode::parse(i))
+                        .unwrap_or(ProgressClampingMode::Clamp);
+
+                    let value = Self::parse_argument(context, input, flags)?;
+                    input.expect_comma()?;
+                    let start = Self::parse_argument(context, input, flags)?;
+                    input.expect_comma()?;
+                    let end = Self::parse_argument(context, input, flags)?;
+
+                    require_consistent_type!(value, start);
+                    require_consistent_type!(value, end);
+                    require_consistent_type!(start, end);
+
+                    Ok(Self::Progress {
+                        clamping_mode,
+                        value: Box::new(value),
+                        start: Box::new(start),
+                        end: Box::new(end),
+                    })
                 },
                 MathFunction::SiblingCount | MathFunction::SiblingIndex => {
                     if !static_prefs::pref!("layout.css.tree-counting-functions.enabled") {
@@ -1186,8 +1349,8 @@ impl CalcNode {
                         /// The right is not a number or could not be resolved, so the left is
                         /// unchanged.
                         Unchanged,
-                        /// The right was resolved, but was not a number, so the calculation is
-                        /// invalid.
+                        /// The division should have been applied in-place, but could not due
+                        /// to an error, making the calculation invalid.
                         Invalid,
                     }
 
@@ -1208,23 +1371,15 @@ impl CalcNode {
                                     }
                                     return InPlaceDivisionResult::Merged;
                                 }
-                            } else {
-                                // Unresolved components that are numbers are valid denominators,
-                                // but they can't resolve right now.
-                                return if resolved.unit().is_empty() {
-                                    InPlaceDivisionResult::Unchanged
-                                } else {
-                                    InPlaceDivisionResult::Invalid
-                                };
                             }
                         }
                         InPlaceDivisionResult::Unchanged
                     }
 
-                    // The right hand side of a division *must* be a number, so if we can
-                    // already resolve it, then merge it with the last node on the product list.
-                    // We can unwrap here, becuase we start the function by adding a node to
-                    // the list.
+                    // If the left-hand side supported in-place division and the right-hand
+                    // side was a resolved number, then the division was already applied
+                    // and merged, so no further work is required. Otherwise, the right-hand
+                    // side is emitted as an Invert node.
                     match try_division_in_place(
                         &mut product.last_mut().unwrap(),
                         &rhs,
@@ -1255,31 +1410,33 @@ impl CalcNode {
         })
     }
 
-    /// Resolves this calc tree into a leaf node, using the computed context
-    /// if provided for any nodes that require it. Additional node mapping can
-    /// be provided using `leaf_to_output_fn`. Returns Err(()) if the calc tree
-    /// could not be resolved for any reason.
-    pub fn resolve_computed<F>(
+    /// Computes this calc tree against the given context (if any), resolving
+    /// context-dependent leaves (e.g. lengths) and substituting color channel
+    /// references against `origin_color` when provided.
+    pub fn to_computed_value(
         &self,
         context: Option<&computed::Context>,
-        leaf_to_output_fn: F,
-    ) -> Result<Leaf, ()>
-    where
-        F: Fn(&Leaf) -> Result<Leaf, ()>,
-    {
-        // TODO(Bug 2040558) - Consider handling all leaf types here via `to_computed_value`.
-        self.resolve_map(|leaf| {
-            Ok(match leaf {
-                Leaf::Length(length) => Leaf::Length(NoCalcLength::from_px(match context {
-                    Some(ctx) => length.to_computed_value(ctx).px(),
-                    None => length.to_computed_pixel_length_without_context()?,
-                })),
-                Leaf::TreeCountingFunction(f) => Leaf::Number(NoCalcNumber::new(
-                    f.to_computed_value(context.ok_or(())?) as f32,
-                )),
-                _ => leaf_to_output_fn(leaf)?,
-            })
-        })
+        origin_color: Option<&AbsoluteColor>,
+    ) -> Self {
+        self.map_leaves(|leaf| leaf.to_computed_value(context, origin_color))
+    }
+
+    /// Tries to simplify this expression into a `<length>` value. Used for properties that
+    /// accept `<length>` but not `<length-percentage>`.
+    pub fn into_length(
+        mut self,
+        clamping_mode: AllowedNumericType,
+    ) -> Result<CalcLengthPercentage, ()> {
+        self.simplify_and_sort();
+
+        if self.numeric_type_as_calc_type()? != CalcType::Length {
+            return Err(());
+        }
+
+        Ok(CalcLengthPercentage(CalcNumeric {
+            clamping_mode,
+            node: self,
+        }))
     }
 
     /// Tries to simplify this expression into a `<length>` or `<percentage>`
@@ -1290,62 +1447,57 @@ impl CalcNode {
     ) -> Result<CalcLengthPercentage, ()> {
         self.simplify_and_sort();
 
-        // Although we allow numbers inside CalcNumeric, calculations that resolve to a
-        // number result is still not allowed.
-        let unit = self.unit()?;
-        if !CalcUnits::LENGTH_PERCENTAGE.intersects(unit) {
-            Err(())
-        } else {
-            Ok(CalcLengthPercentage(CalcNumeric {
-                clamping_mode,
-                node: self,
-            }))
+        let ty = self.numeric_type_as_calc_type()?;
+        if ty != CalcType::Length && ty != CalcType::Percentage {
+            return Err(());
         }
+
+        Ok(CalcLengthPercentage(CalcNumeric {
+            clamping_mode,
+            node: self,
+        }))
     }
 
     /// Tries to simplify this expression into a `<time>` value.
     fn into_time(mut self, clamping_mode: AllowedNumericType) -> Result<CalcNumeric, ()> {
         self.simplify_and_sort();
 
-        let unit: CalcUnits = self.unit()?;
-        if !CalcUnits::TIME.intersects(unit) {
-            Err(())
-        } else {
-            Ok(CalcNumeric {
-                clamping_mode,
-                node: self,
-            })
+        if self.numeric_type_as_calc_type()? != CalcType::Time {
+            return Err(());
         }
+
+        Ok(CalcNumeric {
+            clamping_mode,
+            node: self,
+        })
     }
 
     /// Tries to simplify this expression into a `<resolution>` value.
     fn into_resolution(mut self) -> Result<CalcNumeric, ()> {
         self.simplify_and_sort();
 
-        let unit: CalcUnits = self.unit()?;
-        if !CalcUnits::RESOLUTION.intersects(unit) {
-            Err(())
-        } else {
-            Ok(CalcNumeric {
-                clamping_mode: AllowedNumericType::NonNegative,
-                node: self,
-            })
+        if self.numeric_type_as_calc_type()? != CalcType::Resolution {
+            return Err(());
         }
+
+        Ok(CalcNumeric {
+            clamping_mode: AllowedNumericType::NonNegative,
+            node: self,
+        })
     }
 
     /// Tries to simplify this expression into a `CalcNumeric` value.
     fn into_angle(mut self, clamping_mode: AllowedNumericType) -> Result<CalcNumeric, ()> {
         self.simplify_and_sort();
 
-        let unit: CalcUnits = self.unit()?;
-        if !CalcUnits::ANGLE.intersects(unit) {
-            Err(())
-        } else {
-            Ok(CalcNumeric {
-                clamping_mode,
-                node: self,
-            })
+        if self.numeric_type_as_calc_type()? != CalcType::Angle {
+            return Err(());
         }
+
+        Ok(CalcNumeric {
+            clamping_mode,
+            node: self,
+        })
     }
 
     /// Tries to convert this expression into a `CalcNumeric`, keeping the
@@ -1353,15 +1505,14 @@ impl CalcNode {
     fn into_number(mut self, clamping_mode: AllowedNumericType) -> Result<CalcNumeric, ()> {
         self.simplify_and_sort();
 
-        let unit: CalcUnits = self.unit()?;
-        if !unit.is_empty() {
-            Err(())
-        } else {
-            Ok(CalcNumeric {
-                clamping_mode,
-                node: self,
-            })
+        if self.numeric_type_as_calc_type()? != CalcType::Number {
+            return Err(());
         }
+
+        Ok(CalcNumeric {
+            clamping_mode,
+            node: self,
+        })
     }
 
     /// Tries to convert this expression into a `CalcNumeric`, keeping the
@@ -1369,15 +1520,14 @@ impl CalcNode {
     fn into_percentage(mut self, clamping_mode: AllowedNumericType) -> Result<CalcNumeric, ()> {
         self.simplify_and_sort();
 
-        let unit: CalcUnits = self.unit()?;
-        if !CalcUnits::PERCENTAGE.intersects(unit) {
-            Err(())
-        } else {
-            Ok(CalcNumeric {
-                clamping_mode,
-                node: self,
-            })
+        if self.numeric_type_as_calc_type()? != CalcType::Percentage {
+            return Err(());
         }
+
+        Ok(CalcNumeric {
+            clamping_mode,
+            node: self,
+        })
     }
 
     /// Given a function name, and the location from where the token came from,
@@ -1406,25 +1556,20 @@ impl CalcNode {
         function: MathFunction,
         allow_anchor: AllowAnchorPositioningFunctions,
     ) -> Result<CalcLengthPercentage, ParseError<'i>> {
-        let allowed = if allow_anchor == AllowAnchorPositioningFunctions::No {
-            CalcParseFlags::new(CalcUnits::LENGTH_PERCENTAGE)
-        } else {
-            CalcParseFlags {
-                units: CalcUnits::LENGTH_PERCENTAGE,
-                color_components: ChannelKeyword::empty(),
-                additional_functions: match allow_anchor {
-                    AllowAnchorPositioningFunctions::No => unreachable!(),
-                    AllowAnchorPositioningFunctions::AllowAnchorSize => {
-                        AdditionalFunctions::ANCHOR_SIZE
-                    },
-                    AllowAnchorPositioningFunctions::AllowAnchorAndAnchorSize => {
-                        AdditionalFunctions::ANCHOR | AdditionalFunctions::ANCHOR_SIZE
-                    },
-                },
-                in_place_operations: CalcNodeParseInPlaceOperations::Yes,
-            }
+        let percentage_context = PercentageContext::allowed_with_hint(NumericBaseType::Length);
+        let additional_functions = match allow_anchor {
+            AllowAnchorPositioningFunctions::No => AdditionalFunctions::empty(),
+            AllowAnchorPositioningFunctions::AllowAnchorSize => AdditionalFunctions::ANCHOR_SIZE,
+            AllowAnchorPositioningFunctions::AllowAnchorAndAnchorSize => {
+                AdditionalFunctions::ANCHOR | AdditionalFunctions::ANCHOR_SIZE
+            },
         };
-        Self::parse(context, input, function, allowed)?
+        let flags = CalcParseFlags {
+            additional_functions,
+            percentage_context,
+            ..Default::default()
+        };
+        Self::parse(context, input, function, flags)?
             .into_length_or_percentage(clamping_mode)
             .map_err(|()| input.new_custom_error(StyleParseErrorKind::UnspecifiedError))
     }
@@ -1440,7 +1585,9 @@ impl CalcNode {
             context,
             input,
             function,
-            CalcParseFlags::new(CalcUnits::PERCENTAGE),
+            CalcParseFlags::new(PercentageContext::allowed_with_hint(
+                NumericBaseType::Percent,
+            )),
         )?
         .into_percentage(clamping_mode)
         .map_err(|()| input.new_custom_error(StyleParseErrorKind::UnspecifiedError))
@@ -1452,14 +1599,15 @@ impl CalcNode {
         input: &mut Parser<'i, 't>,
         clamping_mode: AllowedNumericType,
         function: MathFunction,
+        percentage_context: PercentageContext,
     ) -> Result<CalcLengthPercentage, ParseError<'i>> {
         Self::parse(
             context,
             input,
             function,
-            CalcParseFlags::new(CalcUnits::LENGTH),
+            CalcParseFlags::new(percentage_context),
         )?
-        .into_length_or_percentage(clamping_mode)
+        .into_length(clamping_mode)
         .map_err(|()| input.new_custom_error(StyleParseErrorKind::UnspecifiedError))
     }
 
@@ -1469,12 +1617,13 @@ impl CalcNode {
         input: &mut Parser<'i, 't>,
         clamping_mode: AllowedNumericType,
         function: MathFunction,
+        percentage_context: PercentageContext,
     ) -> Result<CalcNumeric, ParseError<'i>> {
         Self::parse(
             context,
             input,
             function,
-            CalcParseFlags::new(CalcUnits::empty()),
+            CalcParseFlags::new(percentage_context),
         )?
         .into_number(clamping_mode)
         .map_err(|()| input.new_custom_error(StyleParseErrorKind::UnspecifiedError))
@@ -1485,12 +1634,13 @@ impl CalcNode {
         context: &ParserContext,
         input: &mut Parser<'i, 't>,
         function: MathFunction,
+        percentage_context: PercentageContext,
     ) -> Result<CalcNumeric, ParseError<'i>> {
         Self::parse(
             context,
             input,
             function,
-            CalcParseFlags::new(CalcUnits::ANGLE),
+            CalcParseFlags::new(percentage_context),
         )?
         .into_angle(AllowedNumericType::All)
         .map_err(|()| input.new_custom_error(StyleParseErrorKind::UnspecifiedError))
@@ -1502,12 +1652,13 @@ impl CalcNode {
         input: &mut Parser<'i, 't>,
         clamping_mode: AllowedNumericType,
         function: MathFunction,
+        percentage_context: PercentageContext,
     ) -> Result<CalcNumeric, ParseError<'i>> {
         Self::parse(
             context,
             input,
             function,
-            CalcParseFlags::new(CalcUnits::TIME),
+            CalcParseFlags::new(percentage_context),
         )?
         .into_time(clamping_mode)
         .map_err(|()| input.new_custom_error(StyleParseErrorKind::UnspecifiedError))
@@ -1518,12 +1669,13 @@ impl CalcNode {
         context: &ParserContext,
         input: &mut Parser<'i, 't>,
         function: MathFunction,
+        percentage_context: PercentageContext,
     ) -> Result<CalcNumeric, ParseError<'i>> {
         Self::parse(
             context,
             input,
             function,
-            CalcParseFlags::new(CalcUnits::RESOLUTION),
+            CalcParseFlags::new(percentage_context),
         )?
         .into_resolution()
         .map_err(|()| input.new_custom_error(StyleParseErrorKind::UnspecifiedError))

@@ -10,7 +10,7 @@
  */
 
 /**
- * @typedef {typeof import("./UrlbarUtils.sys.mjs").UrlbarUtils.RESULT_SOURCE} RESULT_SOURCE
+ * @import {UrlbarShared} from "chrome://browser/content/urlbar/UrlbarShared.mjs"
  * @import {SearchEngine} from "moz-src:///toolkit/components/search/SearchEngine.sys.mjs"
  */
 
@@ -23,6 +23,7 @@ const lazy = XPCOMUtils.declareLazy({
     "moz-src:///toolkit/components/search/ConfigSearchEngine.sys.mjs",
   SearchService: "moz-src:///toolkit/components/search/SearchService.sys.mjs",
   UrlUtils: "resource://gre/modules/UrlUtils.sys.mjs",
+  UrlbarShared: "chrome://browser/content/urlbar/UrlbarShared.mjs",
   UrlbarUtils: "moz-src:///browser/components/urlbar/UrlbarUtils.sys.mjs",
   separatePrivateDefaultUIEnabled: {
     pref: "browser.search.separatePrivateDefault.ui.enabled",
@@ -283,7 +284,7 @@ class SearchUtils {
       }
     } else if (searchMode.source) {
       scalarKey =
-        lazy.UrlbarUtils.getResultSourceName(searchMode.source) || "other";
+        lazy.UrlbarShared.getResultSourceName(searchMode.source) || "other";
       scalarKey += searchMode.restrictType ? `_${searchMode.restrictType}` : "";
     }
 
@@ -294,7 +295,7 @@ class SearchUtils {
    *
    * @param {UrlbarResult} result
    *   The result to evaluate
-   * @param {Values<typeof lazy.UrlbarUtils.RESULT_SOURCE>[]} [allowedSources]
+   * @param {Values<typeof UrlbarShared.RESULT_SOURCE>[]} [allowedSources]
    *   Array of allowed result sources. if defined, the result must be from one
    *   of these sources to be evaluated as a SERP, otherwise this will return
    *   false.

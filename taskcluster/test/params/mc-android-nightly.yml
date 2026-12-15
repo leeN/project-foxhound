@@ -474,7 +474,6 @@ existing_tasks:
   fetch-windowsappsdk-redist: DMiRF2HKSBWTiVKEiNvWMQ
   fetch-wine: NL-ahnxyQIec9tPc2qtFbQ
   fetch-wix-3.14.0: P7zWenwiRFeG7Dnrly1osw
-  fetch-wllama.wasm: Y5Fhl3lFQOmLCKy4dCFwEw
   fetch-xar: KVRsLYHCSwGhu17e9FU4Gw
   fetch-xenova-all-minilm-l6-v2: TztnTmaOSeSLJcMYoOSqYg
   fetch-xmlstarlet-1.6.1: HgBSHpntSiyzUDa6gIzgcw
@@ -2484,6 +2483,7 @@ files_changed:
   - mobile/android/fenix/app/src/main/java/org/mozilla/fenix/search/awesomebar/AwesomeBarComposable.kt
 filters:
   - target_tasks_method
+head_git_repository: https://github.com/mozilla-firefox/firefox
 head_git_rev: f203b58537974fdb928da8d886385308ee602aaa
 head_ref: 74e716b47b22a78bd3a9e8c9b1631a31d079dff4
 head_repository: https://hg.mozilla.org/mozilla-central

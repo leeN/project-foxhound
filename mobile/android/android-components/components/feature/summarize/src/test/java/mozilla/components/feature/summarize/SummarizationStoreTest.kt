@@ -8,12 +8,16 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
+import mozilla.components.concept.llm.AttestationFailure
+import mozilla.components.concept.llm.AuthenticationRequired
 import mozilla.components.concept.llm.CloudLlmProvider
 import mozilla.components.concept.llm.Llm
 import mozilla.components.concept.llm.Prompt
@@ -26,7 +30,6 @@ import mozilla.components.feature.summarize.SummarizationState.Summarized
 import mozilla.components.feature.summarize.SummarizationState.Summarizing
 import mozilla.components.feature.summarize.content.Content
 import mozilla.components.feature.summarize.content.ContentProvider
-import mozilla.components.feature.summarize.content.PageContentExtractor
 import mozilla.components.feature.summarize.content.PageMetadata
 import mozilla.components.feature.summarize.ext.defaultInstructions
 import mozilla.components.feature.summarize.ext.recipeInstructions
@@ -39,7 +42,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import kotlin.test.assertIs
 import kotlin.time.Duration.Companion.seconds
+
+private class FakeAttestationFailure : Llm.Exception("attestation failed"), AttestationFailure
+private class FakeAuthenticationRequired : Llm.Exception("sign in required"), AuthenticationRequired
 
 class SummarizationStoreTest {
 
@@ -63,6 +70,7 @@ class SummarizationStoreTest {
             reducer = ::summarizationReducer,
             middleware = listOf(
                 SummarizationMiddleware(
+                    isPageLoadingFlow = MutableStateFlow(false),
                     settings = settings,
                     llmProvider = provider,
                     contentProvider = { Result.success(Content(PageMetadata(pageTitle = pageTitle))) },
@@ -106,6 +114,7 @@ class SummarizationStoreTest {
             reducer = ::summarizationReducer,
             middleware = listOf(
                 SummarizationMiddleware(
+                    isPageLoadingFlow = MutableStateFlow(false),
                     settings = settings,
                     llmProvider = FakeCloudProvider(preparedState = CloudLlmProvider.State.Ready(FakeLlm.successful)),
                     contentProvider = { Result.success(Content()) },
@@ -149,6 +158,7 @@ class SummarizationStoreTest {
             reducer = ::summarizationReducer,
             middleware = listOf(
                 SummarizationMiddleware(
+                    isPageLoadingFlow = MutableStateFlow(false),
                     llmProvider = provider,
                     settings = SummarizationSettings.inMemory(hasConsentedToShake = true),
                     contentProvider = { Result.success(Content(PageMetadata(listOf("Article"), 0, "en", pageTitle = pageTitle), content)) },
@@ -193,6 +203,7 @@ class SummarizationStoreTest {
             reducer = ::summarizationReducer,
             middleware = listOf(
                 SummarizationMiddleware(
+                    isPageLoadingFlow = MutableStateFlow(false),
                     llmProvider = provider,
                     settings = SummarizationSettings.inMemory(hasConsentedToShake = true),
                     contentProvider = { Result.success(Content(PageMetadata(listOf("Article"), 0, language, pageTitle = pageTitle), content)) },
@@ -237,6 +248,7 @@ class SummarizationStoreTest {
             reducer = ::summarizationReducer,
             middleware = listOf(
                 SummarizationMiddleware(
+                    isPageLoadingFlow = MutableStateFlow(false),
                     llmProvider = provider,
                     settings = SummarizationSettings.inMemory(hasConsentedToShake = true),
                     contentProvider = { Result.success(Content(PageMetadata(listOf("Recipe"), 0, language, pageTitle = pageTitle), content)) },
@@ -278,6 +290,7 @@ class SummarizationStoreTest {
             reducer = ::summarizationReducer,
             middleware = listOf(
                 SummarizationMiddleware(
+                    isPageLoadingFlow = MutableStateFlow(false),
                     llmProvider = provider,
                     settings = SummarizationSettings.inMemory(hasConsentedToShake = true),
                     contentProvider = { Result.failure(failureThrowable) },
@@ -315,10 +328,11 @@ class SummarizationStoreTest {
         val provider = FakeCloudProvider(preparedState = CloudLlmProvider.State.Ready(hangingLlm))
         val pageTitle = "Article Headline"
         val store = SummarizationStore(
-            initialState = Inert(true),
+            initialState = Inert(false),
             reducer = ::summarizationReducer,
             middleware = listOf(
                 SummarizationMiddleware(
+                    isPageLoadingFlow = MutableStateFlow(true),
                     llmProvider = provider,
                     settings = SummarizationSettings.inMemory(hasConsentedToShake = true),
                     contentProvider = { Result.success(Content(PageMetadata(pageTitle = pageTitle), "body")) },
@@ -339,10 +353,10 @@ class SummarizationStoreTest {
 
         val terminal = states.last() as Error
         val failure = terminal.error as SummarizationError.SummarizationFailed
-        assertTrue(failure.exception.cause is TimeoutCancellationException)
+        assertIs<TimeoutCancellationException>(failure.exception.cause)
 
         assertEquals(1, reportedErrors.size)
-        assertTrue(reportedErrors.single().cause is TimeoutCancellationException)
+        assertIs<TimeoutCancellationException>(reportedErrors.single().cause)
     }
 
     @Test
@@ -357,6 +371,7 @@ class SummarizationStoreTest {
             reducer = ::summarizationReducer,
             middleware = listOf(
                 SummarizationMiddleware(
+                    isPageLoadingFlow = MutableStateFlow(false),
                     settings = SummarizationSettings.inMemory(hasConsentedToShake = true),
                     llmProvider = provider,
                     contentProvider = ContentProvider.fromPage(
@@ -411,6 +426,7 @@ class SummarizationStoreTest {
             reducer = ::summarizationReducer,
             middleware = listOf(
                 SummarizationMiddleware(
+                    isPageLoadingFlow = MutableStateFlow(false),
                     settings = SummarizationSettings.inMemory(hasConsentedToShake = true),
                     llmProvider = provider,
                     contentProvider = ContentProvider.fromPage(
@@ -462,6 +478,7 @@ class SummarizationStoreTest {
             reducer = ::summarizationReducer,
             middleware = listOf(
                 SummarizationMiddleware(
+                    isPageLoadingFlow = MutableStateFlow(false),
                     llmProvider = provider,
                     settings = SummarizationSettings.inMemory(hasConsentedToShake = true),
                     contentProvider = { Result.failure(failureThrowable) },
@@ -511,6 +528,7 @@ class SummarizationStoreTest {
             reducer = ::summarizationReducer,
             middleware = listOf(
                 SummarizationMiddleware(
+                    isPageLoadingFlow = MutableStateFlow(false),
                     settings = SummarizationSettings.inMemory(hasConsentedToShake = true),
                     llmProvider = provider,
                     contentProvider = {
@@ -565,6 +583,7 @@ class SummarizationStoreTest {
             reducer = ::summarizationReducer,
             middleware = listOf(
                 SummarizationMiddleware(
+                    isPageLoadingFlow = MutableStateFlow(false),
                     llmProvider = provider,
                     settings = SummarizationSettings.inMemory(hasConsentedToShake = true),
                     contentProvider = { Result.success(Content(PageMetadata(listOf("Article"), 0, "en"), content)) },
@@ -608,6 +627,7 @@ class SummarizationStoreTest {
             reducer = ::summarizationReducer,
             middleware = listOf(
                 SummarizationMiddleware(
+                    isPageLoadingFlow = MutableStateFlow(false),
                     llmProvider = provider,
                     settings = SummarizationSettings.inMemory(hasConsentedToShake = true),
                     contentProvider = { Result.failure(IllegalStateException()) },
@@ -630,9 +650,249 @@ class SummarizationStoreTest {
 
         val expected = listOf<SummarizationState>(
             Inert(true),
-            Loading(provider.info),
             Error(SummarizationError.SummarizationFailed(exception)),
         )
         assertEquals(expected, states)
+    }
+
+    @Test
+    fun `WHEN the page is loading THEN this is reflected in the state`() {
+        val store = SummarizationStore(
+            initialState = Inert(true),
+            reducer = ::summarizationReducer,
+            middleware = listOf(),
+        )
+
+        assertFalse(store.state.isPageLoading)
+
+        store.dispatch(PageLoadStarted)
+
+        assertTrue(store.state.isPageLoading)
+    }
+
+    @Test
+    fun `WHEN the page has finished loading THEN the state transitions to loading, followed by summarization states`() = runTest {
+        val provider = FakeCloudProvider(preparedState = CloudLlmProvider.State.Ready(FakeLlm.successful))
+        val pageTitle = "Article Headline"
+        val isPageLoadingMutableFlow = MutableStateFlow(true)
+        val isPageLoadingFlow = isPageLoadingMutableFlow.asStateFlow()
+        val store = SummarizationStore(
+            initialState = Inert(true),
+            reducer = ::summarizationReducer,
+            middleware = listOf(
+                SummarizationMiddleware(
+                    isPageLoadingFlow = isPageLoadingFlow,
+                    settings = SummarizationSettings.inMemory(hasConsentedToShake = true),
+                    llmProvider = provider,
+                    contentProvider = { Result.success(Content(PageMetadata(pageTitle = pageTitle))) },
+                    errorReporter = noopReporter,
+                    scope = backgroundScope,
+                    dispatcher = StandardTestDispatcher(testScheduler),
+                ),
+            ),
+        )
+
+        val states = mutableListOf<SummarizationState>()
+        backgroundScope.launch {
+            store.stateFlow.toList(states)
+        }
+
+        store.dispatch(ViewAppeared)
+        testScheduler.advanceTimeBy(15.seconds)
+        isPageLoadingMutableFlow.emit(false)
+        testScheduler.advanceTimeBy(15.seconds)
+
+        val expected = listOf<SummarizationState>(
+            Inert(true),
+            SummarizationState.PageLoading,
+            Loading(provider.info),
+            Summarizing(provider.info, parser.parse("# $pageTitle\nThis is the article\n")),
+            Summarizing(provider.info, parser.parse("# $pageTitle\nThis is the article\nThis is some content...\n")),
+            Summarizing(provider.info, parser.parse("# $pageTitle\nThis is the article\nThis is some content...\nThis is some *bold* content.\n")),
+            Summarized(provider.info, parser.parse("# $pageTitle\nThis is the article\nThis is some content...\nThis is some *bold* content.\n")),
+        )
+
+        assertEquals(expected, states)
+    }
+
+    @Test
+    fun `clicking sign in navigates to sign in and finishes the flow`() = runTest {
+        val provider = FakeCloudProvider(preparedState = CloudLlmProvider.State.Ready(FakeLlm.successful))
+        val store = SummarizationStore(
+            initialState = Inert(false),
+            reducer = ::summarizationReducer,
+            middleware = listOf(
+                SummarizationMiddleware(
+                    isPageLoadingFlow = MutableStateFlow(false),
+                    settings = SummarizationSettings.inMemory(),
+                    llmProvider = provider,
+                    contentProvider = { Result.success(Content()) },
+                    errorReporter = noopReporter,
+                    scope = backgroundScope,
+                    dispatcher = StandardTestDispatcher(testScheduler),
+                ),
+            ),
+        )
+
+        val states = mutableListOf<SummarizationState>()
+        backgroundScope.launch {
+            store.stateFlow.toList(states)
+        }
+        testScheduler.advanceTimeBy(1.seconds)
+
+        store.dispatch(SignInSummarizationContentAction.SignInClicked)
+        testScheduler.advanceTimeBy(1.seconds)
+
+        assertEquals(listOf<SummarizationState>(Inert(false), Finished.NavigatedToSignIn), states)
+    }
+
+    @Test
+    fun `dismissing the sign in content cancels the flow`() = runTest {
+        val provider = FakeCloudProvider(preparedState = CloudLlmProvider.State.Ready(FakeLlm.successful))
+        val store = SummarizationStore(
+            initialState = Inert(false),
+            reducer = ::summarizationReducer,
+            middleware = listOf(
+                SummarizationMiddleware(
+                    isPageLoadingFlow = MutableStateFlow(false),
+                    settings = SummarizationSettings.inMemory(),
+                    llmProvider = provider,
+                    contentProvider = { Result.success(Content()) },
+                    errorReporter = noopReporter,
+                    scope = backgroundScope,
+                    dispatcher = StandardTestDispatcher(testScheduler),
+                ),
+            ),
+        )
+
+        val states = mutableListOf<SummarizationState>()
+        backgroundScope.launch {
+            store.stateFlow.toList(states)
+        }
+        testScheduler.advanceTimeBy(1.seconds)
+
+        store.dispatch(SignInSummarizationContentAction.DismissClicked)
+        testScheduler.advanceTimeBy(1.seconds)
+
+        assertEquals(listOf<SummarizationState>(Inert(false), Finished.Cancelled), states)
+    }
+
+    @Test
+    fun `clicking learn more on the sign in content requests the cloud supported features page`() = runTest {
+        val provider = FakeCloudProvider(preparedState = CloudLlmProvider.State.Ready(FakeLlm.successful))
+        val store = SummarizationStore(
+            initialState = Inert(false),
+            reducer = ::summarizationReducer,
+            middleware = listOf(
+                SummarizationMiddleware(
+                    isPageLoadingFlow = MutableStateFlow(false),
+                    settings = SummarizationSettings.inMemory(),
+                    llmProvider = provider,
+                    contentProvider = { Result.success(Content()) },
+                    errorReporter = noopReporter,
+                    scope = backgroundScope,
+                    dispatcher = StandardTestDispatcher(testScheduler),
+                ),
+            ),
+        )
+
+        val states = mutableListOf<SummarizationState>()
+        backgroundScope.launch {
+            store.stateFlow.toList(states)
+        }
+        testScheduler.advanceTimeBy(1.seconds)
+
+        store.dispatch(SignInSummarizationContentAction.LearnMoreClicked)
+        testScheduler.advanceTimeBy(1.seconds)
+
+        assertEquals(
+            listOf<SummarizationState>(Inert(false), SummarizationState.LearnMoreAboutCloudSupportedFeatures),
+            states,
+        )
+    }
+
+    @Test
+    fun `if the provider is unavailable due to an attestation failure, the provider is re-prepared and summarization proceeds`() = runTest {
+        val llm = FakeLlm.successful
+        val content = "this is expected content."
+        val pageTitle = "Article Headline"
+        val provider = FakeCloudProvider(
+            state = MutableStateFlow(CloudLlmProvider.State.Unavailable(FakeAttestationFailure())),
+            preparedState = CloudLlmProvider.State.Ready(llm),
+        )
+        val store = SummarizationStore(
+            initialState = Inert(false),
+            reducer = ::summarizationReducer,
+            middleware = listOf(
+                SummarizationMiddleware(
+                    isPageLoadingFlow = MutableStateFlow(false),
+                    settings = SummarizationSettings.inMemory(),
+                    llmProvider = provider,
+                    contentProvider = { Result.success(Content(PageMetadata(listOf("Article"), 0, "en", pageTitle = pageTitle), content)) },
+                    errorReporter = noopReporter,
+                    scope = backgroundScope,
+                    dispatcher = StandardTestDispatcher(testScheduler),
+                ),
+            ),
+        )
+
+        val states = mutableListOf<SummarizationState>()
+        backgroundScope.launch {
+            store.stateFlow.toList(states)
+        }
+        testScheduler.advanceTimeBy(1.seconds)
+
+        store.dispatch(ViewAppeared)
+        testScheduler.advanceTimeBy(15.seconds)
+
+        val expected = listOf<SummarizationState>(
+            Inert(false),
+            Loading(provider.info),
+            Summarizing(provider.info, parser.parse("# $pageTitle\nThis is the article\n")),
+            Summarizing(provider.info, parser.parse("# $pageTitle\nThis is the article\nThis is some content...\n")),
+            Summarizing(provider.info, parser.parse("# $pageTitle\nThis is the article\nThis is some content...\nThis is some *bold* content.\n")),
+            Summarized(provider.info, parser.parse("# $pageTitle\nThis is the article\nThis is some content...\nThis is some *bold* content.\n")),
+        )
+
+        assertEquals(expected, states)
+        assertIs<CloudLlmProvider.State.Ready>(provider.state.value)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `if preparing fails because authentication is required, the sign-in screen is shown`() = runTest {
+        val provider = FakeCloudProvider(
+            preparedState = CloudLlmProvider.State.Unavailable(FakeAuthenticationRequired()),
+        )
+        val store = SummarizationStore(
+            initialState = Inert(true),
+            reducer = ::summarizationReducer,
+            middleware = listOf(
+                SummarizationMiddleware(
+                    isPageLoadingFlow = MutableStateFlow(false),
+                    llmProvider = provider,
+                    settings = SummarizationSettings.inMemory(hasConsentedToShake = true),
+                    contentProvider = { Result.success(Content()) },
+                    errorReporter = errorReporter,
+                    scope = backgroundScope,
+                    dispatcher = StandardTestDispatcher(testScheduler),
+                ),
+            ),
+        )
+
+        val states = mutableListOf<SummarizationState>()
+        backgroundScope.launch {
+            store.stateFlow.toList(states)
+        }
+
+        store.dispatch(ViewAppeared)
+        testScheduler.runCurrent()
+
+        val expected = listOf<SummarizationState>(
+            Inert(true),
+            SummarizationState.SignInRequired,
+        )
+        assertEquals(expected, states)
+        assertTrue(reportedErrors.isEmpty())
     }
 }

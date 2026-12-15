@@ -4,7 +4,7 @@
       "@base": {
         "value": {
           "nativeTheme": "Field",
-          "default": "{background.color.box.@base}"
+          "default": "{popup.background.color}"
         }
       }
     }
@@ -12,22 +12,12 @@
   "border": {
     "color": {
       "value": {
-        "nativeTheme": "ThreeDShadow",
-        "light": "{color.gray.10}",
-        "dark": "{color.gray.60}",
-        "forcedColors": "{border.color.@base}"
+        "nativeTheme": "{border.color.deemphasized.@base}",
+        "default": "{popup.border.color}"
       }
     },
     "radius": {
-      "value": "16px"
-    }
-  },
-  "padding": {
-    "@base": {
-      "value": "{panel.padding.block}"
-    },
-    "block": {
-      "value": "8px"
+      "value": "{popup.border.radius}"
     }
   },
   "text": {

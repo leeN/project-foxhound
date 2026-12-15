@@ -34,6 +34,7 @@ import {
   getShouldHighlightSelectedLocation,
   getSelectedTraceLocation,
   getSearchOptions,
+  getBreakpointsList,
 } from "../../selectors/index";
 
 // Redux actions
@@ -187,16 +188,19 @@ class Editor extends PureComponent {
   }
 
   onEditorUpdated = viewUpdate => {
+    const { editor } = this.state;
     if (viewUpdate.docChanged || viewUpdate.geometryChanged) {
       updateEditorSizeCssVariables(viewUpdate.view.dom);
       const { selectedLocation } = this.props;
-      // To make sure we only update when we actually interact with the content in the stylesheet,
-      // we also check that the view has focus and the content changes.
+      // The updates made to the  stylesheet contents are
+      // only sent when these conditions are satisfied.
       if (
+        // When a source is selected
         selectedLocation &&
+        // When it is actually a stylesheet
         selectedLocation.source.isStyleSheet &&
-        viewUpdate.view.hasFocus &&
-        viewUpdate.docChanged
+        // When a user changes the doc content
+        editor.isViewUpdateFromUserInput(viewUpdate)
       ) {
         this.updateStyleSheetText(
           selectedLocation.sourceActor,
@@ -261,6 +265,10 @@ class Editor extends PureComponent {
     const { shortcuts } = this.context;
 
     shortcuts.on(L10N.getStr("toggleBreakpoint.key"), this.onToggleBreakpoint);
+    shortcuts.on(
+      L10N.getStr("toggleAllBreakpoints.key"),
+      this.onToggleAllBreakpoints
+    );
     shortcuts.on(
       L10N.getStr("toggleCondPanel.breakpoint.key"),
       this.onToggleConditionalPanel
@@ -365,6 +373,7 @@ class Editor extends PureComponent {
     const { shortcuts } = this.context;
     shortcuts.off(L10N.getStr("sourceTabs.closeTab.key"));
     shortcuts.off(L10N.getStr("toggleBreakpoint.key"));
+    shortcuts.off(L10N.getStr("toggleAllBreakpoints.key"));
     shortcuts.off(L10N.getStr("toggleCondPanel.breakpoint.key"));
     shortcuts.off(L10N.getStr("toggleCondPanel.logPoint.key"));
 
@@ -406,6 +415,17 @@ class Editor extends PureComponent {
     }
 
     this.props.toggleBreakpointAtLine(currentPosition.line);
+  };
+
+  onToggleAllBreakpoints = e => {
+    e.preventDefault();
+    e.stopPropagation();
+
+    const shouldDisableBreakpoints = this.props.breakpoints.every(
+      b => !b.disabled
+    );
+
+    this.props.toggleAllBreakpoints(shouldDisableBreakpoints);
   };
 
   onToggleLogPanel = e => {
@@ -719,7 +739,10 @@ class Editor extends PureComponent {
     await editor.setText(selectedSourceTextContent.value.value, {
       documentId: selectedSource.id,
     });
-    await editor.setReadOnly(!selectedSource.isStyleSheet);
+    const isReadOnly =
+      !selectedSource.isStyleSheet ||
+      (selectedSource.isOriginal && !selectedSource.isPrettyPrinted);
+    await editor.setReadOnly(isReadOnly);
   }
 
   showErrorMessage(msg) {
@@ -931,6 +954,7 @@ const mapStateToProps = state => {
     selectedTraceLocation: getSelectedTraceLocation(state),
     modifiers: getSearchOptions(state, "file-search"),
     searchOptions: getSearchOptions(state, searchKeys.FILE_SEARCH),
+    breakpoints: getBreakpointsList(state),
   };
 };
 
@@ -941,6 +965,7 @@ const mapDispatchToProps = dispatch => ({
       closeConditionalPanel: actions.closeConditionalPanel,
       continueToHere: actions.continueToHere,
       toggleBreakpointAtLine: actions.toggleBreakpointAtLine,
+      toggleAllBreakpoints: actions.toggleAllBreakpoints,
       addBreakpointAtLine: actions.addBreakpointAtLine,
       jumpToMappedLocation: actions.jumpToMappedLocation,
       updateViewport: actions.updateViewport,

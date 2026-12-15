@@ -77,6 +77,10 @@
   }
 }
 
+.persist-data-on-shutdown-icon {
+  list-style-image: url(chrome://browser/skin/controlcenter/3rdpartycookies.svg);
+}
+
 .desktop-notification-icon {
   list-style-image: url(chrome://browser/skin/notification-icons/desktop-notification.svg);
 
@@ -94,7 +98,7 @@
 }
 
 .loopback-network-icon {
-  list-style-image: url(chrome://browser/skin/notification-icons/local-host.svg);
+  list-style-image: url(chrome://global/skin/icons/local-host.svg);
 
   &.blocked-permission-icon {
     list-style-image: url(chrome://browser/skin/notification-icons/local-host-blocked.svg);

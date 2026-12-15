@@ -1008,8 +1008,9 @@ var focusSearchBoxUsingShortcut = async function (panelWin, callback) {
   }
 };
 
-function getCookieId(name, domain, path, partitionKey = "") {
-  return `${name}${SEPARATOR_GUID}${domain}${SEPARATOR_GUID}${path}${SEPARATOR_GUID}${partitionKey}`;
+function getCookieId(name, domain, path, originAttributes = {}) {
+  const suffix = ChromeUtils.originAttributesToSuffix(originAttributes);
+  return `${name}${SEPARATOR_GUID}${domain}${SEPARATOR_GUID}${path}${SEPARATOR_GUID}${suffix}`;
 }
 
 function setPermission(url, permission) {
@@ -1128,7 +1129,7 @@ async function performRemoveAll(store) {
   menuDeleteAll.click();
 
   // Wait for the table to become empty
-  await BrowserTestUtils.waitForCondition(
+  await TestUtils.waitForCondition(
     () => getCellLength() === 0,
     `All items removed from ${storeName}`,
     500,

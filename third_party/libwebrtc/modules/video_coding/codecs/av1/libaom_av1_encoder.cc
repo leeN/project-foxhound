@@ -220,7 +220,7 @@ class LibaomAv1Encoder final : public VideoEncoder {
   EncodedImageCallback* encoded_image_callback_;
   double framerate_fps_;  // Current target frame rate.
   int64_t timestamp_;
-  const Environment& env_;
+  const Environment env_;
   const LibaomAv1EncoderInfoSettings encoder_info_override_;
 
   // Determine whether the frame should be sampled for PSNR.
@@ -806,8 +806,9 @@ int32_t LibaomAv1Encoder::Encode(
           it != last_encoded_timestamp_by_sid_.end()) {
         // Get the time since the last encoded frame for this spatial layer.
         // Don't drop enhancement layer repeat frame if last encode was more
-        // than one second ago.
-        if ((frame.rtp_timestamp() - it->second) > kVideoPayloadTypeFrequency) {
+        // than 500ms ago.
+        if ((frame.rtp_timestamp() - it->second) >
+            kVideoPayloadTypeFrequency / 2) {
           all_layers_droppable = false;
           break;
         }

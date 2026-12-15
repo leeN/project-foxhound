@@ -21,8 +21,8 @@
  */
 
 /**
- * pdfjsVersion = 6.0.346
- * pdfjsBuild = e75a7cfd6
+ * pdfjsVersion = 6.3.72
+ * pdfjsBuild = 71a3c6a89
  */
 
 ;// ./src/scripting_api/constants.js
@@ -158,16 +158,15 @@ const FieldType = {
   date: 3,
   time: 4
 };
-function createActionsMap(actions) {
-  return new Map(actions ? Object.entries(actions) : null);
+function createMap(val) {
+  return val instanceof Map ? val : new Map(val ? Object.entries(val) : null);
 }
 function getFieldType(actions) {
   let format = actions.get("Format");
   if (!format) {
     return FieldType.none;
   }
-  format = format[0];
-  format = format.trim();
+  format = format[0].trim();
   if (format.startsWith("AFNumber_")) {
     return FieldType.number;
   }
@@ -182,6 +181,23 @@ function getFieldType(actions) {
   }
   return FieldType.none;
 }
+
+;// ./src/scripting_api/app_utils.js
+const VIEWER_TYPE = "PDF.js";
+const VIEWER_VARIATION = "Full";
+const VIEWER_VERSION = 21.00720099;
+const FORMS_VERSION = 21.00720099;
+const USERACTIVATION_CALLBACKID = 0;
+const USERACTIVATION_MAXTIME_VALIDITY = 5000;
+function serializeError(error) {
+  const value = `${error.toString()}\n${error.stack}`;
+  return {
+    command: "error",
+    value
+  };
+}
+const makeArr = () => [];
+const makeMap = () => new Map();
 
 ;// ./src/shared/math_clamp.js
 function MathClamp(v, min, max) {
@@ -347,23 +363,6 @@ class Color extends PDFObject {
   }
 }
 
-;// ./src/scripting_api/app_utils.js
-const VIEWER_TYPE = "PDF.js";
-const VIEWER_VARIATION = "Full";
-const VIEWER_VERSION = 21.00720099;
-const FORMS_VERSION = 21.00720099;
-const USERACTIVATION_CALLBACKID = 0;
-const USERACTIVATION_MAXTIME_VALIDITY = 5000;
-function serializeError(error) {
-  const value = `${error.toString()}\n${error.stack}`;
-  return {
-    command: "error",
-    value
-  };
-}
-const makeArr = () => [];
-const makeMap = () => new Map();
-
 ;// ./src/scripting_api/field.js
 
 
@@ -414,7 +413,7 @@ class Field extends PDFObject {
     this.textSize = data.textSize;
     this.type = data.type;
     this.userName = data.userName;
-    this._actions = createActionsMap(data.actions);
+    this._actions = createMap(data.actions);
     this._browseForFileToSubmit = data.browseForFileToSubmit || null;
     this._buttonCaption = null;
     this._buttonIcon = null;
@@ -443,10 +442,7 @@ class Field extends PDFObject {
     this.value = data.value || "";
   }
   get currentValueIndices() {
-    if (!this._isChoice) {
-      return 0;
-    }
-    return this._currentValueIndices;
+    return !this._isChoice ? 0 : this._currentValueIndices;
   }
   set currentValueIndices(indices) {
     if (!this._isChoice) {
@@ -629,28 +625,18 @@ class Field extends PDFObject {
     }
   }
   buttonGetCaption(nFace = 0) {
-    if (this._buttonCaption) {
-      return this._buttonCaption[nFace];
-    }
-    return "";
+    return this._buttonCaption ? this._buttonCaption[nFace] : "";
   }
   buttonGetIcon(nFace = 0) {
-    if (this._buttonIcon) {
-      return this._buttonIcon[nFace];
-    }
-    return null;
+    return this._buttonIcon ? this._buttonIcon[nFace] : null;
   }
   buttonImportIcon(cPath = null, nPave = 0) {}
   buttonSetCaption(cCaption, nFace = 0) {
-    if (!this._buttonCaption) {
-      this._buttonCaption = ["", "", ""];
-    }
+    this._buttonCaption ??= ["", "", ""];
     this._buttonCaption[nFace] = cCaption;
   }
   buttonSetIcon(oIcon, nFace = 0) {
-    if (!this._buttonIcon) {
-      this._buttonIcon = [null, null, null];
-    }
+    this._buttonIcon ??= [null, null, null];
     this._buttonIcon[nFace] = oIcon;
   }
   checkThisBox(nWidget, bCheckIt = true) {}
@@ -785,10 +771,7 @@ class Field extends PDFObject {
     if (typeof cTrigger !== "string" || typeof cScript !== "string") {
       return;
     }
-    if (!(cTrigger in this._actions)) {
-      this._actions[cTrigger] = [];
-    }
-    this._actions[cTrigger].push(cScript);
+    this._actions.getOrInsertComputed(cTrigger, makeArr).push(cScript);
   }
   setFocus() {
     this._send({
@@ -860,7 +843,7 @@ class RadioButtonField extends Field {
     for (const radioData of otherButtons) {
       this.exportValues.push(radioData.exportValues);
       this._radioIds.push(radioData.id);
-      this._radioActions.push(createActionsMap(radioData.actions));
+      this._radioActions.push(createMap(radioData.actions));
       if (this._value === radioData.exportValues) {
         this._id = radioData.id;
       }
@@ -937,16 +920,10 @@ class CheckboxField extends RadioButtonField {
     return state ? super._getExportValue(state) : "Off";
   }
   isBoxChecked(nWidget) {
-    if (this._value === "Off") {
-      return false;
-    }
-    return super.isBoxChecked(nWidget);
+    return this._value === "Off" ? false : super.isBoxChecked(nWidget);
   }
   isDefaultChecked(nWidget) {
-    if (this.defaultValue === "Off") {
-      return this._value === "Off";
-    }
-    return super.isDefaultChecked(nWidget);
+    return this.defaultValue === "Off" ? this._value === "Off" : super.isDefaultChecked(nWidget);
   }
   checkThisBox(nWidget, bCheckIt = true) {
     if (nWidget < 0 || nWidget >= this._radioIds.length) {
@@ -988,10 +965,7 @@ class AForm {
     return isNaN(date) ? null : new Date(date);
   }
   AFMergeChange(event = globalThis.event) {
-    if (event.willCommit) {
-      return event.value.toString();
-    }
-    return this._app._eventDispatcher.mergeChange(event);
+    return event.willCommit ? event.value.toString() : this._app._eventDispatcher.mergeChange(event);
   }
   AFParseDateEx(cString, cOrder) {
     return this._parseDate(cOrder, cString);
@@ -1028,10 +1002,7 @@ class AForm {
     return number;
   }
   AFMakeArrayFromList(string) {
-    if (typeof string === "string") {
-      return string.split(/, ?/g);
-    }
-    return string;
+    return typeof string === "string" ? string.split(/, ?/g) : string;
   }
   AFNumber_Format(nDec, sepStyle, negStyle, currStyle, strCurrency, bCurrencyPrepend) {
     const event = globalThis.event;
@@ -1408,10 +1379,7 @@ class AForm {
     return this._emailRegex.test(str);
   }
   AFExactMatch(rePatterns, str) {
-    if (rePatterns instanceof RegExp) {
-      return str.match(rePatterns)?.[0] === str || 0;
-    }
-    return rePatterns.findIndex(re => str.match(re)?.[0] === str) + 1;
+    return rePatterns instanceof RegExp ? str.match(rePatterns)?.[0] === str || 0 : rePatterns.findIndex(re => str.match(re)?.[0] === str) + 1;
   }
 }
 
@@ -1464,7 +1432,7 @@ class EventDispatcher {
   }
   userActivation() {
     this._document.obj._userActivation = true;
-    this._externalCall("setTimeout", [USERACTIVATION_CALLBACKID, USERACTIVATION_MAXTIME_VALIDITY]);
+    this._externalCall("setTimeout", [(/* inlined export .USERACTIVATION_CALLBACKID */0), (/* inlined export .USERACTIVATION_MAXTIME_VALIDITY */5000)]);
   }
   dispatch(baseEvent) {
     const id = baseEvent.id;
@@ -1599,10 +1567,7 @@ class EventDispatcher {
       source.obj.value = event.value;
       this.runCalculate(source, event);
       const savedValue = event.value = source.obj._getValue();
-      let formattedValue = null;
-      if (this.runActions(source, source, event, "Format")) {
-        formattedValue = event.value?.toString?.();
-      }
+      const formattedValue = this.runActions(source, source, event, "Format") ? event.value?.toString?.() : null;
       source.obj._send({
         id: source.obj._id,
         siblings: source.obj._siblings,
@@ -1674,10 +1639,7 @@ class EventDispatcher {
         event.value = target.obj._getValue();
       }
       savedValue = target.obj._getValue();
-      let formattedValue = null;
-      if (this.runActions(target, target, event, "Format")) {
-        formattedValue = event.value?.toString?.();
-      }
+      const formattedValue = this.runActions(target, target, event, "Format") ? event.value?.toString?.() : null;
       target.obj._send({
         id: target.obj._id,
         siblings: target.obj._siblings,
@@ -1812,7 +1774,7 @@ class App extends PDFObject {
     this._timeoutIds = new WeakMap();
     this._timeoutIdsRegistry = new FinalizationRegistry(this._cleanTimeout.bind(this));
     this._timeoutCallbackIds = new Map();
-    this._timeoutCallbackId = USERACTIVATION_CALLBACKID + 1;
+    this._timeoutCallbackId = (/* inlined export .USERACTIVATION_CALLBACKID */0) + 1;
     this._globalEval = data.globalEval;
     this._externalCall = data.externalCall;
   }
@@ -1832,7 +1794,7 @@ class App extends PDFObject {
     interval
   }) {
     const documentObj = this._document.obj;
-    if (callbackId === USERACTIVATION_CALLBACKID) {
+    if (callbackId === (/* inlined export .USERACTIVATION_CALLBACKID */0)) {
       documentObj._userActivation = false;
       return;
     }
@@ -2068,13 +2030,13 @@ class App extends PDFObject {
     this.toolbar = value;
   }
   get viewerType() {
-    return VIEWER_TYPE;
+    return (/* inlined export .VIEWER_TYPE */"PDF.js");
   }
   set viewerType(_) {
     throw new Error("app.viewerType is read-only");
   }
   get viewerVariation() {
-    return VIEWER_VARIATION;
+    return (/* inlined export .VIEWER_VARIATION */"Full");
   }
   set viewerVariation(_) {
     throw new Error("app.viewerVariation is read-only");
@@ -2449,7 +2411,7 @@ class Doc extends PDFObject {
     }, InfoProxyHandler);
     this._zoomType = ZoomType.none;
     this._zoom = data.zoom || 100;
-    this._actions = createActionsMap(data.actions);
+    this._actions = createMap(data.actions);
     this._globalEval = data.globalEval;
     this._userActivation = false;
     this._disablePrinting = false;
@@ -2510,9 +2472,7 @@ class Doc extends PDFObject {
   _dispatchPageEvent(name, actions, pageNumber) {
     if (name === "PageOpen") {
       this.#pageActions ??= new Map();
-      if (!this.#pageActions.has(pageNumber)) {
-        this.#pageActions.set(pageNumber, createActionsMap(actions));
-      }
+      this.#pageActions.getOrInsertComputed(pageNumber, () => createMap(actions));
       this._pageNum = pageNumber - 1;
     }
     for (const acts of [this.#pageActions, this.#otherPageActions]) {
@@ -3267,11 +3227,9 @@ class ProxyHandler {
     return undefined;
   }
   set(obj, prop, value) {
-    if (obj._kidIds) {
-      obj._kidIds.forEach(id => {
-        obj._appObjects[id].wrapped[prop] = value;
-      });
-    }
+    obj._kidIds?.forEach(id => {
+      obj._appObjects[id].wrapped[prop] = value;
+    });
     if (typeof prop === "string" && !prop.startsWith("_") && prop in obj) {
       const old = obj[prop];
       obj[prop] = value;
@@ -3404,9 +3362,7 @@ class Util extends PDFObject {
         }
       }
       cFlags = flags;
-      if (nWidth) {
-        nWidth = parseInt(nWidth);
-      }
+      nWidth &&= parseInt(nWidth);
       let intPart = Math.trunc(arg);
       if (cConvChar === "x") {
         let hex = Math.abs(intPart).toString(16).toUpperCase();
@@ -3418,9 +3374,7 @@ class Util extends PDFObject {
         }
         return hex;
       }
-      if (nPrecision) {
-        nPrecision = parseInt(nPrecision.substring(1));
-      }
+      nPrecision &&= parseInt(nPrecision.substring(1));
       nDecSep = nDecSep ? nDecSep.substring(1) : "0";
       const separators = {
         0: [",", "."],
@@ -3520,10 +3474,7 @@ class Util extends PDFObject {
     };
     const patterns = /(mmmm|mmm|mm|m|dddd|ddd|dd|d|yyyy|yy|HH|H|hh|h|MM|M|ss|s|tt|t|\\.)/g;
     return cFormat.replaceAll(patterns, function (match, pattern) {
-      if (pattern in handlers) {
-        return handlers[pattern](data);
-      }
-      return pattern.charCodeAt(1);
+      return pattern in handlers ? handlers[pattern](data) : pattern.charCodeAt(1);
     });
   }
   printx(cFormat, cSource) {
@@ -3835,7 +3786,7 @@ class Util extends PDFObject {
           action
         } = handlers[patternElement];
         actions.push(action);
-        return pattern;
+        return pattern.includes(",") ? `(?=${pattern})\\${actions.length}` : pattern;
       });
       this._scandCache.set(cFormat, [re, actions]);
     }
@@ -3865,6 +3816,7 @@ class Util extends PDFObject {
 }
 
 ;// ./src/scripting_api/initialization.js
+
 
 
 
@@ -3907,59 +3859,56 @@ function initSandbox(params) {
     externalCall
   });
   const appObjects = app._objects;
-  if (data.objects) {
+  for (const [name, objs] of createMap(data.objects)) {
     const annotations = [];
-    for (const [name, objs] of Object.entries(data.objects)) {
-      annotations.length = 0;
-      let container = null;
-      for (const obj of objs) {
-        if (obj.type !== "") {
-          annotations.push(obj);
-        } else {
-          container = obj;
+    let container = null;
+    for (const obj of objs) {
+      if (obj.type !== "") {
+        annotations.push(obj);
+      } else {
+        container = obj;
+      }
+    }
+    let obj = container;
+    if (annotations.length > 0) {
+      obj = annotations[0];
+      obj.send = send;
+    }
+    obj.globalEval = globalEval;
+    obj.doc = _document;
+    obj.fieldPath = name;
+    obj.appObjects = appObjects;
+    obj.util = util;
+    const otherFields = annotations.slice(1);
+    let field;
+    switch (obj.type) {
+      case "radiobutton":
+        {
+          field = new RadioButtonField(otherFields, obj);
+          break;
         }
-      }
-      let obj = container;
-      if (annotations.length > 0) {
-        obj = annotations[0];
-        obj.send = send;
-      }
-      obj.globalEval = globalEval;
-      obj.doc = _document;
-      obj.fieldPath = name;
-      obj.appObjects = appObjects;
-      obj.util = util;
-      const otherFields = annotations.slice(1);
-      let field;
-      switch (obj.type) {
-        case "radiobutton":
-          {
-            field = new RadioButtonField(otherFields, obj);
-            break;
-          }
-        case "checkbox":
-          {
-            field = new CheckboxField(otherFields, obj);
-            break;
-          }
-        default:
-          if (otherFields.length > 0) {
-            obj.siblings = otherFields.map(x => x.id);
-          }
-          field = new Field(obj);
-      }
-      const wrapped = new Proxy(field, proxyHandler);
-      const _object = {
-        obj: field,
-        wrapped
-      };
-      doc._addField(name, _object);
-      for (const object of objs) {
-        appObjects[object.id] = _object;
-      }
-      if (container) {
-        appObjects[container.id] = _object;
-      }
+      case "checkbox":
+        {
+          field = new CheckboxField(otherFields, obj);
+          break;
+        }
+      default:
+        if (otherFields.length > 0) {
+          obj.siblings = otherFields.map(x => x.id);
+        }
+        field = new Field(obj);
+    }
+    const wrapped = new Proxy(field, proxyHandler);
+    const _object = {
+      obj: field,
+      wrapped
+    };
+    doc._addField(name, _object);
+    for (const object of objs) {
+      appObjects[object.id] = _object;
+    }
+    if (container) {
+      appObjects[container.id] = _object;
     }
   }
   const color = new Color();

@@ -23,11 +23,12 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Duration;
 use std::{env, mem, ptr, slice};
 use thin_vec::ThinVec;
-use webrender::glyph_rasterizer::GlyphRasterThread;
+use webrender::glyph_rasterizer::{GlyphRasterThread, SharedFontResources};
 use webrender::ChunkPool;
 
 use euclid::SideOffsets2D;
@@ -35,15 +36,16 @@ use moz2d_renderer::Moz2dBlobImageHandler;
 use nsstring::nsAString;
 use program_cache::{remove_disk_cache, WrProgramCache};
 use tracy_rs::register_thread_with_profiler;
+use webrender::render_backend_pool::{PoolMemberSetup, RenderBackendPool};
 use webrender::sw_compositor::SwCompositor;
 use webrender::{
     api::units::*, api::*, create_webrender_instance, render_api::*, set_profiler_hooks, AsyncPropertySampler,
     AsyncScreenshotHandle, ClipRadius, Compositor, CompositorCapabilities, CompositorConfig, CompositorInputConfig,
-    CompositorSurfaceTransform, CompositorSurfaceUsage, Device, LayerCompositor, MappableCompositor, MappedTileInfo,
-    NativeSurfaceId, NativeSurfaceInfo, NativeTileId, PartialPresentCompositor, PendingShadersToPrecache, PipelineInfo,
-    ProfilerHooks, RecordedFrameHandle, RenderBackendHooks, Renderer, RendererStats, SWGLCompositeSurfaceInfo,
-    SceneBuilderHooks, ShaderPrecacheFlags, Shaders, SharedShaders, TextureCacheConfig, UploadMethod, WebRenderOptions,
-    WindowProperties, WindowVisibility, ONE_TIME_USAGE_HINT,
+    CompositorKind, CompositorSurfaceTransform, CompositorSurfaceUsage, Device, FrameBuilderConfig, LayerCompositor,
+    MappableCompositor, MappedTileInfo, NativeSurfaceId, NativeSurfaceInfo, NativeTileId, PartialPresentCompositor,
+    PendingShadersToPrecache, PipelineInfo, ProfilerHooks, RecordedFrameHandle, RenderBackendHooks, Renderer,
+    RendererStats, SWGLCompositeSurfaceInfo, SceneBuilderHooks, ShaderPrecacheFlags, Shaders, SharedShaders,
+    TextureCacheConfig, UploadMethod, WebRenderOptions, WindowProperties, WindowVisibility, ONE_TIME_USAGE_HINT,
 };
 use wr_malloc_size_of::MallocSizeOfOps;
 
@@ -633,6 +635,11 @@ pub extern "C" fn wr_renderer_update(renderer: &mut Renderer) {
 }
 
 #[no_mangle]
+pub extern "C" fn wr_renderer_trim_transient_resources(renderer: &mut Renderer, trim_upload_buffers: bool) {
+    renderer.trim_transient_resources(trim_upload_buffers);
+}
+
+#[no_mangle]
 pub extern "C" fn wr_renderer_set_target_frame_publish_id(renderer: &mut Renderer, publish_id: FramePublishId) {
     renderer.set_target_frame_publish_id(publish_id);
 }
@@ -751,12 +758,19 @@ pub extern "C" fn wr_renderer_map_and_recycle_screenshot(
     dst_buffer: *mut u8,
     dst_buffer_len: usize,
     dst_stride: usize,
+    dest_format: ImageFormat,
 ) -> bool {
     renderer.map_and_recycle_screenshot(
         handle,
         unsafe { make_slice_mut(dst_buffer, dst_buffer_len) },
         dst_stride,
+        dest_format,
     )
+}
+
+#[no_mangle]
+pub extern "C" fn wr_renderer_supports_bgra_readback(renderer: &Renderer) -> bool {
+    renderer.supports_bgra_readback()
 }
 
 #[no_mangle]
@@ -1120,7 +1134,10 @@ extern "C" {
     fn wr_register_thread_local_arena();
 }
 
-pub struct WrThreadPool(Arc<rayon::ThreadPool>);
+pub struct WrThreadPool {
+    workers: Arc<rayon::ThreadPool>,
+    join_handles: Mutex<Vec<JoinHandle<()>>>,
+}
 
 #[no_mangle]
 pub extern "C" fn wr_thread_pool_new(low_priority: bool) -> *mut WrThreadPool {
@@ -1134,19 +1151,33 @@ pub extern "C" fn wr_thread_pool_new(low_priority: bool) -> *mut WrThreadPool {
     let num_threads = num_cpus::get().min(max);
 
     let priority_tag = if low_priority { "LP" } else { "" };
+    let thread_name = move |idx| format!("WRWorker{}#{}", priority_tag, idx);
 
     let use_thread_local_arena = static_prefs::pref!("gfx.webrender.worker-thread-local-arena");
+    let join_handles = Mutex::new(Vec::new());
 
     let worker = rayon::ThreadPoolBuilder::new()
-        .thread_name(move |idx| format!("WRWorker{}#{}", priority_tag, idx))
+        .thread_name(move |idx| thread_name(idx))
         .num_threads(num_threads)
+        .spawn_handler(|thread| {
+            let mut builder = std::thread::Builder::new();
+            if let Some(name) = thread.name() {
+                builder = builder.name(name.to_string());
+            }
+            if let Some(stack_size) = thread.stack_size() {
+                builder = builder.stack_size(stack_size);
+            }
+            let handle = builder.spawn(|| thread.run())?;
+            join_handles.lock().unwrap().push(handle);
+            Ok(())
+        })
         .start_handler(move |idx| {
             if use_thread_local_arena {
                 unsafe {
                     wr_register_thread_local_arena();
                 }
             }
-            let name = format!("WRWorker{}#{}", priority_tag, idx);
+            let name = thread_name(idx);
             register_thread_with_profiler(name.clone());
             gecko_profiler::register_thread(&name);
         })
@@ -1157,12 +1188,26 @@ pub extern "C" fn wr_thread_pool_new(low_priority: bool) -> *mut WrThreadPool {
 
     let workers = Arc::new(worker.unwrap());
 
-    Box::into_raw(Box::new(WrThreadPool(workers)))
+    Box::into_raw(Box::new(WrThreadPool { workers, join_handles }))
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn wr_thread_pool_delete(thread_pool: *mut WrThreadPool) {
-    mem::drop(Box::from_raw(thread_pool));
+pub unsafe extern "C" fn wr_thread_pool_delete(thread_pool: *mut WrThreadPool, join_workers: bool) {
+    let WrThreadPool { workers, join_handles } = *Box::from_raw(thread_pool);
+
+    if !join_workers {
+        return;
+    }
+
+    let Some(workers) = Arc::into_inner(workers) else {
+        panic!("All other references to workers must be dropped before calling wr_thread_pool_delete");
+    };
+    mem::drop(workers);
+
+    let join_handles = join_handles.into_inner().unwrap();
+    for join_handle in join_handles {
+        let _ = join_handle.join();
+    }
 }
 
 pub struct WrChunkPool(Arc<ChunkPool>);
@@ -1182,12 +1227,110 @@ pub unsafe extern "C" fn wr_chunk_pool_purge(pool: &WrChunkPool) {
     pool.0.purge_all_chunks();
 }
 
+/// Inner contents of [`WrRenderBackendPool`]. Hidden behind a tuple wrapper
+/// so cbindgen exports the outer type as a true opaque forward declaration.
+struct RenderBackendPoolHandle {
+    pool: Arc<RenderBackendPool>,
+    /// Font namespace shared by every window assigned to this pool. The
+    /// pool's scene builders use a single `SharedFontResources` keyed by
+    /// this namespace, so all windows must register their `ResourceCache`
+    /// with the same namespace, otherwise scene-builder font lookups would
+    /// miss.
+    font_namespace: IdNamespace,
+    /// The `SharedFontResources` instance owned by this pool. Every
+    /// window assigned to the pool clones this so that fonts registered
+    /// from any RenderApi are visible to every scene builder in the pool.
+    fonts: SharedFontResources,
+}
+
+pub struct WrRenderBackendPool(RenderBackendPoolHandle);
+
+/// Build a placeholder `FrameBuilderConfig` for use in `RenderBackendPool`
+/// construction. Real values arrive when the first window registers and
+/// `RenderBackend::register_window` propagates them to the scene builder via
+/// `SetFrameBuilderConfig`.
+fn placeholder_frame_builder_config() -> FrameBuilderConfig {
+    FrameBuilderConfig {
+        default_font_render_mode: FontRenderMode::Mono,
+        dual_source_blending_is_supported: false,
+        testing: false,
+        gpu_supports_fast_clears: false,
+        gpu_supports_advanced_blend: false,
+        advanced_blend_is_coherent: false,
+        gpu_supports_render_target_partial_update: false,
+        external_images_require_copy: false,
+        batch_lookback_count: 10,
+        background_color: None,
+        compositor_kind: CompositorKind::default(),
+        tile_size_override: None,
+        max_surface_override: None,
+        max_depth_ids: 1,
+        max_target_size: 2048,
+        force_invalidation: false,
+        is_software: false,
+        low_quality_pinch_zoom: false,
+        max_shared_surface_size: 4096,
+        enable_dithering: false,
+    }
+}
+
+/// Create a shared render-backend pool of `size` threads.
+///
+/// Returns null if `size` is zero or thread creation fails. The returned
+/// pointer is owned; release it with `wr_render_backend_pool_delete`.
+#[no_mangle]
+pub unsafe extern "C" fn wr_render_backend_pool_new(
+    size: usize,
+    size_of_op: VoidPtrToSizeFn,
+    enclosing_size_of_op: VoidPtrToSizeFn,
+) -> *mut WrRenderBackendPool {
+    if size == 0 {
+        return std::ptr::null_mut();
+    }
+
+    // Ensure the WR profiler callbacks are hooked up to the Gecko profiler.
+    set_profiler_hooks(Some(&PROFILER_HOOKS));
+
+    let font_namespace = next_namespace_id();
+    let fonts = SharedFontResources::new(font_namespace);
+    let pool_fonts = fonts.clone();
+    let config = placeholder_frame_builder_config();
+
+    let pool = match RenderBackendPool::new(size, move |idx| PoolMemberSetup {
+        frame_builder_config: config.clone(),
+        fonts: pool_fonts.clone(),
+        support_low_priority_transactions: true,
+        size_of_op: Some(size_of_op),
+        enclosing_size_of_op: Some(enclosing_size_of_op),
+        render_backend_hooks: Some(Box::new(RenderBackendCallbacks)),
+        namespace_alloc_by_client: true,
+        thread_name_suffix: idx.to_string(),
+    }) {
+        Ok(p) => p,
+        Err(_) => return std::ptr::null_mut(),
+    };
+
+    Box::into_raw(Box::new(WrRenderBackendPool(RenderBackendPoolHandle {
+        pool,
+        font_namespace,
+        fonts,
+    })))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wr_render_backend_pool_delete(pool: *mut WrRenderBackendPool) {
+    if !pool.is_null() {
+        // Dropping the pool shuts its threads down and waits for them to exit.
+        mem::drop(Box::from_raw(pool));
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn wr_program_cache_new(
     prof_path: &nsAString,
     thread_pool: *mut WrThreadPool,
 ) -> *mut WrProgramCache {
-    let workers = &(*thread_pool).0;
+    let workers = &(*thread_pool).workers;
     let program_cache = WrProgramCache::new(prof_path, workers);
     Box::into_raw(Box::new(program_cache))
 }
@@ -1975,6 +2118,7 @@ pub extern "C" fn wr_window_new(
     thread_pool: *mut WrThreadPool,
     thread_pool_low_priority: *mut WrThreadPool,
     chunk_pool: &WrChunkPool,
+    render_backend_pool: Option<&WrRenderBackendPool>,
     glyph_raster_thread: Option<&WrGlyphRasterThread>,
     size_of_op: VoidPtrToSizeFn,
     enclosing_size_of_op: VoidPtrToSizeFn,
@@ -2025,12 +2169,12 @@ pub extern "C" fn wr_window_new(
 
     info!("WebRender - OpenGL version new {}", version);
 
-    let workers = unsafe { Arc::clone(&(*thread_pool).0) };
+    let workers = unsafe { Arc::clone(&(*thread_pool).workers) };
     let workers_low_priority = unsafe {
         if support_low_priority_threadpool {
-            Arc::clone(&(*thread_pool_low_priority).0)
+            Arc::clone(&(*thread_pool_low_priority).workers)
         } else {
-            Arc::clone(&(*thread_pool).0)
+            Arc::clone(&(*thread_pool).workers)
         }
     };
 
@@ -2108,6 +2252,9 @@ pub extern "C" fn wr_window_new(
         false
     };
 
+    let enable_shared_instance_buffer =
+        static_prefs::pref!("gfx.webrender.shared-instance-buffer");
+
     let opts = WebRenderOptions {
         enable_aa: true,
         enable_subpixel_aa,
@@ -2140,13 +2287,26 @@ pub extern "C" fn wr_window_new(
         upload_method,
         scene_builder_hooks: Some(Box::new(APZCallbacks::new(window_id))),
         render_backend_hooks: Some(Box::new(RenderBackendCallbacks)),
+        render_backend_pool: render_backend_pool.map(|p| p.0.pool.clone()),
         sampler: Some(Box::new(SamplerCallback::new(window_id))),
         max_internal_texture_size: Some(8192), // We want to tile if larger than this
         clear_color: color,
         precache_flags,
         namespace_alloc_by_client: true,
-        // Font namespace must be allocated by the client
-        shared_font_namespace: Some(next_namespace_id()),
+        // When a shared backend pool is in use, every window assigned to it
+        // must share the pool's font namespace so the pool's scene builders
+        // can resolve font keys for any window.
+        shared_font_namespace: Some(match render_backend_pool {
+            Some(p) => p.0.font_namespace,
+            None => next_namespace_id(),
+        }),
+        // For the shared-pool case we also share the pool's
+        // `SharedFontResources` instance itself: every window's RenderApi
+        // and every SB on the pool must observe the same font templates
+        // and instance maps. Without this, font registrations on one
+        // window aren't visible to scene building for another window
+        // (or any window, since the SB has the pool's instance).
+        shared_fonts: render_backend_pool.as_ref().map(|p| p.0.fonts.clone()),
         // SWGL doesn't support the GL_ALWAYS depth comparison function used by
         // `clear_caches_with_quads`, but scissored clears work well.
         clear_caches_with_quads: !software && !allow_scissored_cache_clears,
@@ -2163,6 +2323,7 @@ pub extern "C" fn wr_window_new(
         low_quality_pinch_zoom,
         max_shared_surface_size,
         enable_dithering,
+        enable_shared_instance_buffer,
         ..Default::default()
     };
 
@@ -2364,6 +2525,7 @@ pub extern "C" fn wr_transaction_remove_pipeline(txn: &mut Transaction, pipeline
 pub extern "C" fn wr_transaction_set_display_list(
     txn: &mut Transaction,
     epoch: WrEpoch,
+    namespace: WrIdNamespace,
     pipeline_id: WrPipelineId,
     dl_descriptor: BuiltDisplayListDescriptor,
     dl_items_data: &mut WrVecU8,
@@ -2376,7 +2538,7 @@ pub extern "C" fn wr_transaction_set_display_list(
 
     let dl = BuiltDisplayList::from_data(payload, dl_descriptor);
 
-    txn.set_display_list(epoch, (pipeline_id, dl));
+    txn.set_display_list(epoch, namespace, (pipeline_id, dl));
 }
 
 #[no_mangle]
@@ -2709,12 +2871,14 @@ pub extern "C" fn wr_api_send_transaction(dh: &mut DocumentHandle, transaction: 
 pub unsafe extern "C" fn wr_transaction_clear_display_list(
     txn: &mut Transaction,
     epoch: WrEpoch,
+    namespace: WrIdNamespace,
     pipeline_id: WrPipelineId,
 ) {
     let mut frame_builder = WebRenderFrameBuilder::new(pipeline_id);
-    frame_builder.dl_builder.begin();
+    // An empty display list: it holds no coordinates, so the grid is irrelevant.
+    frame_builder.dl_builder.begin(60.0);
 
-    txn.set_display_list(epoch, frame_builder.dl_builder.end());
+    txn.set_display_list(epoch, namespace, frame_builder.dl_builder.end());
 }
 
 #[no_mangle]
@@ -3811,6 +3975,49 @@ pub extern "C" fn wr_dp_push_yuv_NV16_image(
     );
 }
 
+/// Push a 2 planar P210 image.
+#[no_mangle]
+pub extern "C" fn wr_dp_push_yuv_P210_image(
+    state: &mut WrState,
+    bounds: LayoutRect,
+    clip: LayoutRect,
+    is_backface_visible: bool,
+    parent: &WrSpaceAndClipChain,
+    image_key_0: WrImageKey,
+    image_key_1: WrImageKey,
+    color_depth: WrColorDepth,
+    color_space: WrYuvColorSpace,
+    color_range: WrColorRange,
+    image_rendering: ImageRendering,
+    prefer_compositor_surface: bool,
+    supports_external_compositing: bool,
+) {
+    debug_assert!(unsafe { is_in_main_thread() || is_in_compositor_thread() });
+
+    let space_and_clip = parent.to_webrender(state.pipeline_id);
+
+    let prim_info = CommonItemProperties {
+        clip_rect: clip,
+        clip_chain_id: space_and_clip.clip_chain_id,
+        spatial_id: space_and_clip.spatial_id,
+        flags: prim_flags2(
+            is_backface_visible,
+            prefer_compositor_surface,
+            supports_external_compositing,
+        ),
+    };
+
+    state.frame_builder.dl_builder.push_yuv_image(
+        &prim_info,
+        bounds,
+        YuvData::P210(image_key_0, image_key_1),
+        color_depth,
+        color_space,
+        color_range,
+        image_rendering,
+    );
+}
+
 /// Push a yuv interleaved image.
 #[no_mangle]
 pub extern "C" fn wr_dp_push_yuv_interleaved_image(
@@ -3955,6 +4162,7 @@ pub extern "C" fn wr_dp_push_border(
     bottom: BorderSide,
     left: BorderSide,
     radius: BorderRadius,
+    inset: LayoutSideOffsets,
 ) {
     debug_assert!(unsafe { is_in_main_thread() });
 
@@ -3964,6 +4172,7 @@ pub extern "C" fn wr_dp_push_border(
         top,
         bottom,
         radius,
+        inset,
         do_aa: do_aa == AntialiasBorder::Yes,
     });
 
@@ -4394,8 +4603,8 @@ pub extern "C" fn wr_dump_serialized_display_list(state: &mut WrState) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn wr_api_begin_builder(state: &mut WrState) {
-    state.frame_builder.dl_builder.begin();
+pub unsafe extern "C" fn wr_api_begin_builder(state: &mut WrState, au_per_dev_px: i32) {
+    state.frame_builder.dl_builder.begin(au_per_dev_px as f32);
 }
 
 #[no_mangle]

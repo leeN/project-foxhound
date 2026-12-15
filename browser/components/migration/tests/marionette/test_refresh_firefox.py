@@ -46,7 +46,7 @@ class TestFirefoxRefresh(MarionetteTestCase):
             """
           let [username, password, resolve] = arguments;
           let myLogin = new global.LoginInfo(
-            "test.marionette.mozilla.com",
+            "http://test.marionette.mozilla.com",
             "http://test.marionette.mozilla.com/some/form/",
             null,
             username,
@@ -303,13 +303,14 @@ class TestFirefoxRefresh(MarionetteTestCase):
         )
 
     def checkPassword(self):
+        # Only match on the origin: the Rust backend normalizes formActionOrigin
+        # to an origin on insert, the JSON backend stores it verbatim.
         loginInfo = self.runAsyncCode(
             """
           let [resolve] = arguments;
           Services.logins.searchLoginsAsync({
-            origin: "test.marionette.mozilla.com",
-            formActionOrigin: "http://test.marionette.mozilla.com/some/form/",
-          }).then(ary => resolve(ary.length ? ary : {username: "null", password: "null"}));
+            origin: "http://test.marionette.mozilla.com",
+          }).then(resolve);
         """
         )
         self.assertEqual(len(loginInfo), 1)

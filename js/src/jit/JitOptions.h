@@ -50,7 +50,6 @@ struct DefaultJitOptions {
   bool runExtraChecks;
   bool disableJitBackend;
   bool disableJitHints;
-  bool disableAma;
   bool disableEaa;
   bool disableEdgeCaseAnalysis;
   bool disableGvn;
@@ -70,6 +69,7 @@ struct DefaultJitOptions {
   bool disableRedundantGCBarriers;
   bool disableBailoutLoopCheck;
   bool disableObjectKeysScalarReplacement;
+  bool disableCanonicalizeNaNAtUses;
 #ifdef ENABLE_PORTABLE_BASELINE_INTERP
   bool portableBaselineInterpreter;
 #endif
@@ -153,6 +153,8 @@ struct DefaultJitOptions {
   bool js_regexp_buffer_boundaries;
   bool regexp_possessive_quantifier;
   bool regexp_optimization;
+  bool regexp_masked_dispatch;
+  bool regexp_simd_in_rc;
   bool regexp_peephole_optimization;
   bool regexp_unroll;
   bool regexp_quick_check;

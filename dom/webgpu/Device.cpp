@@ -139,42 +139,14 @@ already_AddRefed<Texture> Device::CreateTexture(
 already_AddRefed<Texture> Device::CreateTexture(
     const dom::GPUTextureDescriptor& aDesc,
     Maybe<layers::RemoteTextureOwnerId> aOwnerId) {
-  ffi::WGPUTextureDescriptor desc = {};
-
-  webgpu::StringHelper label(aDesc.mLabel);
-  desc.label = label.Get();
-
-  if (aDesc.mSize.IsRangeEnforcedUnsignedLongSequence()) {
-    const auto& seq = aDesc.mSize.GetAsRangeEnforcedUnsignedLongSequence();
-    desc.size.width = seq.Length() > 0 ? seq[0] : 1;
-    desc.size.height = seq.Length() > 1 ? seq[1] : 1;
-    desc.size.depth_or_array_layers = seq.Length() > 2 ? seq[2] : 1;
-  } else if (aDesc.mSize.IsGPUExtent3DDict()) {
-    const auto& dict = aDesc.mSize.GetAsGPUExtent3DDict();
-    desc.size.width = dict.mWidth;
-    desc.size.height = dict.mHeight;
-    desc.size.depth_or_array_layers = dict.mDepthOrArrayLayers;
-  } else {
-    MOZ_CRASH("Unexpected union");
-  }
-  desc.mip_level_count = aDesc.mMipLevelCount;
-  desc.sample_count = aDesc.mSampleCount;
-  desc.dimension = ffi::WGPUTextureDimension(aDesc.mDimension);
-  desc.format = ConvertTextureFormat(aDesc.mFormat);
-  desc.usage = aDesc.mUsage;
-
-  AutoTArray<ffi::WGPUTextureFormat, 8> viewFormats;
-  for (auto format : aDesc.mViewFormats) {
-    viewFormats.AppendElement(ConvertTextureFormat(format));
-  }
-  desc.view_formats = {viewFormats.Elements(), viewFormats.Length()};
+  ConvertTextureDescriptor desc(aDesc);
 
   Maybe<ffi::WGPUSwapChainId> ownerId;
   if (aOwnerId.isSome()) {
     ownerId = Some(ffi::WGPUSwapChainId{aOwnerId->mId});
   }
 
-  RawId id = ffi::wgpu_client_create_texture(GetClient(), GetId(), &desc,
+  RawId id = ffi::wgpu_client_create_texture(GetClient(), GetId(), desc.Get(),
                                              ownerId.ptrOr(nullptr));
 
   RefPtr<Texture> texture = new Texture(this, id, aDesc);
@@ -274,9 +246,37 @@ already_AddRefed<CommandEncoder> Device::CreateCommandEncoder(
 
 already_AddRefed<RenderBundleEncoder> Device::CreateRenderBundleEncoder(
     const dom::GPURenderBundleEncoderDescriptor& aDesc) {
-  auto id = ffi::wgpu_client_make_render_bundle_encoder_id(GetClient());
-  RefPtr<RenderBundleEncoder> encoder =
-      new RenderBundleEncoder(this, id, aDesc);
+  ffi::WGPURenderBundleEncoderDescriptor desc = {};
+  desc.sample_count = aDesc.mSampleCount;
+
+  webgpu::StringHelper label(aDesc.mLabel);
+  desc.label = label.Get();
+
+  ffi::WGPUTextureFormat depthStencilFormat = {ffi::WGPUTextureFormat_Sentinel};
+  if (aDesc.mDepthStencilFormat.WasPassed()) {
+    depthStencilFormat =
+        ConvertTextureFormat(aDesc.mDepthStencilFormat.Value());
+    desc.depth_stencil_format = &depthStencilFormat;
+  }
+
+  std::vector<ffi::WGPUFfiOption_TextureFormat> colorFormats = {};
+  for (const auto i : IntegerRange(aDesc.mColorFormats.Length())) {
+    ffi::WGPUFfiOption_TextureFormat opt = {};
+    if (aDesc.mColorFormats[i].IsNull()) {
+      opt.tag = ffi::WGPUFfiOption_TextureFormat_None_TextureFormat;
+    } else {
+      opt.tag = ffi::WGPUFfiOption_TextureFormat_Some_TextureFormat;
+      opt.some = ConvertTextureFormat(aDesc.mColorFormats[i].Value());
+    }
+    colorFormats.push_back(opt);
+  }
+
+  desc.color_formats = {colorFormats.data(), colorFormats.size()};
+
+  RawId id = ffi::wgpu_client_create_render_bundle_encoder(GetClient(), GetId(),
+                                                           &desc);
+
+  RefPtr<RenderBundleEncoder> encoder = new RenderBundleEncoder(this, id);
   encoder->SetLabel(aDesc.mLabel);
   return encoder.forget();
 }
@@ -995,18 +995,12 @@ already_AddRefed<Texture> Device::InitSwapChain(
                                       gfx::ColorSpace2::SRGB,
                                       gfx::TransferFunction::SRGB);
 
-  const auto textureDesc = SwapChainTextureDescriptor(*aConfig, aCanvasSize);
-  AutoTArray<ffi::WGPUTextureFormat, 8> viewFormats;
-  for (auto format : textureDesc.mViewFormats) {
-    viewFormats.AppendElement(ConvertTextureFormat(format));
-  }
+  auto textureDesc = SwapChainTextureDescriptor(*aConfig, aCanvasSize);
+  ConvertTextureDescriptor ffiDesc(textureDesc);
 
   ffi::wgpu_client_create_swap_chain(
-      GetClient(), GetId(), mQueue->GetId(), rgbDesc.size().Width(),
-      rgbDesc.size().Height(), (int8_t)rgbDesc.format(),
-      ConvertTextureFormat(textureDesc.mFormat), textureDesc.mUsage,
-      {viewFormats.Elements(), viewFormats.Length()}, aOwnerId.mId,
-      aUseSharedTextureInSwapChain);
+      GetClient(), GetId(), mQueue->GetId(), ffiDesc.Get(),
+      (int8_t)rgbDesc.format(), aOwnerId.mId, aUseSharedTextureInSwapChain);
 
   // TODO: `mColorSpace`: <https://bugzilla.mozilla.org/show_bug.cgi?id=1846608>
   // TODO: `mAlphaMode`: <https://bugzilla.mozilla.org/show_bug.cgi?id=1846605>

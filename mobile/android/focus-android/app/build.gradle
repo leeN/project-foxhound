@@ -1,15 +1,13 @@
 plugins {
-    alias(libs.plugins.dependency.analysis)
-    alias(libs.plugins.kotlin.android)
-    alias(libs.plugins.kotlin.compose)
-    alias(libs.plugins.python.envs.plugin)
+    id 'com.android.application'
     id 'org.mozilla.conventions.zip-test-reports'
     id 'org.mozilla.nimbus-gradle-plugin'
+    id 'jacoco'
+    alias(libs.plugins.dependency.analysis)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.parcelize)
+    alias(libs.plugins.python.envs.plugin)
 }
-
-apply plugin: 'com.android.application'
-apply plugin: 'kotlin-parcelize'
-apply plugin: 'jacoco'
 
 if (gradle.mozconfig.substs.MOZILLA_OFFICIAL) {
     apply plugin: 'com.google.android.gms.oss-licenses-plugin'
@@ -62,7 +60,7 @@ android {
     }
 
     lint {
-        lintConfig = file("lint.xml")
+        lintConfig = file("../../shared-lint.xml")
         baseline = file("lint-baseline.xml")
         sarifReport = true
         sarifOutput = file("../build/reports/lint/lint-report.sarif.json")
@@ -303,9 +301,8 @@ dependencies {
     implementation libs.androidx.compose.ui.tooling
     implementation libs.androidx.constraintlayout
     implementation libs.androidx.constraintlayout.compose
-    implementation libs.androidx.core.ktx
+    implementation libs.androidx.core
     implementation libs.androidx.core.splashscreen
-    implementation libs.androidx.datastore.preferences
     implementation libs.androidx.emoji2
     implementation libs.androidx.fragment
     implementation libs.androidx.lifecycle.process
@@ -638,11 +635,18 @@ if (project.hasProperty("coverage")) {
 
 mozilla {
     ktlintSourcePaths = ["src/**/*.kt", "!**/build/**/*.kt"]
+    detektSourcePaths = [
+        "**/src/**/*.kt",
+        "!**/test/**", "!**/androidTest/**", "!**/build/**", "!**/resources/**", "!**/tmp/**",
+    ]
+    detektConfig = "$projectDir/../quality/detekt.yml"
+    detektBaseline = "$projectDir/../quality/detekt-baseline.xml"
+    detektReports = [
+        "xml": "$projectDir/../build/reports/detekt/detekt.xml",
+        "html": "$projectDir/../build/reports/detekt.html",
+    ]
 }
 
-tasks.register("detekt", Exec) {
-    group = "verification"
-    description = "Run detekt static analysis."
-    workingDir file("${gradle.mozconfig.topsrcdir}")
-    commandLine "./mach", "gradle", "-p", "mobile/android/focus-android", ":detekt"
+dependencies {
+    detektPlugins project(":components:tooling-detekt")
 }

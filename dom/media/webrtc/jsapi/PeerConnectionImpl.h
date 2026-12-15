@@ -204,7 +204,7 @@ class PeerConnectionImpl final
 
   void NotifyDataChannelClosed(DataChannel*) override;
 
-  void NotifySctpConnected() override;
+  void NotifySctpConnected(Maybe<uint16_t> aMaxChannels) override;
 
   void NotifySctpClosed() override;
 
@@ -217,8 +217,9 @@ class PeerConnectionImpl final
   virtual const std::string& GetName();
 
   // ICE events
-  void IceConnectionStateChange(const std::string& aTransportId,
-                                dom::RTCIceTransportState state);
+  void IceConnectionStateChange(
+      const std::string& aTransportId, dom::RTCIceTransportState state,
+      const Maybe<dom::IceCandidateAttributePair>& aSelectedPair);
   void IceGatheringStateChange(const std::string& aTransportId,
                                dom::RTCIceGathererState state);
   void OnCandidateFound(const std::string& aTransportId,
@@ -503,9 +504,11 @@ class PeerConnectionImpl final
 
   void OnDtlsStateChange(const std::string& aTransportId,
                          TransportLayer::State aState,
-                         const nsTArray<nsTArray<uint8_t>>& aRemoteCerts);
+                         const nsTArray<nsTArray<uint8_t>>& aRemoteCerts,
+                         Maybe<dom::RTCErrorParams> aError);
   void OnRtcpStateChange(const std::string& aTransportId,
-                         TransportLayer::State aState);
+                         TransportLayer::State aState,
+                         Maybe<dom::RTCErrorParams> aError);
   dom::RTCPeerConnectionState GetNewConnectionState() const;
   // Returns whether we need to fire a state change event
   bool UpdateConnectionState();
@@ -819,6 +822,11 @@ class PeerConnectionImpl final
   void EnsureTransports(const JsepSession& aSession);
 
   void UpdateRTCDtlsTransports();
+  // Creates/updates mSctpTransport based on whether a data section has
+  // appeared in an SDP. May run in have-remote-offer, where the
+  // RTCSctpTransport has a null transport until UpdateRTCDtlsTransports fills
+  // it in.
+  void UpdateRTCSctpTransport();
   void SaveStateForRollback();
   void RestoreStateForRollback();
   std::set<RefPtr<dom::RTCDtlsTransport>> GetActiveTransports() const;
@@ -876,6 +884,8 @@ class PeerConnectionImpl final
   std::set<std::pair<std::string, std::string>> mLocalIceCredentialsToReplace;
 
   nsTArray<RefPtr<dom::RTCRtpTransceiver>> mTransceivers;
+  // The lifecycle of worker datachannels is managed in RTCDataChannel
+  nsTArray<RefPtr<dom::RTCDataChannel>> mMainthreadDatachannels;
   RTCDtlsTransportMap mTransportIdToRTCDtlsTransport;
   RefPtr<dom::RTCSctpTransport> mSctpTransport;
   // This is similar to [[LastStableStateSender/ReceiverTransport]], but for

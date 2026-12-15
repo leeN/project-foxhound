@@ -40,8 +40,8 @@
 #include "mozilla/UseCounter.h"
 #include "mozilla/dom/CustomElementRegistry.h"
 #include "mozilla/dom/DOMException.h"
-#include "mozilla/dom/DeprecationReportBody.h"
 #include "mozilla/dom/DocGroup.h"
+#include "mozilla/dom/Document.h"
 #include "mozilla/dom/ElementBinding.h"
 #include "mozilla/dom/Exceptions.h"
 #include "mozilla/dom/HTMLElementBinding.h"
@@ -52,7 +52,6 @@
 #include "mozilla/dom/MaybeCrossOriginObject.h"
 #include "mozilla/dom/ObservableArrayProxyHandler.h"
 #include "mozilla/dom/Promise.h"
-#include "mozilla/dom/ReportingUtils.h"
 #include "mozilla/dom/ScriptSettings.h"
 #include "mozilla/dom/WebIDLGlobalNameHash.h"
 #include "mozilla/dom/WindowProxyHolder.h"
@@ -714,7 +713,7 @@ void TErrorResult<CleanupPolicy>::EnsureUTF8Validity(nsCString& aValue,
   nsCString valid;
   if (NS_SUCCEEDED(UTF_8_ENCODING->DecodeWithoutBOMHandling(aValue, valid,
                                                             aValidUpTo))) {
-    aValue = valid;
+    aValue = std::move(valid);
   } else {
     aValue.SetLength(aValidUpTo);
   }
@@ -1304,7 +1303,7 @@ size_t binding_detail::NeedsQIToWrapperCache::ObjectMoved(JSObject* aObj,
   return 0;
 }
 
-bool TryPreserveWrapper(JS::Handle<JSObject*> obj) {
+void TryPreserveWrapper(JS::Handle<JSObject*> obj) {
   MOZ_ASSERT(IsDOMObject(obj));
 
   // nsISupports objects are special cased because DOM proxies are nsISupports
@@ -1316,7 +1315,7 @@ bool TryPreserveWrapper(JS::Handle<JSObject*> obj) {
     if (cache) {
       cache->PreserveWrapper(native);
     }
-    return true;
+    return;
   }
 
   const JSClass* clasp = JS::GetClass(obj);
@@ -1327,7 +1326,7 @@ bool TryPreserveWrapper(JS::Handle<JSObject*> obj) {
                      "Should not call addProperty for proxies.");
 
   if (!clasp->preservesWrapper()) {
-    return true;
+    return;
   }
 
   WrapperCacheGetter getter = domClass->mWrapperCacheGetter;
@@ -1341,8 +1340,6 @@ bool TryPreserveWrapper(JS::Handle<JSObject*> obj) {
     cache->PreserveWrapper(
         cache, reinterpret_cast<nsScriptObjectTracer*>(domClass->mParticipant));
   }
-
-  return true;
 }
 
 bool HasReleasedWrapper(JS::Handle<JSObject*> obj) {
@@ -2503,7 +2500,8 @@ bool ReportLenientThisUnwrappingFailure(JSContext* cx, JSObject* obj) {
   nsCOMPtr<nsPIDOMWindowInner> window =
       do_QueryInterface(global.GetAsSupports());
   if (window && window->GetDoc()) {
-    window->GetDoc()->WarnOnceAbout(DeprecatedOperations::eLenientThis);
+    window->GetDoc()->WarnOnceAndReportAbout(
+        DeprecatedOperations::eLenientThis);
   }
   return true;
 }
@@ -2891,7 +2889,7 @@ struct LenientThisPolicyMixin {
     if (!ReportLenientThisUnwrappingFailure(aCx, &aArgs.callee())) {
       return false;
     }
-    aArgs.rval().set(JS::UndefinedValue());
+    aArgs.rval().setUndefined();
     return true;
   }
 };
@@ -3662,17 +3660,6 @@ bool HTMLConstructor(JSContext* aCx, unsigned aArgc, JS::Value* aVp,
   auto scopeExit =
       MakeScopeExit([&]() { (void)rv.MaybeSetPendingException(aCx); });
 
-  // 2. Let registry be null.
-  // 3. If the surrounding agent's active custom element constructor
-  //    map[NewTarget] exists:
-  // 3.1. Set registry to the surrounding agent's active custom element
-  //      constructor map[NewTarget].
-  // 3.2. Remove the surrounding agent's active custom element constructor
-  //      map[NewTarget].
-  // TODO(keithamus): Scoped registries
-
-  // 4. "Otherwise, set registry to the current global object's associated
-  //    Document's custom element registry."
   nsCOMPtr<nsPIDOMWindowInner> window =
       do_QueryInterface(global.GetAsSupports());
   if (!window) {
@@ -3681,8 +3668,6 @@ bool HTMLConstructor(JSContext* aCx, unsigned aArgc, JS::Value* aVp,
     rv.Throw(NS_ERROR_UNEXPECTED);
     return false;
   }
-  RefPtr<mozilla::dom::CustomElementRegistry> registry(
-      window->CustomElements());
 
   // Technically, per spec, a window always has a document.  In Gecko, a
   // sufficiently torn-down window might not, so check for that case.  We're
@@ -3725,6 +3710,26 @@ bool HTMLConstructor(JSContext* aCx, unsigned aArgc, JS::Value* aVp,
       return false;
     }
     if (newTarget == constructor) {
+      rv.ThrowTypeError<MSG_ILLEGAL_CONSTRUCTOR>();
+      return false;
+    }
+  }
+
+  // 2. "Let registry be null."
+  RefPtr<mozilla::dom::CustomElementRegistry> registry;
+  // 3. "If the surrounding agent's active custom element constructor
+  //    map[NewTarget] exists, then set registry to the surrounding agent's
+  //    active custom element constructor map[NewTarget]."
+  if (StaticPrefs::dom_scoped_custom_element_registries_enabled()) {
+    if (DocGroup* docGroup = doc->GetDocGroup()) {
+      registry = docGroup->GetActiveConstructorRegistry(newTarget);
+    }
+  }
+  // 4. "Otherwise, set registry to the current global object's associated
+  //    Document's custom element registry."
+  if (!registry) {
+    registry = doc->GetCustomElementRegistry();
+    if (!registry) {
       rv.ThrowTypeError<MSG_ILLEGAL_CONSTRUCTOR>();
       return false;
     }
@@ -3884,6 +3889,14 @@ bool HTMLConstructor(JSContext* aCx, unsigned aArgc, JS::Value* aVp,
         definition->mType, CustomElementData::State::eCustom));
 
     element->SetCustomElementDefinition(definition);
+
+    // https://dom.spec.whatwg.org/#create-an-element-internal
+    // Step 4: "Set element's custom element registry to registry."
+    if (StaticPrefs::dom_scoped_custom_element_registries_enabled() &&
+        registry) {
+      element->SetCustomElementRegistry(registry);
+    }
+
     // 9.10. "Return element."
   } else {
     // 12. "Let element be the last entry in definition's construction stack."
@@ -3975,44 +3988,6 @@ void SetUseCounter(UseCounterWorker aUseCounter) {
 
 namespace {
 
-#define DEPRECATED_OPERATION(_op) #_op,
-static const char* kDeprecatedOperations[] = {
-#include "nsDeprecatedOperationList.inc"
-    nullptr};
-#undef DEPRECATED_OPERATION
-
-void ReportDeprecation(nsIGlobalObject* aGlobal, Document* aDoc, nsIURI* aURI,
-                       DeprecatedOperations aOperation,
-                       const nsACString& aFileName,
-                       const Nullable<uint32_t>& aLineNumber,
-                       const Nullable<uint32_t>& aColumnNumber) {
-  MOZ_ASSERT(aURI);
-
-  nsAutoCString url;
-  ReportingUtils::StripURL(aURI, url);
-
-  nsAutoString type;
-  type.AssignASCII(kDeprecatedOperations[static_cast<size_t>(aOperation)]);
-
-  nsAutoCString key;
-  key.AssignASCII(kDeprecatedOperations[static_cast<size_t>(aOperation)]);
-  key.AppendASCII("Warning");
-
-  nsAutoString msg;
-  nsresult rv = nsContentUtils::GetMaybeLocalizedString(
-      PropertiesFile::DOM_PROPERTIES, key.get(), aDoc, msg);
-  if (NS_WARN_IF(NS_FAILED(rv))) {
-    return;
-  }
-
-  RefPtr<DeprecationReportBody> body =
-      new DeprecationReportBody(aGlobal, type, nullptr /* date */, msg,
-                                aFileName, aLineNumber, aColumnNumber);
-
-  ReportingUtils::Report(aGlobal, nsGkAtoms::deprecation, u"default"_ns,
-                         NS_ConvertUTF8toUTF16(url), body);
-}
-
 // This runnable is used to write a deprecation message from a worker to the
 // console running on the main-thread.
 class DeprecationWarningRunnable final
@@ -4038,71 +4013,6 @@ class DeprecationWarningRunnable final
   }
 };
 
-void MaybeShowDeprecationWarning(const GlobalObject& aGlobal,
-                                 DeprecatedOperations aOperation) {
-  if (NS_IsMainThread()) {
-    nsCOMPtr<nsPIDOMWindowInner> window =
-        do_QueryInterface(aGlobal.GetAsSupports());
-    if (window && window->GetExtantDoc()) {
-      window->GetExtantDoc()->WarnOnceAbout(aOperation);
-    }
-    return;
-  }
-
-  WorkerPrivate* workerPrivate = GetWorkerPrivateFromContext(aGlobal.Context());
-  if (!workerPrivate) {
-    return;
-  }
-
-  RefPtr<DeprecationWarningRunnable> runnable =
-      new DeprecationWarningRunnable(aOperation);
-  runnable->Dispatch(workerPrivate);
-}
-
-void MaybeReportDeprecation(const GlobalObject& aGlobal,
-                            DeprecatedOperations aOperation) {
-  nsCOMPtr<nsIURI> uri;
-  nsCOMPtr<Document> doc;
-  if (NS_IsMainThread()) {
-    nsCOMPtr<nsPIDOMWindowInner> window =
-        do_QueryInterface(aGlobal.GetAsSupports());
-    if (!window || !window->GetExtantDoc()) {
-      return;
-    }
-
-    doc = window->GetExtantDoc();
-    uri = doc->GetDocumentURI();
-  } else {
-    WorkerPrivate* workerPrivate =
-        GetWorkerPrivateFromContext(aGlobal.Context());
-    if (!workerPrivate) {
-      return;
-    }
-
-    uri = workerPrivate->GetResolvedScriptURI();
-  }
-
-  if (NS_WARN_IF(!uri)) {
-    return;
-  }
-
-  auto location = JSCallingLocation::Get(aGlobal.Context());
-  Nullable<uint32_t> lineNumber;
-  Nullable<uint32_t> columnNumber;
-  nsAutoCString sourceFile;
-  if (location) {
-    lineNumber.SetValue(location.mLine);
-    columnNumber.SetValue(location.mColumn);
-    ReportingUtils::StripLocationFileName(location, sourceFile);
-  }
-
-  nsCOMPtr<nsIGlobalObject> global = do_QueryInterface(aGlobal.GetAsSupports());
-  MOZ_ASSERT(global);
-
-  ReportDeprecation(global, doc, uri, aOperation, sourceFile, lineNumber,
-                    columnNumber);
-}
-
 }  // anonymous namespace
 
 void DeprecationWarning(JSContext* aCx, JSObject* aObject,
@@ -4113,13 +4023,37 @@ void DeprecationWarning(JSContext* aCx, JSObject* aObject,
     return;
   }
 
-  DeprecationWarning(global, aOperation);
-}
+  if (NS_IsMainThread()) {
+    nsCOMPtr<nsPIDOMWindowInner> window =
+        do_QueryInterface(global.GetAsSupports());
+    if (window && window->GetExtantDoc()) {
+      window->GetExtantDoc()->WarnOnceAndReportAbout(
+          aOperation, false, nsTArray<nsString>(),
+          JSCallingLocation::Get(global.Context()));
+    }
+    return;
+  }
 
-void DeprecationWarning(const GlobalObject& aGlobal,
-                        DeprecatedOperations aOperation) {
-  MaybeShowDeprecationWarning(aGlobal, aOperation);
-  MaybeReportDeprecation(aGlobal, aOperation);
+  WorkerPrivate* workerPrivate = GetWorkerPrivateFromContext(global.Context());
+  if (!workerPrivate) {
+    return;
+  }
+
+  RefPtr<DeprecationWarningRunnable> runnable =
+      new DeprecationWarningRunnable(aOperation);
+  runnable->Dispatch(workerPrivate);
+
+  nsCOMPtr<nsIURI> uri = workerPrivate->GetResolvedScriptURI();
+  if (NS_WARN_IF(!uri)) {
+    return;
+  }
+
+  nsCOMPtr<nsIGlobalObject> globalObject =
+      do_QueryInterface(global.GetAsSupports());
+  MOZ_ASSERT(globalObject);
+
+  nsContentUtils::ReportDeprecation(globalObject, nullptr, uri, aOperation,
+                                    JSCallingLocation::Get(global.Context()));
 }
 
 namespace binding_detail {

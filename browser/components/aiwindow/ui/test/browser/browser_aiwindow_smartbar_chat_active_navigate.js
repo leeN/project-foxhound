@@ -13,6 +13,10 @@ const { PromiseTestUtils } = ChromeUtils.importESModule(
   "resource://testing-common/PromiseTestUtils.sys.mjs"
 );
 
+const { MockEngineManager } = ChromeUtils.importESModule(
+  "resource://testing-common/AIWindowTestUtils.sys.mjs"
+);
+
 // AI chat content loads Fluent strings asynchronously, which may not complete
 // before the test finishes.
 PromiseTestUtils.allowMatchingRejectionsGlobally(
@@ -25,10 +29,16 @@ PromiseTestUtils.allowMatchingRejectionsGlobally(
  * showing the "stop" CTA when we start typing the next message.
  *
  * @param {MozBrowser} browser
+ * @param {MockEngineManager} mockEngineManager
  */
-async function enterChatActiveState(browser) {
+async function enterChatActiveState(browser, mockEngineManager) {
   await typeInSmartbar(browser, "hello");
   await submitSmartbar(browser);
+
+  await mockEngineManager.respondTo({
+    purpose: "chat",
+    response: "Hello from mock.",
+  });
 
   const aiWindowEl = browser.contentDocument?.querySelector("ai-window");
   const aichatBrowser = await TestUtils.waitForCondition(
@@ -61,15 +71,13 @@ async function enterChatActiveState(browser) {
 
 add_task(async function test_chat_active_url_is_recognized_as_navigate() {
   const restoreSignIn = skipSignIn();
-  const { restore } = await stubEngineNetworkBoundaries({
-    serverOptions: { streamChunks: ["Hello from mock."] },
-  });
+  const mockEngineManager = new MockEngineManager();
 
   const win = await openAIWindow();
   const browser = win.gBrowser.selectedBrowser;
 
   try {
-    await enterChatActiveState(browser);
+    await enterChatActiveState(browser, mockEngineManager);
 
     await stubLoadURL(browser, { captureURL: true });
     await typeInSmartbar(browser, "https://example.com");
@@ -78,36 +86,34 @@ add_task(async function test_chat_active_url_is_recognized_as_navigate() {
     await submitSmartbar(browser);
 
     const { called, url } = await getStubLoadURLResult(browser);
-    Assert.ok(called, "_loadURL should be called for URL-shaped input");
+    Assert.ok(called, "The load path should run for URL-shaped input");
     Assert.equal(
       url,
       "https://example.com/",
-      "_loadURL should receive the fixed-up URL"
+      "The load should receive the fixed-up URL"
     );
   } finally {
     await BrowserTestUtils.closeWindow(win);
     restoreSignIn();
-    await restore();
+    mockEngineManager.cleanupMocks();
   }
 });
 
 /**
  * Drives the chat-active state then asserts that the given input is treated
- * as a chat prompt (action stays "chat", _loadURL is not called).
+ * as a chat prompt (action stays "chat", the load path does not run).
  *
  * @param {string} input - The value to type into the smartbar.
  */
 async function assertChatInputStaysChat(input) {
   const restoreSignIn = skipSignIn();
-  const { restore } = await stubEngineNetworkBoundaries({
-    serverOptions: { streamChunks: ["Hello from mock."] },
-  });
+  const mockEngineManager = new MockEngineManager();
 
   const win = await openAIWindow();
   const browser = win.gBrowser.selectedBrowser;
 
   try {
-    await enterChatActiveState(browser);
+    await enterChatActiveState(browser, mockEngineManager);
 
     await stubLoadURL(browser, { captureURL: true });
 
@@ -136,12 +142,71 @@ async function assertChatInputStaysChat(input) {
 
     const { called } = await getStubLoadURLResult(browser);
     Assert.ok(!called, `_loadURL should NOT be called for input "${input}"`);
+
+    // Answer the second chat turn so it can finish streaming. The mock engine
+    // does not auto-respond; without this the request stays pending forever.
+    await mockEngineManager.respondTo({
+      purpose: "chat",
+      response: "Second response from mock.",
+    });
+
+    // Wait for the second chat turn to finish streaming before tearing down, so
+    // the fire-and-forget #fetchAIResponse request isn't aborted mid-flight,
+    // which would surface as an uncaught rejection.
+    await SpecialPowers.spawn(browser, [], async () => {
+      const aiWindow = content.document.querySelector("ai-window");
+      const inputCta = ContentTaskUtils.querySelectorDeep(
+        aiWindow,
+        "#ai-window-smartbar input-cta"
+      );
+      await ContentTaskUtils.waitForCondition(
+        () => inputCta.getAttribute("action") != "stop",
+        "Smartbar should return to idle before teardown"
+      );
+    });
   } finally {
     await BrowserTestUtils.closeWindow(win);
     restoreSignIn();
-    await restore();
+    mockEngineManager.cleanupMocks();
   }
 }
+
+add_task(async function test_chat_active_locked_action_wins_over_chat() {
+  const restoreSignIn = skipSignIn();
+  const mockEngineManager = new MockEngineManager();
+
+  const win = await openAIWindow();
+  const browser = win.gBrowser.selectedBrowser;
+
+  try {
+    await enterChatActiveState(browser, mockEngineManager);
+
+    await stubOpenSERP(browser);
+
+    // A plain question would normally chat while suppressed; locking "search"
+    // must route the suppressed submit through the manual action instead.
+    await typeInSmartbar(browser, "tell me about cats");
+    await selectExplicitSmartbarAction(browser, "search");
+    await waitForSmartbarAction(browser, "search");
+
+    await submitSmartbar(browser);
+
+    const searchResult = await getStubOpenSERPResult(browser);
+    Assert.ok(
+      searchResult.called,
+      "A locked search action should submit as a search even in chat-active mode"
+    );
+    Assert.equal(
+      searchResult.terms,
+      "tell me about cats",
+      `Should have correct search terms`
+    );
+  } finally {
+    await BrowserTestUtils.closeWindow(win);
+    restoreSignIn();
+    mockEngineManager.cleanupMocks();
+  }
+});
 
 add_task(async function test_chat_active_non_url_still_chats() {
   await assertChatInputStaysChat("tell me a story");

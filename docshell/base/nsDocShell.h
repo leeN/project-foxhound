@@ -9,6 +9,7 @@
 #include "mozilla/Encoding.h"
 #include "mozilla/Maybe.h"
 #include "mozilla/NotNull.h"
+#include "mozilla/Result.h"
 #include "mozilla/ScrollbarPreferences.h"
 #include "mozilla/UniquePtr.h"
 #include "mozilla/WeakPtr.h"
@@ -127,7 +128,6 @@ class nsDocShell final : public nsDocLoader,
     INTERNAL_LOAD_FLAGS_LOADURI_SETUP_FLAGS = 0xf,
 
     INTERNAL_LOAD_FLAGS_BYPASS_CLASSIFIER = 0x10,
-    INTERNAL_LOAD_FLAGS_FORCE_ALLOW_COOKIES = 0x20,
 
     // Whether the load should be treated as srcdoc load, rather than a URI one.
     INTERNAL_LOAD_FLAGS_IS_SRCDOC = 0x40,
@@ -240,22 +240,8 @@ class nsDocShell final : public nsDocLoader,
                        mozilla::dom::UserNavigationInvolvement aUserInvolvement,
                        nsIPrincipal* aTriggeringPrincipal,
                        nsIPolicyContainer* aPolicyContainer);
-  /**
-   * Process a click on a link.
-   *
-   * Works the same as OnLinkClick() except it happens immediately rather than
-   * through an event.
-   *
-   * @param aContent the content object used for triggering the link.
-   * @param aDocShellLoadState the extended load info for this load.
-   * @param aNoOpenerImplied if the link implies "noopener"
-   * @param aTriggeringPrincipal, if not passed explicitly we fall back to
-   *        the document's principal.
-   */
-  nsresult OnLinkClickSync(nsIContent* aContent,
-                           nsDocShellLoadState* aLoadState,
-                           bool aNoOpenerImplied,
-                           nsIPrincipal* aTriggeringPrincipal);
+  nsresult OnFormSubmit(mozilla::dom::HTMLFormElement* aForm,
+                        nsDocShellLoadState* aLoadState);
 
   /**
    * Process a mouse-over a link.
@@ -588,6 +574,31 @@ class nsDocShell final : public nsDocLoader,
       nsIDocumentViewer* aNewViewer,
       mozilla::dom::WindowGlobalChild* aWindowActor = nullptr);
 
+  // Finds the target browsing context for this load according to
+  // aLoadState->Target() and sets aLoadState->TargetBrowsingContext() to it.
+  nsresult ComputeNamedTargetBrowsingContext(nsDocShellLoadState* aLoadState);
+
+  /**
+   * Process a click on a link.
+   *
+   * Works the same as OnLinkClick() except it happens immediately rather than
+   * through an event.
+   *
+   * @param aContent the content object used for triggering the link.
+   * @param aDocShellLoadState the extended load info for this load.
+   * @param aNoOpenerImplied if the link implies "noopener"
+   * @param aTriggeringPrincipal, if not passed explicitly we fall back to
+   *        the document's principal.
+   */
+  nsresult OnLinkClickSync(nsIContent* aContent,
+                           nsDocShellLoadState* aLoadState,
+                           bool aNoOpenerImplied,
+                           nsIPrincipal* aTriggeringPrincipal);
+  /** Queue a task to run OnLinkClickSync. */
+  mozilla::Result<RefPtr<OnLinkClickEvent>, nsresult> OnLinkClickWithLoadState(
+      nsIContent* aContent, nsDocShellLoadState* aLoadState,
+      bool aNoOpenerImplied, nsIPrincipal* aTriggeringPrincipal);
+
   //
   // Session History
   //
@@ -795,8 +806,8 @@ class nsDocShell final : public nsDocLoader,
    *        For HTTP channels, the response code (0 otherwise).
    */
   void AddURIVisit(nsIURI* aURI, nsIURI* aPreviousURI,
-                   uint32_t aChannelRedirectFlags,
-                   uint32_t aResponseStatus = 0);
+                   uint32_t aChannelRedirectFlags, uint32_t aResponseStatus = 0,
+                   bool aIsPost = false);
 
   /**
    * Internal helper funtion
@@ -804,7 +815,8 @@ class nsDocShell final : public nsDocLoader,
   static void InternalAddURIVisit(
       nsIURI* aURI, nsIURI* aPreviousURI, uint32_t aChannelRedirectFlags,
       uint32_t aResponseStatus, mozilla::dom::BrowsingContext* aBrowsingContext,
-      nsIWidget* aWidget, uint32_t aLoadType, bool aWasUpgraded);
+      nsIWidget* aWidget, uint32_t aLoadType, bool aWasUpgraded,
+      bool aIsPost = false);
 
   static already_AddRefed<nsIURIFixupInfo> KeywordToURI(
       const nsACString& aKeyword, bool aIsPrivateContext);
@@ -1157,6 +1169,8 @@ class nsDocShell final : public nsDocLoader,
 
   void SetCurrentURIInternal(nsIURI* aURI);
 
+  void StopPendingJavascriptURLNavigations();
+
   already_AddRefed<nsIWebProgressListener> BCWebProgressListener();
 
   // data members
@@ -1241,6 +1255,16 @@ class nsDocShell final : public nsDocLoader,
   // for which these objects are needed.
   nsCOMPtr<nsIURI> mFailedURI;
   nsCOMPtr<nsIChannel> mFailedChannel;
+
+  /**
+   * Scheduled form submission navigation.
+   * This is only a weak pointer, since we only want to hold onto it
+   * as long as the event is in the queue.
+   * https://html.spec.whatwg.org/#planned-navigation
+   * We only have one per navigable, not one per form as the spec wants,
+   * see https://github.com/whatwg/html/issues/12608
+   */
+  mozilla::WeakPtr<OnLinkClickEvent> mPlannedFormNavigation;
 
   mozilla::UniquePtr<mozilla::gfx::Matrix5x4> mColorMatrix;
 

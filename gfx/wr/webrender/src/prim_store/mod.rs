@@ -2,21 +2,19 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-use api::{BorderRadius, ClipMode, ColorF};
-use api::{ImageRendering, RepeatMode, PrimitiveFlags};
-use api::{FillRule, POLYGON_CLIP_VERTEX_MAX};
+use api::ColorF;
+use api::{ImageRendering, LineOrientation, PrimitiveFlags};
 use api::units::*;
-use euclid::{SideOffsets2D, Size2D};
-use malloc_size_of::MallocSizeOf;
 use crate::clip::ClipLeafId;
+use crate::render_backend::DataStores;
+use crate::space::SnapRounding;
 use crate::quad::QuadTileClassifier;
-use crate::renderer::{GpuBufferAddress, GpuBufferHandle, GpuBufferWriterF};
+use crate::renderer::GpuBufferHandle;
 use crate::segment::EdgeMask;
-use crate::border::BorderSegmentCacheKey;
 use crate::debug_item::{DebugItem, DebugMessage};
 use crate::debug_colors;
-use glyph_rasterizer::GlyphKey;
-use crate::gpu_types::{BrushFlags, BrushSegmentGpuData, QuadSegment};
+use glyph_rasterizer::{GlyphKey, SubpixelDirection};
+use crate::gpu_types::QuadSegment;
 use crate::intern;
 use crate::picture::{PictureInstance, PictureScratch};
 use crate::render_task_graph::RenderTaskId;
@@ -24,7 +22,7 @@ use crate::resource_cache::ImageProperties;
 use std::{hash, u32, usize};
 use crate::util::Recycler;
 use crate::internal_types::{FastHashSet, LayoutPrimitiveInfo};
-use crate::visibility::PrimitiveDrawHeader;
+use crate::visibility::{PrimitiveDrawHeader, PrimitiveDrawIndex};
 
 pub mod backdrop;
 pub mod borders;
@@ -38,17 +36,15 @@ pub mod interned;
 
 pub mod storage;
 
-use backdrop::{BackdropCaptureDataHandle, BackdropRenderDataHandle, BackdropRenderScratch};
-use borders::{ImageBorderDataHandle, ImageBorderScratch, NormalBorderDataHandle, NormalBorderScratch};
+use backdrop::{BackdropCaptureDataHandle, BackdropRenderDataHandle};
+use borders::{ImageBorderDataHandle, NormalBorderDataHandle};
 use gradient::{LinearGradientDataHandle, RadialGradientDataHandle, ConicGradientDataHandle};
-use image::{ImageDataHandle, ImageScratch, VisibleImageTile, YuvImageDataHandle};
+use image::{ImageDataHandle, YuvImageDataHandle};
 use line_dec::LineDecorationDataHandle;
 use picture::PictureDataHandle;
 use rectangle::RectangleDataHandle;
 use text_run::{TextRunDataHandle, TextRunScratch};
 use crate::box_shadow::BoxShadowDataHandle;
-
-pub const VECS_PER_SEGMENT: usize = 2;
 
 #[cfg_attr(feature = "capture", derive(Serialize))]
 #[cfg_attr(feature = "replay", derive(Deserialize))]
@@ -190,232 +186,18 @@ impl From<WorldRect> for RectKey {
     }
 }
 
-/// To create a fixed-size representation of a polygon, we use a fixed
-/// number of points. Our initialization method restricts us to values
-/// <= 32. If our constant POLYGON_CLIP_VERTEX_MAX is > 32, the Rust
-/// compiler will complain.
-#[cfg_attr(feature = "capture", derive(Serialize))]
-#[cfg_attr(feature = "replay", derive(Deserialize))]
-#[derive(Copy, Debug, Clone, Hash, MallocSizeOf, PartialEq)]
-pub struct PolygonKey {
-    pub point_count: u8,
-    pub points: [PointKey; POLYGON_CLIP_VERTEX_MAX],
-    pub fill_rule: FillRule,
-}
+// `PolygonKey` now lives in `webrender_api` so builder-side interning keys can
+// reference it. Re-exported here to keep existing references working.
+pub use api::key_types::PolygonKey;
 
-impl PolygonKey {
-    pub fn new(
-        points_layout: &Vec<LayoutPoint>,
-        fill_rule: FillRule,
-    ) -> Self {
-        // We have to fill fixed-size arrays with data from a Vec.
-        // We'll do this by initializing the arrays to known-good
-        // values then overwriting those values as long as our
-        // iterator provides values.
-        let mut points: [PointKey; POLYGON_CLIP_VERTEX_MAX] = [PointKey { x: 0.0, y: 0.0}; POLYGON_CLIP_VERTEX_MAX];
+// `SideOffsetsKey`, `SizeKey`, `PointKey` and `VectorKey` now live in
+// `webrender_api` so builder-side interning keys can reference them. Re-exported
+// here to keep existing references working.
+pub use api::key_types::VectorKey;
 
-        let mut point_count: u8 = 0;
-        for (src, dest) in points_layout.iter().zip(points.iter_mut()) {
-            *dest = (*src as LayoutPoint).into();
-            point_count = point_count + 1;
-        }
-
-        PolygonKey {
-            point_count,
-            points,
-            fill_rule,
-        }
-    }
-}
-
-impl Eq for PolygonKey {}
-
-/// A hashable SideOffset2D that can be used in primitive keys.
-#[cfg_attr(feature = "capture", derive(Serialize))]
-#[cfg_attr(feature = "replay", derive(Deserialize))]
-#[derive(Debug, Clone, MallocSizeOf, PartialEq)]
-pub struct SideOffsetsKey {
-    pub top: f32,
-    pub right: f32,
-    pub bottom: f32,
-    pub left: f32,
-}
-
-impl Eq for SideOffsetsKey {}
-
-impl hash::Hash for SideOffsetsKey {
-    fn hash<H: hash::Hasher>(&self, state: &mut H) {
-        self.top.to_bits().hash(state);
-        self.right.to_bits().hash(state);
-        self.bottom.to_bits().hash(state);
-        self.left.to_bits().hash(state);
-    }
-}
-
-impl From<SideOffsetsKey> for LayoutSideOffsets {
-    fn from(key: SideOffsetsKey) -> LayoutSideOffsets {
-        LayoutSideOffsets::new(
-            key.top,
-            key.right,
-            key.bottom,
-            key.left,
-        )
-    }
-}
-
-impl<U> From<SideOffsets2D<f32, U>> for SideOffsetsKey {
-    fn from(offsets: SideOffsets2D<f32, U>) -> SideOffsetsKey {
-        SideOffsetsKey {
-            top: offsets.top,
-            right: offsets.right,
-            bottom: offsets.bottom,
-            left: offsets.left,
-        }
-    }
-}
-
-/// A hashable size for using as a key during primitive interning.
-#[cfg_attr(feature = "capture", derive(Serialize))]
-#[cfg_attr(feature = "replay", derive(Deserialize))]
-#[derive(Copy, Debug, Clone, MallocSizeOf, PartialEq)]
-pub struct SizeKey {
-    w: f32,
-    h: f32,
-}
-
-impl Eq for SizeKey {}
-
-impl hash::Hash for SizeKey {
-    fn hash<H: hash::Hasher>(&self, state: &mut H) {
-        self.w.to_bits().hash(state);
-        self.h.to_bits().hash(state);
-    }
-}
-
-impl From<SizeKey> for LayoutSize {
-    fn from(key: SizeKey) -> LayoutSize {
-        LayoutSize::new(key.w, key.h)
-    }
-}
-
-impl<U> From<Size2D<f32, U>> for SizeKey {
-    fn from(size: Size2D<f32, U>) -> SizeKey {
-        SizeKey {
-            w: size.width,
-            h: size.height,
-        }
-    }
-}
-
-/// A hashable vec for using as a key during primitive interning.
-#[cfg_attr(feature = "capture", derive(Serialize))]
-#[cfg_attr(feature = "replay", derive(Deserialize))]
-#[derive(Copy, Debug, Clone, MallocSizeOf, PartialEq)]
-pub struct VectorKey {
-    pub x: f32,
-    pub y: f32,
-}
-
-impl Eq for VectorKey {}
-
-impl hash::Hash for VectorKey {
-    fn hash<H: hash::Hasher>(&self, state: &mut H) {
-        self.x.to_bits().hash(state);
-        self.y.to_bits().hash(state);
-    }
-}
-
-impl From<VectorKey> for LayoutVector2D {
-    fn from(key: VectorKey) -> LayoutVector2D {
-        LayoutVector2D::new(key.x, key.y)
-    }
-}
-
-impl From<VectorKey> for WorldVector2D {
-    fn from(key: VectorKey) -> WorldVector2D {
-        WorldVector2D::new(key.x, key.y)
-    }
-}
-
-impl From<LayoutVector2D> for VectorKey {
-    fn from(vec: LayoutVector2D) -> VectorKey {
-        VectorKey {
-            x: vec.x,
-            y: vec.y,
-        }
-    }
-}
-
-impl From<WorldVector2D> for VectorKey {
-    fn from(vec: WorldVector2D) -> VectorKey {
-        VectorKey {
-            x: vec.x,
-            y: vec.y,
-        }
-    }
-}
-
-/// A hashable point for using as a key during primitive interning.
-#[cfg_attr(feature = "capture", derive(Serialize))]
-#[cfg_attr(feature = "replay", derive(Deserialize))]
-#[derive(Debug, Copy, Clone, MallocSizeOf, PartialEq)]
-pub struct PointKey {
-    pub x: f32,
-    pub y: f32,
-}
-
-impl Eq for PointKey {}
-
-impl hash::Hash for PointKey {
-    fn hash<H: hash::Hasher>(&self, state: &mut H) {
-        self.x.to_bits().hash(state);
-        self.y.to_bits().hash(state);
-    }
-}
-
-impl From<PointKey> for LayoutPoint {
-    fn from(key: PointKey) -> LayoutPoint {
-        LayoutPoint::new(key.x, key.y)
-    }
-}
-
-impl From<LayoutPoint> for PointKey {
-    fn from(p: LayoutPoint) -> PointKey {
-        PointKey {
-            x: p.x,
-            y: p.y,
-        }
-    }
-}
-
-impl From<PicturePoint> for PointKey {
-    fn from(p: PicturePoint) -> PointKey {
-        PointKey {
-            x: p.x,
-            y: p.y,
-        }
-    }
-}
-
-impl From<WorldPoint> for PointKey {
-    fn from(p: WorldPoint) -> PointKey {
-        PointKey {
-            x: p.x,
-            y: p.y,
-        }
-    }
-}
-
-/// A hashable float for using as a key during primitive interning.
-
-#[cfg_attr(feature = "capture", derive(Serialize))]
-#[cfg_attr(feature = "replay", derive(Deserialize))]
-#[derive(Debug, Clone, Eq, MallocSizeOf, PartialEq, Hash)]
-pub struct PrimKeyCommonData {
-    pub flags: PrimitiveFlags,
-    pub aligned_aa_edges: EdgeMask,
-    pub transformed_aa_edges: EdgeMask,
-}
+// `PrimKeyCommonData` now lives in `webrender_api` so interned keys reference
+// only api-resident types. Re-exported here to keep existing references working.
+pub use api::key_types::PrimKeyCommonData;
 
 impl From<&LayoutPrimitiveInfo> for PrimKeyCommonData {
     fn from(info: &LayoutPrimitiveInfo) -> Self {
@@ -427,13 +209,10 @@ impl From<&LayoutPrimitiveInfo> for PrimKeyCommonData {
     }
 }
 
-#[cfg_attr(feature = "capture", derive(Serialize))]
-#[cfg_attr(feature = "replay", derive(Deserialize))]
-#[derive(Debug, Clone, Eq, MallocSizeOf, PartialEq, Hash)]
-pub struct PrimKey<T: MallocSizeOf> {
-    pub common: PrimKeyCommonData,
-    pub kind: T,
-}
+// `PrimKey<T>` now lives in `webrender_api::interned_prims` so builder-side
+// interning can construct the alias-based keys. Re-exported here to keep
+// existing references working.
+pub use api::interned_prims::PrimKey;
 
 #[cfg_attr(feature = "capture", derive(Serialize))]
 #[cfg_attr(feature = "replay", derive(Deserialize))]
@@ -441,13 +220,6 @@ pub struct PrimKey<T: MallocSizeOf> {
 #[derive(Debug)]
 pub struct PrimTemplateCommonData {
     pub flags: PrimitiveFlags,
-    pub opacity: PrimitiveOpacity,
-    /// Address of the per-primitive data in the GPU cache.
-    ///
-    /// TODO: This is only valid during the current frame and must
-    /// be overwritten each frame. We should move this out of the
-    /// common data to avoid accidental reuse.
-    pub gpu_buffer_address: GpuBufferAddress,
     pub aligned_aa_edges: EdgeMask,
     pub transformed_aa_edges: EdgeMask,
 }
@@ -456,8 +228,6 @@ impl PrimTemplateCommonData {
     pub fn with_key_common(common: PrimKeyCommonData) -> Self {
         PrimTemplateCommonData {
             flags: common.flags,
-            gpu_buffer_address: GpuBufferAddress::INVALID,
-            opacity: PrimitiveOpacity::translucent(),
             aligned_aa_edges: common.aligned_aa_edges,
             transformed_aa_edges: common.transformed_aa_edges,
         }
@@ -481,16 +251,6 @@ pub struct VisibleMaskImageTile {
     pub task_id: RenderTaskId,
 }
 
-/// Information about how to cache a border segment,
-/// along with the current render task cache entry.
-#[cfg_attr(feature = "capture", derive(Serialize))]
-#[cfg_attr(feature = "replay", derive(Deserialize))]
-#[derive(Debug, MallocSizeOf)]
-pub struct BorderSegmentInfo {
-    pub local_task_size: LayoutSize,
-    pub cache_key: BorderSegmentCacheKey,
-}
-
 /// Represents the visibility state of a segment (wrt clip masks).
 #[cfg_attr(feature = "capture", derive(Serialize))]
 #[derive(Debug, Clone)]
@@ -503,221 +263,9 @@ pub enum ClipMaskKind {
     Clipped,
 }
 
-#[cfg_attr(feature = "capture", derive(Serialize))]
-#[cfg_attr(feature = "replay", derive(Deserialize))]
-#[derive(Debug, Clone, MallocSizeOf)]
-pub struct BrushSegment {
-    pub local_rect: LayoutRect,
-    pub may_need_clip_mask: bool,
-    pub edge_flags: EdgeMask,
-    pub extra_data: [f32; 4],
-    pub brush_flags: BrushFlags,
-}
-
-impl BrushSegment {
-    pub fn new(
-        local_rect: LayoutRect,
-        may_need_clip_mask: bool,
-        edge_flags: EdgeMask,
-        extra_data: [f32; 4],
-        brush_flags: BrushFlags,
-    ) -> Self {
-        Self {
-            local_rect,
-            may_need_clip_mask,
-            edge_flags,
-            extra_data,
-            brush_flags,
-        }
-    }
-
-    pub fn gpu_data(&self) -> BrushSegmentGpuData {
-        BrushSegmentGpuData {
-            local_rect: self.local_rect,
-            extra_data: self.extra_data,
-        }
-    }
-
-    pub fn write_gpu_blocks(&self, writer: &mut GpuBufferWriterF) {
-        writer.push(&self.gpu_data());
-    }
-}
-
-#[derive(Debug, Clone)]
-#[repr(C)]
-#[cfg_attr(feature = "capture", derive(Serialize))]
-#[cfg_attr(feature = "replay", derive(Deserialize))]
-struct ClipRect {
-    rect: LayoutRect,
-    mode: f32,
-}
-
-#[derive(Debug, Clone)]
-#[repr(C)]
-#[cfg_attr(feature = "capture", derive(Serialize))]
-#[cfg_attr(feature = "replay", derive(Deserialize))]
-struct ClipCorner {
-    rect: LayoutRect,
-    outer_radius_x: f32,
-    outer_radius_y: f32,
-    inner_radius_x: f32,
-    inner_radius_y: f32,
-}
-
-impl ClipCorner {
-    fn uniform(rect: LayoutRect, outer_radius: f32, inner_radius: f32) -> ClipCorner {
-        ClipCorner {
-            rect,
-            outer_radius_x: outer_radius,
-            outer_radius_y: outer_radius,
-            inner_radius_x: inner_radius,
-            inner_radius_y: inner_radius,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-#[repr(C)]
-#[cfg_attr(feature = "capture", derive(Serialize))]
-#[cfg_attr(feature = "replay", derive(Deserialize))]
-pub struct ClipData {
-    rect: ClipRect,
-    top_left: ClipCorner,
-    top_right: ClipCorner,
-    bottom_left: ClipCorner,
-    bottom_right: ClipCorner,
-}
-
-impl ClipData {
-    pub fn rounded_rect(size: LayoutSize, radii: &BorderRadius, mode: ClipMode) -> ClipData {
-        // TODO(gw): For simplicity, keep most of the clip GPU structs the
-        //           same as they were, even though the origin is now always
-        //           zero, since they are in the clip's local space. In future,
-        //           we could reduce the GPU cache size of ClipData.
-        let rect = LayoutRect::from_size(size);
-
-        ClipData {
-            rect: ClipRect {
-                rect,
-                mode: mode as u32 as f32,
-            },
-            top_left: ClipCorner {
-                rect: LayoutRect::from_origin_and_size(
-                    LayoutPoint::new(rect.min.x, rect.min.y),
-                    LayoutSize::new(radii.top_left.width, radii.top_left.height),
-                ),
-                outer_radius_x: radii.top_left.width,
-                outer_radius_y: radii.top_left.height,
-                inner_radius_x: 0.0,
-                inner_radius_y: 0.0,
-            },
-            top_right: ClipCorner {
-                rect: LayoutRect::from_origin_and_size(
-                    LayoutPoint::new(
-                        rect.max.x - radii.top_right.width,
-                        rect.min.y,
-                    ),
-                    LayoutSize::new(radii.top_right.width, radii.top_right.height),
-                ),
-                outer_radius_x: radii.top_right.width,
-                outer_radius_y: radii.top_right.height,
-                inner_radius_x: 0.0,
-                inner_radius_y: 0.0,
-            },
-            bottom_left: ClipCorner {
-                rect: LayoutRect::from_origin_and_size(
-                    LayoutPoint::new(
-                        rect.min.x,
-                        rect.max.y - radii.bottom_left.height,
-                    ),
-                    LayoutSize::new(radii.bottom_left.width, radii.bottom_left.height),
-                ),
-                outer_radius_x: radii.bottom_left.width,
-                outer_radius_y: radii.bottom_left.height,
-                inner_radius_x: 0.0,
-                inner_radius_y: 0.0,
-            },
-            bottom_right: ClipCorner {
-                rect: LayoutRect::from_origin_and_size(
-                    LayoutPoint::new(
-                        rect.max.x - radii.bottom_right.width,
-                        rect.max.y - radii.bottom_right.height,
-                    ),
-                    LayoutSize::new(radii.bottom_right.width, radii.bottom_right.height),
-                ),
-                outer_radius_x: radii.bottom_right.width,
-                outer_radius_y: radii.bottom_right.height,
-                inner_radius_x: 0.0,
-                inner_radius_y: 0.0,
-            },
-        }
-    }
-
-    pub fn uniform(size: LayoutSize, radius: f32, mode: ClipMode) -> ClipData {
-        // TODO(gw): For simplicity, keep most of the clip GPU structs the
-        //           same as they were, even though the origin is now always
-        //           zero, since they are in the clip's local space. In future,
-        //           we could reduce the GPU cache size of ClipData.
-        let rect = LayoutRect::from_size(size);
-
-        ClipData {
-            rect: ClipRect {
-                rect,
-                mode: mode as u32 as f32,
-            },
-            top_left: ClipCorner::uniform(
-                LayoutRect::from_origin_and_size(
-                    LayoutPoint::new(rect.min.x, rect.min.y),
-                    LayoutSize::new(radius, radius),
-                ),
-                radius,
-                0.0,
-            ),
-            top_right: ClipCorner::uniform(
-                LayoutRect::from_origin_and_size(
-                    LayoutPoint::new(rect.max.x - radius, rect.min.y),
-                    LayoutSize::new(radius, radius),
-                ),
-                radius,
-                0.0,
-            ),
-            bottom_left: ClipCorner::uniform(
-                LayoutRect::from_origin_and_size(
-                    LayoutPoint::new(rect.min.x, rect.max.y - radius),
-                    LayoutSize::new(radius, radius),
-                ),
-                radius,
-                0.0,
-            ),
-            bottom_right: ClipCorner::uniform(
-                LayoutRect::from_origin_and_size(
-                    LayoutPoint::new(
-                        rect.max.x - radius,
-                        rect.max.y - radius,
-                    ),
-                    LayoutSize::new(radius, radius),
-                ),
-                radius,
-                0.0,
-            ),
-        }
-    }
-}
-
-/// A hashable descriptor for nine-patches, used by image and
-/// gradient borders.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, MallocSizeOf)]
-#[cfg_attr(feature = "capture", derive(Serialize))]
-#[cfg_attr(feature = "replay", derive(Deserialize))]
-pub struct NinePatchDescriptor {
-    pub width: i32,
-    pub height: i32,
-    pub slice: DeviceIntSideOffsets,
-    pub fill: bool,
-    pub repeat_horizontal: RepeatMode,
-    pub repeat_vertical: RepeatMode,
-    pub widths: SideOffsetsKey,
-}
+// `NinePatchDescriptor` now lives in `webrender_api` so builder-side interning
+// keys can reference it. Re-exported here to keep existing references working.
+pub use api::key_types::NinePatchDescriptor;
 
 #[derive(Debug)]
 #[cfg_attr(feature = "capture", derive(Serialize))]
@@ -820,20 +368,91 @@ pub struct PrimitiveInstance {
     /// `PrimTemplateCommonData.prim_size` but is per-instance now so that the
     /// intern key can deduplicate across differently-sized instances of the
     /// same prim shape.
-    pub unsnapped_prim_rect: LayoutRect,
+    pub unsnapped_pattern_rect: LayoutRect,
+}
+
+/// How a primitive's clips round to the device pixel grid. Distinct from how
+/// the prim's own rect rounds (see `SnapPolicy::rect`): a text run rounds its
+/// rect out on both axes but its clips out only on the non-sub-pixel axis, and
+/// a surface rounds its rect out but leaves its clips exact.
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub enum ClipSnap {
+    /// Snap every clip edge to the nearest device pixel. Used by prims that
+    /// snap their whole geometry to the grid (`snaps`).
+    Nearest,
+    /// Leave clip edges exact. Used by device-space surfaces, whose clips must
+    /// stay at the sub-pixel position matching their contents (bug 2050692).
+    Exact,
+    /// Device-space text run: round out on the non-sub-pixel axis, keep the
+    /// sub-pixel axis exact (bug 2055145 / bug 2050692). `RoundOut` when the run
+    /// has no sub-pixel positioning.
+    Text(SnapRounding),
+}
+
+/// The device-grid snapping policy for one primitive: how its own bounding rect
+/// rounds, and how its clips round. These are separate axes - e.g. a line
+/// decoration is `{ rect: Line, clip: Nearest }`, a text run is
+/// `{ rect: RoundOut, clip: Text(..) }`, a surface is `{ rect: RoundOut, clip:
+/// Exact }`.
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct SnapPolicy {
+    pub rect: SnapRounding,
+    pub clip: ClipSnap,
 }
 
 impl PrimitiveInstance {
     pub fn new(
         kind: PrimitiveKind,
         clip_leaf_id: ClipLeafId,
-        unsnapped_prim_rect: LayoutRect,
+        unsnapped_pattern_rect: LayoutRect,
     ) -> Self {
         PrimitiveInstance {
             kind,
             clip_leaf_id,
-            unsnapped_prim_rect,
+            unsnapped_pattern_rect,
         }
+    }
+
+    /// How this prim rounds to the device pixel grid: its own rect and its
+    /// clips (see `SnapPolicy`).
+    ///
+    /// `snaps` is the prim's snap policy, taken from its clip leaf: `false` for
+    /// a device-space prim (text run or surface) that stays at exact sub-pixel
+    /// positions and only needs a conservative, grid-aligned footprint. A
+    /// decoration line snaps its thickness specially so it can't vanish or
+    /// double with scale (bug 1783779); everything else snaps to the nearest
+    /// pixel.
+    ///
+    /// The two rounding axes differ for device-space prims: a text run rounds
+    /// its clip *out* on the non-sub-pixel axis so a grid-snapped glyph row is
+    /// never shaved by a fractional clip edge (bug 2055145), while keeping the
+    /// sub-pixel axis exact so the clip keeps matching the glyph's exact
+    /// sub-pixel position (bug 2050692); a surface leaves its clips exact. Both
+    /// keep a `RoundOut` bounding rect. The sub-pixel axis comes from the run's
+    /// own font, so clip code stays agnostic to `subpx_dir`.
+    pub fn snap_policy(&self, snaps: bool, data_stores: &DataStores) -> SnapPolicy {
+        if !snaps {
+            let clip = if let PrimitiveKind::TextRun { data_handle, .. } = self.kind {
+                ClipSnap::Text(match data_stores.text_run[data_handle].font.get_subpx_dir() {
+                    SubpixelDirection::Horizontal =>
+                        SnapRounding::RoundOutNonSubpx { subpx_horizontal: true },
+                    SubpixelDirection::Vertical =>
+                        SnapRounding::RoundOutNonSubpx { subpx_horizontal: false },
+                    SubpixelDirection::None => SnapRounding::RoundOut,
+                })
+            } else {
+                ClipSnap::Exact
+            };
+            return SnapPolicy { rect: SnapRounding::RoundOut, clip };
+        }
+        let rect = match self.kind {
+            PrimitiveKind::LineDecoration { data_handle, .. } => SnapRounding::Line {
+                horizontal: data_stores.line_decoration[data_handle].kind.orientation
+                    == LineOrientation::Horizontal,
+            },
+            _ => SnapRounding::Nearest,
+        };
+        SnapPolicy { rect, clip: ClipSnap::Nearest }
     }
 
     pub fn uid(&self) -> intern::ItemUid {
@@ -885,52 +504,37 @@ impl PrimitiveInstance {
     }
 }
 
-#[cfg_attr(feature = "capture", derive(Serialize))]
-#[derive(Debug)]
-pub struct BrushSegmentation {
-    pub gpu_data: GpuBufferAddress,
-    pub segments_range: SegmentsRange,
-}
-
 pub type GlyphKeyStorage = storage::Storage<GlyphKey>;
-pub type SegmentStorage = storage::Storage<BrushSegment>;
-pub type SegmentsRange = storage::Range<BrushSegment>;
-pub type SegmentInstanceStorage = storage::Storage<BrushSegmentation>;
-pub type SegmentInstanceIndex = storage::Index<BrushSegmentation>;
+
 /// Per-frame scratch storage. All fields are cleared every frame in
 /// `begin_frame`. Anything written here lives only for the current frame.
 #[cfg_attr(feature = "capture", derive(Serialize))]
 pub struct PrimitiveFrameScratch {
-    /// Per-frame draw headers, one entry per `PrimitiveInstance`.
-    /// Resized to `prim_instances.len()` at frame start and identity-
-    /// indexed by `PrimitiveInstanceIndex.0` (a follow-up will switch
-    /// this to push-per-draw with `Index<PrimitiveDrawHeader>`). Holds
-    /// visibility state, clip chain and clip-task index for each
-    /// visible primitive.
-    pub draws: Vec<PrimitiveDrawHeader>,
+    /// Per-frame draw headers. Holds visibility state, clip chain and
+    /// clip-task index for each visible primitive.
+    ///
+    /// Densely populated: the visibility pass pushes one entry per primitive it
+    /// finds is drawn, so the length tracks drawn primitives rather than scene
+    /// size, and an entry existing at all means it was written this frame.
+    ///
+    /// Deliberately private: reach entries through `draw`/`draw_mut`, keyed by
+    /// `PrimitiveDrawIndex`. Use `draw_index_for_instance` to go from a
+    /// primitive instance to its draw, and `PrimitiveDrawHeader`'s
+    /// `prim_instance_index` to go back.
+    draws: Vec<PrimitiveDrawHeader>,
 
-    /// Per-frame scratch for NormalBorder primitives.
-    pub normal_border: storage::Storage<NormalBorderScratch>,
-
-    /// Per-frame scratch for BackdropRender primitives. Captures the
-    /// source sub-graph render task id at prepare time so batch reads
-    /// don't reach into the source Picture's per-frame state.
-    pub backdrop_render: storage::Storage<BackdropRenderScratch>,
+    /// Maps a primitive instance to the draw pushed for it this frame, or
+    /// `PrimitiveDrawIndex::INVALID` when the instance produced no draw (it was
+    /// culled, or its cluster was not visited). Exists because the visibility
+    /// and prepare passes both walk primitive instances; it becomes redundant
+    /// once they iterate draws directly.
+    instance_to_draw: Vec<PrimitiveDrawIndex>,
 
     /// Per-frame scratch for Picture primitives. Holds the picture's
     /// primary/secondary render task ids and any per-composite-mode
     /// extra GPU buffer addresses. Indexed by `scratch_handle` on
     /// `PrimitiveKind::Picture`.
     pub pictures: storage::Storage<PictureScratch>,
-
-    /// Per-frame scratch for Image primitives. Holds the source render
-    /// task (or a Range of per-tile tasks for tiled images), normalized-
-    /// uvs flag, and image adjustment.
-    pub images: storage::Storage<ImageScratch>,
-
-    /// Per-tile entries for tiled Image primitives. Each `ImageScratch`
-    /// holds a `Range` into this storage.
-    pub visible_image_tiles: storage::Storage<VisibleImageTile>,
 
     /// Per-frame scratch for TextRun primitives. Holds the per-frame
     /// font snapshot, glyph-key range, snapping offset, and raster
@@ -943,32 +547,6 @@ pub struct PrimitiveFrameScratch {
     /// graduated to per-frame here so the scene buffer cannot grow
     /// unbounded between scene rebuilds.
     pub glyph_keys: GlyphKeyStorage,
-
-    /// A list of brush segments built each frame for the segmented
-    /// brush primitives (Rectangle, YuvImage, non-tiled Image). The
-    /// segment builder runs every frame for every visible segmented
-    /// prim.
-    pub segments: SegmentStorage,
-
-    /// A list of per-prim brush segmentation records (segments range
-    /// + GPU buffer address). Each PrimitiveDrawHeader.segment_instance_index
-    /// holds an index into this storage, or UNUSED for non-segmented
-    /// prims.
-    pub segment_instances: SegmentInstanceStorage,
-
-    /// Trailing-array store for per-segment cached render-task ids
-    /// referenced by NormalBorderScratch entries.
-    pub border_task_ids: storage::Storage<RenderTaskId>,
-
-    /// Per-frame BorderSegmentInfo arena. NormalBorder builds its
-    /// edge/corner segment list each frame against the prim's size and
-    /// stores the resulting range on `NormalBorderScratch`.
-    pub border_segments: storage::Storage<BorderSegmentInfo>,
-
-    /// Per-frame scratch for ImageBorder primitives. Holds the range
-    /// into `segments` for the nine-patch brush segments built each
-    /// frame against the prim's size.
-    pub image_border: storage::Storage<ImageBorderScratch>,
 
     /// Contains a list of clip mask instance parameters
     /// per segment generated.
@@ -991,18 +569,10 @@ impl Default for PrimitiveFrameScratch {
     fn default() -> Self {
         PrimitiveFrameScratch {
             draws: Vec::new(),
-            normal_border: storage::Storage::new(0),
-            backdrop_render: storage::Storage::new(0),
+            instance_to_draw: Vec::new(),
             pictures: storage::Storage::new(0),
-            images: storage::Storage::new(0),
-            visible_image_tiles: storage::Storage::new(0),
             text_runs: storage::Storage::new(0),
             glyph_keys: GlyphKeyStorage::new(0),
-            segments: SegmentStorage::new(0),
-            segment_instances: SegmentInstanceStorage::new(0),
-            border_task_ids: storage::Storage::new(0),
-            border_segments: storage::Storage::new(0),
-            image_border: storage::Storage::new(0),
             clip_mask_instances: Vec::new(),
             debug_items: Vec::new(),
             required_sub_graphs: FastHashSet::default(),
@@ -1013,20 +583,87 @@ impl Default for PrimitiveFrameScratch {
 }
 
 impl PrimitiveFrameScratch {
+    /// Prepare the draw storage for a new frame over a scene with `prim_count`
+    /// primitive instances.
+    pub fn reset_draws(&mut self, prim_count: usize) {
+        self.draws.clear();
+        self.instance_to_draw.clear();
+        self.instance_to_draw.resize(prim_count, PrimitiveDrawIndex::INVALID);
+    }
+
+    /// Record a draw for the primitive instance named by the header, and return
+    /// its index. Called once per drawn primitive by the visibility pass.
+    pub fn push_draw(&mut self, header: PrimitiveDrawHeader) -> PrimitiveDrawIndex {
+        let prim_instance_index = header.prim_instance_index;
+        debug_assert!(prim_instance_index.0 != PrimitiveInstanceIndex::INVALID.0);
+
+        let draw_index = PrimitiveDrawIndex::from_u32(self.draws.len() as u32);
+        self.draws.push(header);
+        self.instance_to_draw[prim_instance_index.0 as usize] = draw_index;
+
+        draw_index
+    }
+
+    /// Check that the visibility pass resolved a state for every draw it
+    /// pushed. A draw is pushed before its state is known in the common case
+    /// (the tile-cache dependency update decides it), so a path that pushes and
+    /// then fails to resolve would leave `DrawState::Unset` for prepare and
+    /// batching to trip over.
+    pub fn assert_draws_resolved(&self) {
+        #[cfg(debug_assertions)]
+        {
+            for draw in &self.draws {
+                assert!(
+                    !matches!(draw.state, crate::visibility::DrawState::Unset),
+                    "bug: draw for {:?} left Unset by the visibility pass",
+                    draw.prim_instance_index,
+                );
+            }
+        }
+    }
+
+    /// The draw pushed for a primitive instance this frame, if any.
+    pub fn draw_index_for_instance(
+        &self,
+        prim_instance_index: PrimitiveInstanceIndex,
+    ) -> Option<PrimitiveDrawIndex> {
+        let draw_index = self.instance_to_draw[prim_instance_index.0 as usize];
+
+        if draw_index == PrimitiveDrawIndex::INVALID {
+            None
+        } else {
+            Some(draw_index)
+        }
+    }
+
+    /// The draw header for a draw index, as carried by the command stream and
+    /// by consumers such as `PlaneSplitAnchor` and `ExternalSurfaceDescriptor`.
+    pub fn draw(&self, draw_index: PrimitiveDrawIndex) -> &PrimitiveDrawHeader {
+        &self.draws[draw_index.0 as usize]
+    }
+
+    pub fn draw_mut(&mut self, draw_index: PrimitiveDrawIndex) -> &mut PrimitiveDrawHeader {
+        &mut self.draws[draw_index.0 as usize]
+    }
+
+    /// The draw header for a primitive instance, if it produced a draw this
+    /// frame. Convenience for the passes that still walk primitive instances
+    /// rather than draws; goes away once they iterate draws directly.
+    pub fn draw_for_instance(
+        &self,
+        prim_instance_index: PrimitiveInstanceIndex,
+    ) -> Option<&PrimitiveDrawHeader> {
+        self.draw_index_for_instance(prim_instance_index)
+            .map(|draw_index| self.draw(draw_index))
+    }
+
+
     pub fn recycle(&mut self, recycler: &mut Recycler) {
         recycler.recycle_vec(&mut self.draws);
-        self.normal_border.recycle(recycler);
-        self.backdrop_render.recycle(recycler);
+        recycler.recycle_vec(&mut self.instance_to_draw);
         self.pictures.recycle(recycler);
-        self.images.recycle(recycler);
-        self.visible_image_tiles.recycle(recycler);
         self.text_runs.recycle(recycler);
         self.glyph_keys.recycle(recycler);
-        self.segments.recycle(recycler);
-        self.segment_instances.recycle(recycler);
-        self.border_task_ids.recycle(recycler);
-        self.border_segments.recycle(recycler);
-        self.image_border.recycle(recycler);
         recycler.recycle_vec(&mut self.clip_mask_instances);
         recycler.recycle_vec(&mut self.debug_items);
         recycler.recycle_vec(&mut self.quad_direct_segments);
@@ -1034,18 +671,9 @@ impl PrimitiveFrameScratch {
     }
 
     pub fn begin_frame(&mut self) {
-        self.normal_border.clear();
-        self.backdrop_render.clear();
         self.pictures.clear();
-        self.images.clear();
-        self.visible_image_tiles.clear();
         self.text_runs.clear();
         self.glyph_keys.clear();
-        self.segments.clear();
-        self.segment_instances.clear();
-        self.border_task_ids.clear();
-        self.border_segments.clear();
-        self.image_border.clear();
 
         // Clear the clip mask tasks for the beginning of the frame. Append
         // a single kind representing no clip mask, at the ClipTaskIndex::INVALID
@@ -1297,6 +925,12 @@ impl Default for PrimitiveStore {
 /// Trait for primitives that are directly internable.
 /// see SceneBuilder::add_primitive<P>
 pub trait InternablePrimitive: intern::Internable<InternData = ()> + Sized {
+    /// Whether this primitive snaps its geometry and clips to the device pixel
+    /// grid. Overridden to `false` for device-space content (text runs), whose
+    /// clips must stay at their exact sub-pixel position (bug 2050692). Used
+    /// when building the primitive's clip leaf.
+    const SNAP_CLIPS: bool = true;
+
     /// Build a new key from self with `info`.
     fn into_key(
         self,

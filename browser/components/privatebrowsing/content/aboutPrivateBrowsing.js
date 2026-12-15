@@ -38,51 +38,41 @@ async function renderPromo({
   promoImageSmall,
   promoButton = null,
 } = {}) {
-  const shouldShow = await RPMSendQuery("ShouldShowPromo", { type: promoType });
-  const container = document.querySelector(".promo");
+  const shouldShowPromo = await RPMSendQuery("ShouldShowPromo", {
+    type: promoType,
+  });
+  const novaEnabled = RPMGetBoolPref("browser.nova.enabled", false);
+  const legacyContainer = document.querySelector(".promo");
+  const novaContainer = document.querySelector(".nova-promo-wrapper");
 
-  if (!promoEnabled || !shouldShow) {
+  // Only one promo layout is ever shown; drop the inactive subtree so that the
+  // rest of the page (CSS, preload checks, telemetry) only sees the active one.
+  (novaEnabled ? legacyContainer : novaContainer)?.remove();
+  const container = novaEnabled ? novaContainer : legacyContainer;
+
+  if (!promoEnabled || !shouldShowPromo) {
     container.remove();
     return false;
   }
 
-  const titleEl = document.getElementById("private-browsing-promo-text");
-  const linkEl = document.getElementById("private-browsing-promo-link");
-  const promoHeaderEl = document.getElementById("promo-header");
-  const infoContainerEl = document.querySelector(".info");
-  const promoImageLargeEl = document.querySelector(".promo-image-large img");
-  const promoImageSmallEl = document.querySelector(".promo-image-small img");
-  const dismissBtn = document.querySelector("#dismiss-btn");
+  const onLinkClick = async event => {
+    event.preventDefault();
 
-  if (promoLinkType === "link") {
-    linkEl.classList.remove("primary");
-    linkEl.classList.add("text-link", "promo-link");
-  }
+    // Record promo click telemetry and set metrics as allow for spotlight
+    // modal opened on promo click if user is enrolled in an experiment
+    let isExperiment = window.PrivateBrowsingRecordClick("PromoLink");
+    const promoButtonData = promoButton?.action?.data;
+    if (
+      promoButton?.action?.type === "SHOW_SPOTLIGHT" &&
+      promoButtonData?.content
+    ) {
+      promoButtonData.content.metrics = isExperiment ? "allow" : "block";
+    }
 
-  if (promoButton?.action) {
-    linkEl.addEventListener("click", async event => {
-      event.preventDefault();
+    await RPMSendQuery("SpecialMessageActionDispatch", promoButton.action);
+  };
 
-      // Record promo click telemetry and set metrics as allow for spotlight
-      // modal opened on promo click if user is enrolled in an experiment
-      let isExperiment = window.PrivateBrowsingRecordClick("PromoLink");
-      const promoButtonData = promoButton?.action?.data;
-      if (
-        promoButton?.action?.type === "SHOW_SPOTLIGHT" &&
-        promoButtonData?.content
-      ) {
-        promoButtonData.content.metrics = isExperiment ? "allow" : "block";
-      }
-
-      await RPMSendQuery("SpecialMessageActionDispatch", promoButton.action);
-    });
-  } else {
-    // If the action doesn't exist, remove the promo completely
-    container.remove();
-    return false;
-  }
-
-  const onDismissBtnClick = () => {
+  const onDismiss = () => {
     window.ASRouterMessage({
       type: "BLOCK_MESSAGE_BY_ID",
       data: { id: messageId },
@@ -91,9 +81,177 @@ async function renderPromo({
     container.remove();
   };
 
-  if (dismissBtn && messageId) {
-    dismissBtn.addEventListener("click", onDismissBtnClick, { once: true });
+  if (!novaEnabled && messageId) {
+    container
+      .querySelector(".promo-dismiss")
+      ?.addEventListener("click", onDismiss, { once: true });
   }
+
+  // Without an action the promo link does nothing, so don't show the promo.
+  if (!promoButton?.action) {
+    container.remove();
+    return false;
+  }
+
+  if (novaEnabled) {
+    await renderNovaPromo({
+      container,
+      promoTitle,
+      promoTitleEnabled,
+      promoLinkText,
+      promoLinkType,
+      promoHeader,
+      promoImageLarge,
+      onLinkClick,
+      onDismiss,
+      dismissable: !!messageId,
+    });
+  } else {
+    renderLegacyPromo({
+      container,
+      promoTitle,
+      promoTitleEnabled,
+      promoLinkText,
+      promoLinkType,
+      promoSectionStyle,
+      promoHeader,
+      promoImageLarge,
+      promoImageSmall,
+      onLinkClick,
+    });
+  }
+
+  return true;
+}
+
+/**
+ * Resolves a promo text value to a plain string. Values may either be a
+ * "fluent:"-prefixed localization id or already-localized plain text.
+ *
+ * A missing Fluent message resolves to an empty string rather than throwing,
+ * matching the legacy layout (which uses data-l10n-id and simply renders
+ * nothing for a missing message). Throwing here would abort promo rendering
+ * before the call-to-action click handler is attached.
+ *
+ * @param {string} value The "fluent:"-prefixed id or plain text.
+ * @returns {Promise<string>} The localized string.
+ */
+async function resolvePromoText(value) {
+  if (!value) {
+    return "";
+  }
+  const fluentId = value.replace(/^fluent:/, "");
+  if (fluentId !== value) {
+    try {
+      return (await document.l10n.formatValue(fluentId)) ?? "";
+    } catch (e) {
+      // formatValue throws for a missing message under automation; fall back to
+      // empty text so the promo still renders and stays interactive.
+      console.error(e);
+      return "";
+    }
+  }
+  return value;
+}
+
+/**
+ * Populates and reveals the Nova <moz-promo> layout. Regardless of the
+ * promoSectionStyle requested by the message, the Nova promo is always shown
+ * below the search box so the Nova design is used consistently.
+ *
+ * The message's promoLinkType decides which call to action is shown: a link
+ * for navigational actions and a button otherwise. The unused element is
+ * removed so its slot stays empty.
+ */
+async function renderNovaPromo({
+  container,
+  promoTitle,
+  promoTitleEnabled,
+  promoLinkText,
+  promoLinkType,
+  promoHeader,
+  promoImageLarge,
+  onLinkClick,
+  onDismiss,
+  dismissable,
+}) {
+  const promoEl = container.querySelector("#nova-promo");
+  const linkEl = container.querySelector("#nova-promo-link");
+  const buttonEl = container.querySelector("#nova-promo-button");
+
+  // moz-promo (and the moz-button it slots) is loaded as a deferred module, so
+  // it may not be upgraded yet. Wait for it before setting reactive properties.
+  await customElements.whenDefined("moz-promo");
+  await customElements.whenDefined("moz-button");
+
+  promoEl.dismissable = dismissable;
+  if (dismissable) {
+    promoEl.addEventListener(
+      "promo:user-dismissed",
+      event => {
+        event.preventDefault();
+        onDismiss();
+      },
+      { once: true }
+    );
+  }
+
+  if (promoHeader) {
+    promoEl.heading = await resolvePromoText(promoHeader);
+  }
+  if (promoTitleEnabled) {
+    promoEl.message = await resolvePromoText(promoTitle);
+  }
+  if (promoImageLarge) {
+    promoEl.imageSrc = promoImageLarge;
+  }
+
+  const ctaText = await resolvePromoText(promoLinkText);
+  const useButton = promoLinkType === "button";
+  const ctaEl = useButton ? buttonEl : linkEl;
+  (useButton ? linkEl : buttonEl).remove();
+
+  if (useButton) {
+    ctaEl.label = ctaText;
+  } else {
+    ctaEl.textContent = ctaText;
+  }
+  ctaEl.addEventListener("click", onLinkClick);
+
+  const infoBorderEl = document.querySelector(".info-border");
+  infoBorderEl?.insertAdjacentElement("beforebegin", container);
+
+  container.hidden = false;
+}
+
+/**
+ * Populates and reveals the legacy promo layout.
+ */
+function renderLegacyPromo({
+  container,
+  promoTitle,
+  promoTitleEnabled,
+  promoLinkText,
+  promoLinkType,
+  promoSectionStyle,
+  promoHeader,
+  promoImageLarge,
+  promoImageSmall,
+  onLinkClick,
+}) {
+  const titleEl = document.getElementById("private-browsing-promo-text");
+  const linkEl = document.getElementById("private-browsing-promo-link");
+  const promoHeaderEl = document.getElementById("promo-header");
+  const infoContainerEl = document.querySelector(".info");
+  const promoImageLargeEl = document.querySelector(".promo-image-large img");
+  const promoImageSmallEl = document.querySelector(".promo-image-small img");
+
+  if (promoLinkType === "link") {
+    linkEl.classList.remove("primary");
+    linkEl.classList.add("text-link", "promo-link");
+  }
+
+  linkEl.addEventListener("click", onLinkClick);
 
   if (promoSectionStyle) {
     container.classList.add(promoSectionStyle);
@@ -138,6 +296,7 @@ async function renderPromo({
   // Only make promo section visible after adding content
   // and translations to prevent layout shifting in page
   container.classList.add("promo-visible");
+  container.hidden = false;
   return true;
 }
 
@@ -177,8 +336,8 @@ function handlePromoOnPreload(message) {
     if (document.visibilityState === "visible") {
       let blocked = await RPMSendQuery("IsPromoBlocked", message);
       if (blocked) {
-        const container = document.querySelector(".promo");
-        container.remove();
+        const container = document.querySelector(".promo, .nova-promo-wrapper");
+        container?.remove();
       }
     }
     document.removeEventListener("visibilitychange", removePromoIfBlocked);
@@ -255,6 +414,10 @@ document.addEventListener("DOMContentLoaded", function () {
     document.l10n.setAttributes(
       document.getElementById("info-body"),
       "about-private-browsing-nova-info-body"
+    );
+    document.l10n.setAttributes(
+      document.getElementById("private-browsing-myths"),
+      "about-private-browsing-nova-info-link"
     );
   }
 

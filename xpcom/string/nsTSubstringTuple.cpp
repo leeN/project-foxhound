@@ -6,6 +6,7 @@
  */
 
 #include "nsTSubstringTuple.h"
+
 #include "mozilla/CheckedInt.h"
 
 #define TO_SUBSTRING(_v) (*(_v))

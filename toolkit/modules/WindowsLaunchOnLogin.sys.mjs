@@ -76,6 +76,9 @@ export var WindowsLaunchOnLogin = {
    * restrictions on writing to the registry in MSIX.
    */
   async createLaunchOnLogin() {
+    if (Services.policies && !Services.policies.isAllowed("launchOnLogin")) {
+      return;
+    }
     if (Services.sysinfo.getProperty("hasWinPackageId")) {
       await this.enableLaunchOnLoginMSIX();
     } else {
@@ -141,7 +144,7 @@ export var WindowsLaunchOnLogin = {
     let shellService = Cc["@mozilla.org/browser/shell-service;1"].getService(
       Ci.nsIWindowsShellService
     );
-    return shellService.enableLaunchOnLoginMSIXAsync(LAUNCH_ON_LOGIN_TASKID);
+    return shellService.enableLaunchOnLoginMSIX(LAUNCH_ON_LOGIN_TASKID);
   },
 
   /**
@@ -162,7 +165,7 @@ export var WindowsLaunchOnLogin = {
     let shellService = Cc["@mozilla.org/browser/shell-service;1"].getService(
       Ci.nsIWindowsShellService
     );
-    return shellService.disableLaunchOnLoginMSIXAsync(LAUNCH_ON_LOGIN_TASKID);
+    return shellService.disableLaunchOnLoginMSIX(LAUNCH_ON_LOGIN_TASKID);
   },
 
   /**
@@ -242,7 +245,7 @@ export var WindowsLaunchOnLogin = {
       let shellService = Cc["@mozilla.org/browser/shell-service;1"].getService(
         Ci.nsIWindowsShellService
       );
-      let state = await shellService.getLaunchOnLoginEnabledMSIXAsync(
+      let state = await shellService.getLaunchOnLoginEnabledMSIX(
         LAUNCH_ON_LOGIN_TASKID
       );
       return {
@@ -342,9 +345,9 @@ export var WindowsLaunchOnLogin = {
    * like "Mozilla-Firefox-71AE18FE3142402B".
    */
   getLaunchOnLoginRegistryName() {
-    let xreDirProvider = Cc[
-      "@mozilla.org/xre/directory-provider;1"
-    ].createInstance(Ci.nsIXREDirProvider);
+    let xreDirProvider = Cc["@mozilla.org/xre/directory-provider;1"].getService(
+      Ci.nsIXREDirProvider
+    );
     let registryName = `${Services.appinfo.vendor}-${
       Services.appinfo.name
     }-${xreDirProvider.getInstallHash()}`;

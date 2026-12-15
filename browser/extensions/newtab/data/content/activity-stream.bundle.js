@@ -179,20 +179,24 @@ for (const type of [
   "MESSAGE_NOTIFY_VISIBILITY",
   "MESSAGE_SET",
   "MESSAGE_TOGGLE_VISIBILITY",
+  "MULTIPLE_PREFS_CHANGED",
   "NEW_TAB_INIT",
   "NEW_TAB_INITIAL_STATE",
   "NEW_TAB_LOAD",
   "NEW_TAB_REHYDRATED",
+  "NEW_TAB_SCROLL",
   "NEW_TAB_STATE_REQUEST",
   "NEW_TAB_STATE_REQUEST_STARTUPCACHE",
   "NEW_TAB_STATE_REQUEST_WITHOUT_STARTUPCACHE",
   "NEW_TAB_UNLOAD",
+  "OPEN_ABOUT_ADDONS_THEMES",
   "OPEN_DOWNLOAD_FILE",
   "OPEN_LINK",
   "OPEN_NEW_WINDOW",
   "OPEN_PRIVATE_WINDOW",
   "OPEN_WEBEXT_SETTINGS",
   "PARTNER_LINK_ATTRIBUTION",
+  "PICTURE_OF_THE_DAY_UPDATE",
   "PLACES_BOOKMARKS_REMOVED",
   "PLACES_BOOKMARK_ADDED",
   "PLACES_HISTORY_CLEARED",
@@ -231,6 +235,7 @@ for (const type of [
   "SECTION_UPDATE_CARD",
   "SETTINGS_CLOSE",
   "SETTINGS_OPEN",
+  "SET_MULTIPLE_PREFS",
   "SET_PREF",
   "SHOW_DOWNLOAD_FILE",
   "SHOW_FIREFOX_ACCOUNTS",
@@ -296,6 +301,14 @@ for (const type of [
   "WEATHER_USER_OPT_IN_LOCATION",
   "WEBEXT_CLICK",
   "WEBEXT_DISMISS",
+  "WEB_NOTIFICATIONS_ADDED",
+  "WEB_NOTIFICATIONS_CLICK",
+  "WEB_NOTIFICATIONS_DISMISS",
+  "WEB_NOTIFICATIONS_DISMISS_ALL",
+  "WEB_NOTIFICATIONS_ERROR",
+  "WEB_NOTIFICATIONS_REMOVED",
+  "WEB_NOTIFICATIONS_REQUEST",
+  "WEB_NOTIFICATIONS_UPDATED",
   "WIDGETS_CONTAINER_ACTION",
   "WIDGETS_ENABLED",
   "WIDGETS_ERROR",
@@ -308,11 +321,16 @@ for (const type of [
   "WIDGETS_LISTS_USER_EVENT",
   "WIDGETS_LISTS_USER_IMPRESSION",
   "WIDGETS_OPT_IN",
+  "WIDGETS_PICTURE_SET_WALLPAPER",
+  "WIDGETS_PRIVACY_CTA",
+  "WIDGETS_PRIVACY_MARK_CELEBRATED",
+  "WIDGETS_PRIVACY_UPDATE",
   "WIDGETS_SPORTS_CHANGE_FOLLOWED_ONLY",
   "WIDGETS_SPORTS_CHANGE_LIVE_INDEX",
   "WIDGETS_SPORTS_CHANGE_MATCHES_TAB",
   "WIDGETS_SPORTS_CHANGE_SELECTED_TEAMS",
   "WIDGETS_SPORTS_CHANGE_WIDGET_STATE",
+  "WIDGETS_SPORTS_FETCH_MORE_MATCHES",
   "WIDGETS_SPORTS_LIVE_HIDDEN",
   "WIDGETS_SPORTS_LIVE_REFRESH",
   "WIDGETS_SPORTS_LIVE_UPDATE",
@@ -322,12 +340,14 @@ for (const type of [
   "WIDGETS_SPORTS_SET_CELEBRATIONS",
   "WIDGETS_SPORTS_SET_FOLLOWED_ONLY",
   "WIDGETS_SPORTS_SET_LIVE_INDEX",
+  "WIDGETS_SPORTS_SET_LOAD_MORE",
   "WIDGETS_SPORTS_SET_MATCHES_TAB",
   "WIDGETS_SPORTS_SET_SELECTED_TEAMS",
   "WIDGETS_SPORTS_SET_WIDGET_STATE",
   "WIDGETS_SPORTS_WATCH_LIVE_REQUEST",
   "WIDGETS_SPORTS_WATCH_LIVE_SET",
   "WIDGETS_SPORTS_WIDGET_SET",
+  "WIDGETS_STOCKS_UPDATE",
   "WIDGETS_TIMER_END",
   "WIDGETS_TIMER_PAUSE",
   "WIDGETS_TIMER_PLAY",
@@ -545,6 +565,15 @@ function SetPref(prefName, value, importContext = globalImportContext) {
   return importContext === UI_CODE ? AlsoToMain(action) : action;
 }
 
+// Routed to main, which applies all values and echoes one MULTIPLE_PREFS_CHANGED.
+const SetMultiplePrefs = (values, importContext = globalImportContext) => {
+  const action = {
+    type: actionTypes.SET_MULTIPLE_PREFS,
+    data: { values },
+  };
+  return importContext === UI_CODE ? AlsoToMain(action) : action;
+};
+
 function WebExtEvent(type, data, importContext = globalImportContext) {
   if (!data || !data.source) {
     throw new Error(
@@ -566,6 +595,7 @@ const actionCreators = {
   OnlyToMain,
   AlsoToPreloaded,
   SetPref,
+  SetMultiplePrefs,
   WebExtEvent,
   DiscoveryStreamImpressionStats,
   DiscoveryStreamLoadedContent,
@@ -624,6 +654,685 @@ const actionUtils = {
   _RouteMessage,
 };
 
+;// CONCATENATED MODULE: ./common/WidgetsRegistry.mjs
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+/**
+ * WIDGET_REGISTRY — single source of truth for all New Tab widgets.
+ *
+ * WHY THIS EXISTS
+ * Previously, every widget was hardcoded in three places: the render loop in
+ * Widgets.jsx, the hideAllWidgets handler, and the toggleMaximize handler.
+ * Adding or removing a widget required edits in all three spots and was easy
+ * to get out of sync. This registry replaces those hardcoded lists so that
+ * Widgets.jsx, WidgetsSidebar.jsx, and any future consumers share one
+ * authoritative definition.
+ *
+ * HOW IT WORKS
+ * Each entry describes one widget's static metadata:
+ *
+ *   id                — unique string key used in prefs and the order pref
+ *   telemetryName     — the name sent in Glean events (snake_case; may differ from id)
+ *   order             — default render position (0-indexed); used when widgets.order is empty
+ *   enabledPref       — the user-facing pref that toggles this widget on/off
+ *   sizePref          — the pref that stores the user's chosen size (empty string = not set)
+ *   defaultSize       — size to use when sizePref is empty and no trainhop suggestion exists
+ *   validSizes        — the sizes this widget supports (drives size picker options)
+ *   hasSidebar        — when true, the widget renders in the sidebar instead of the
+ *                       widget row when its effective size equals "small". Size alone is not
+ *                       sufficient — this flag must be set explicitly so that future
+ *                       widgets that support "small" but stay in the row are not
+ *                       accidentally moved to the sidebar.
+ *   systemEnabledPref — system/operator pref that gates this widget independent of the user pref
+ *   trainhopEnabledKey — key in trainhopConfig.widgets.* for the enabled override
+ *   trainhopSizeKey    — key in trainhopConfig.widgets.* for the size default suggestion
+ *                        (only applies when the user has not explicitly set sizePref)
+ *   trainhopSidebarKey — key in trainhopConfig.widgets.* for the hasSidebar override;
+ *                        null means the sidebar placement is not overridable via trainhop
+ *
+ * SIZE PRIORITY
+ * sizePref defaults to "" (empty string) in PREFS_CONFIG. An empty value
+ * means the user has not explicitly chosen a size; resolveWidgetSize() falls
+ * through to a trainhop suggestion and then to widget.defaultSize. Once the
+ * user resizes a widget via the UI the pref is written with a real value and
+ * trainhop can no longer override it. resolveWidgetSize() applies these in order:
+ *   1. User-set pref (sizePref is non-empty) — always wins
+ *   2. trainhopConfig suggestion (trainhopSizeKey) — acts as default, not override
+ *   3. widget.defaultSize — final fallback
+ *
+ * Note: widgets.weather.size uses getValue: getWeatherWidgetSize in
+ * ActivityStream.sys.mjs rather than value: "" because it has a Nova migration
+ * path that infers the correct initial size from the user's previous weather
+ * configuration. After migration the stored value is non-empty and the sentinel
+ * logic above applies normally.
+ *
+ * ADDING A NEW WIDGET
+ * 1. Add a new entry to WIDGET_REGISTRY below with the next `order` integer.
+ *    Set telemetryName to the snake_case Glean name for this widget.
+ * 2. Export its pref key constants from this file.
+ * 3. Register both prefs (enabled + size) in lib/ActivityStream.sys.mjs.
+ * 4. Add the component to WIDGET_ROW_COMPONENTS in WidgetsComponentRegistry.jsx.
+ * 5. If it has a sidebar variant, set hasSidebar: true and add its component
+ *    to WIDGET_SIDEBAR_COMPONENTS in WidgetsComponentRegistry.jsx.
+ *
+ * ADDING A NEW PER-WIDGET DIMENSION (e.g. "scale")
+ * 1. Add scalePref and trainhopScaleKey fields to each registry entry.
+ * 2. Export a resolveWidgetScale(widget, prefs) helper following the same
+ *    user-pref-wins pattern as resolveWidgetSize().
+ * 3. Update components to call the helper instead of reading the pref directly.
+ *
+ * DEVTOOLS ADMIN INTEGRATION
+ * The New Tab admin devtools panel (DiscoveryStreamAdmin.jsx, shown when
+ * browser.newtabpage.activity-stream.asrouter.devtoolsEnabled is true) drives a
+ * "Widgets" section directly off this registry: it maps WIDGET_REGISTRY to render
+ * one system-enable toggle per widget (from systemEnabledPref), plus "Enable all"
+ * / "Disable all" and reset controls. Any widget added here appears there
+ * automatically -- no devtools edit needed.
+ *
+ * To expose an extra pref-gated widget feature in that panel (e.g. an internal
+ * feature that defaults off but QA/devs want to flip, such as
+ * widgets.pictureOfTheDay.setAsWallpaper.enabled or
+ * widgets.sportsWidget.live.enabled), add an entry to the hand-maintained
+ * WIDGET_EXTRA_FEATURES map in DiscoveryStreamAdmin.jsx keyed by widget id:
+ *   sportsWidget: [{ pref: "widgets.sportsWidget.live.enabled", label: "Live scores" }]
+ * Each entry becomes a boolean toggle nested under that widget's row. This map is
+ * intentionally kept in the devtools component, not the registry, so shipping code
+ * carries no dependency on dev-only feature lists.
+ *
+ * The widgets.order pref (CSV of widget IDs) persists user-defined order.
+ * It is only written when the user explicitly reorders widgets — never on
+ * enable/disable. Disabled widgets keep their slot so they reappear in the
+ * same position when re-enabled. See resolveWidgetOrder() below.
+ */
+
+const PREF_WIDGETS_LISTS_ENABLED = "widgets.lists.enabled";
+const PREF_WIDGETS_TIMER_ENABLED = "widgets.focusTimer.enabled";
+const PREF_WIDGETS_WEATHER_ENABLED = "widgets.weather.enabled";
+const PREF_LISTS_SIZE = "widgets.lists.size";
+const PREF_FOCUS_TIMER_SIZE = "widgets.focusTimer.size";
+const PREF_WEATHER_SIZE = "widgets.weather.size";
+const PREF_WIDGETS_ORDER = "widgets.order";
+const PREF_WIDGETS_SYSTEM_LISTS_ENABLED = "widgets.system.lists.enabled";
+const PREF_WIDGETS_SYSTEM_TIMER_ENABLED =
+  "widgets.system.focusTimer.enabled";
+const PREF_WIDGETS_SYSTEM_WEATHER_ENABLED =
+  "widgets.system.weather.enabled";
+const PREF_WIDGETS_SPORTS_WIDGET_ENABLED =
+  "widgets.sportsWidget.enabled";
+const PREF_SPORTS_WIDGET_SIZE = "widgets.sportsWidget.size";
+const PREF_WIDGETS_SYSTEM_SPORTS_WIDGET_ENABLED =
+  "widgets.system.sportsWidget.enabled";
+const PREF_WIDGETS_CLOCKS_ENABLED = "widgets.clocks.enabled";
+const PREF_CLOCKS_SIZE = "widgets.clocks.size";
+const PREF_WIDGETS_SYSTEM_CLOCKS_ENABLED =
+  "widgets.system.clocks.enabled";
+const PREF_WIDGETS_PRIVACY_ENABLED = "widgets.privacy.enabled";
+const PREF_PRIVACY_SIZE = "widgets.privacy.size";
+const PREF_WIDGETS_SYSTEM_PRIVACY_ENABLED =
+  "widgets.system.privacy.enabled";
+const PREF_PRIVACY_MAX_COUNT = "widgets.privacy.maxCount";
+const PREF_PRIVACY_MAX_DISPLAY_COUNT = "widgets.privacy.maxDisplayCount";
+const PREF_PRIVACY_BLANK_CHANCE = "widgets.privacy.blankChance";
+const PREF_PRIVACY_SHOW_VPN_MESSAGES = "widgets.privacy.showVpnMessages";
+const PREF_PRIVACY_FORCE_MESSAGE_ID = "widgets.privacy.forceMessageId";
+const PREF_PRIVACY_MESSAGE_STATE = "widgets.privacy.messageState";
+const PREF_PRIVACY_CELEBRATION_THRESHOLD =
+  "widgets.privacy.celebrationThreshold";
+const PREF_PRIVACY_CELEBRATION_STATE =
+  "widgets.privacy.celebrationState";
+const PREF_PRIVACY_FORCE_CELEBRATION =
+  "widgets.privacy.forceCelebration";
+const PREF_WIDGETS_CROSSWORD_ENABLED = "widgets.crossword.enabled";
+const PREF_CROSSWORD_SIZE = "widgets.crossword.size";
+const PREF_WIDGETS_SYSTEM_CROSSWORD_ENABLED =
+  "widgets.system.crossword.enabled";
+const PREF_WIDGETS_STOCKS_ENABLED = "widgets.stocks.enabled";
+const PREF_STOCKS_SIZE = "widgets.stocks.size";
+const PREF_WIDGETS_SYSTEM_STOCKS_ENABLED =
+  "widgets.system.stocks.enabled";
+const PREF_CROSSWORD_ENDPOINT = "widgets.crossword.endpoint";
+const PREF_WIDGETS_PICTURE_OF_THE_DAY_ENABLED =
+  "widgets.pictureOfTheDay.enabled";
+const PREF_PICTURE_OF_THE_DAY_SIZE = "widgets.pictureOfTheDay.size";
+const PREF_WIDGETS_SYSTEM_PICTURE_OF_THE_DAY_ENABLED =
+  "widgets.system.pictureOfTheDay.enabled";
+
+/**
+ * @typedef {object} WidgetRegistryEntry
+ * @property {string} id - Unique key used in prefs and the order pref.
+ * @property {string} telemetryName - Snake_case name sent in Glean events. May differ from id (e.g. "focus_timer" for id "focusTimer").
+ * @property {number} order - Default render position (0-indexed).
+ * @property {string} enabledPref - User-facing pref that toggles this widget on/off.
+ * @property {string} sizePref - Pref that stores the user's chosen size ("" = not yet set).
+ * @property {string} defaultSize - Fallback size when sizePref is empty and no trainhop suggestion exists.
+ * @property {string[]} validSizes - Sizes this widget supports.
+ * @property {boolean} hasSidebar - When true, the widget moves to the sidebar at size "small".
+ * @property {string} systemEnabledPref - Operator pref that gates the widget independently of the user pref.
+ * @property {string} trainhopEnabledKey - Key in trainhopConfig.widgets.* for the enabled override.
+ * @property {string|null} trainhopSizeKey - Key in trainhopConfig.widgets.* for the size default suggestion.
+ * @property {string|null} trainhopSidebarKey - Key in trainhopConfig.widgets.* for the hasSidebar override.
+ * @property {string} widgetsSettingsVisibleKey - Key in trainhopConfig.widgetsSettings.* that additively reveals this widget's toggle in the settings UIs (does not enable the widget).
+ * @property {string} widgetsSettingsEnabledKey - Key in trainhopConfig.widgetsSettings.* that overrides this widget's default enabled value (written to the pref default branch; an explicit user toggle still wins).
+ * @property {string|null} [trainhopNamespace] - When set, the widget ships its whole config in one dedicated object at trainhopConfig.<namespace>. Its `enabled` overrides the default value of enabledPref on the default branch (user toggle still wins, like widgetsSettings.*Enabled); `visible` reveals the widget (isWidgetAddable) without writing a pref; `size` is read by resolveWidgetSize. Picture of the Day, Crossword and Privacy use this today.
+ */
+
+/** @type {WidgetRegistryEntry[]} */
+const WIDGET_REGISTRY = [
+  {
+    id: "pictureOfTheDay",
+    telemetryName: "picture_of_the_day",
+    order: 0,
+    enabledPref: PREF_WIDGETS_PICTURE_OF_THE_DAY_ENABLED,
+    sizePref: PREF_PICTURE_OF_THE_DAY_SIZE,
+    defaultSize: "medium",
+    validSizes: ["medium", "large"],
+    hasSidebar: false,
+    systemEnabledPref: PREF_WIDGETS_SYSTEM_PICTURE_OF_THE_DAY_ENABLED,
+    trainhopEnabledKey: "pictureOfTheDayEnabled",
+    trainhopSizeKey: "pictureOfTheDaySize",
+    trainhopSidebarKey: null,
+    widgetsSettingsVisibleKey: "pictureOfTheDayVisible",
+    widgetsSettingsEnabledKey: "pictureOfTheDayEnabled",
+    trainhopNamespace: "widgetPictureOfTheDay",
+  },
+  {
+    id: "sportsWidget",
+    telemetryName: "sports",
+    order: 1,
+    enabledPref: PREF_WIDGETS_SPORTS_WIDGET_ENABLED,
+    sizePref: PREF_SPORTS_WIDGET_SIZE,
+    defaultSize: "medium",
+    validSizes: ["medium", "large"],
+    hasSidebar: false,
+    systemEnabledPref: PREF_WIDGETS_SYSTEM_SPORTS_WIDGET_ENABLED,
+    trainhopEnabledKey: "sportsWidgetEnabled",
+    trainhopSizeKey: "sportsWidgetSize",
+    trainhopSidebarKey: null,
+    widgetsSettingsVisibleKey: "sportsWidgetVisible",
+    widgetsSettingsEnabledKey: "sportsWidgetEnabled",
+  },
+  {
+    id: "clocks",
+    telemetryName: "clocks",
+    order: 2,
+    enabledPref: PREF_WIDGETS_CLOCKS_ENABLED,
+    sizePref: PREF_CLOCKS_SIZE,
+    defaultSize: "medium",
+    validSizes: ["small", "medium", "large"],
+    hasSidebar: false,
+    systemEnabledPref: PREF_WIDGETS_SYSTEM_CLOCKS_ENABLED,
+    trainhopEnabledKey: "clocksEnabled",
+    trainhopSizeKey: "clocksSize",
+    trainhopSidebarKey: null,
+    widgetsSettingsVisibleKey: "clocksVisible",
+    widgetsSettingsEnabledKey: "clocksEnabled",
+  },
+  {
+    id: "lists",
+    telemetryName: "lists",
+    order: 3,
+    enabledPref: PREF_WIDGETS_LISTS_ENABLED,
+    sizePref: PREF_LISTS_SIZE,
+    defaultSize: "medium",
+    validSizes: ["small", "medium", "large"],
+    hasSidebar: false,
+    systemEnabledPref: PREF_WIDGETS_SYSTEM_LISTS_ENABLED,
+    trainhopEnabledKey: "listsEnabled",
+    trainhopSizeKey: "listsSize",
+    trainhopSidebarKey: null,
+    widgetsSettingsVisibleKey: "listsVisible",
+    widgetsSettingsEnabledKey: "listsEnabled",
+  },
+  {
+    id: "focusTimer",
+    telemetryName: "focus_timer",
+    order: 4,
+    enabledPref: PREF_WIDGETS_TIMER_ENABLED,
+    sizePref: PREF_FOCUS_TIMER_SIZE,
+    defaultSize: "medium",
+    validSizes: ["small", "medium", "large"],
+    hasSidebar: false,
+    systemEnabledPref: PREF_WIDGETS_SYSTEM_TIMER_ENABLED,
+    trainhopEnabledKey: "timerEnabled",
+    trainhopSizeKey: "timerSize",
+    trainhopSidebarKey: null,
+    widgetsSettingsVisibleKey: "focusTimerVisible",
+    widgetsSettingsEnabledKey: "focusTimerEnabled",
+  },
+  {
+    id: "weather",
+    telemetryName: "weather",
+    order: 5,
+    enabledPref: PREF_WIDGETS_WEATHER_ENABLED,
+    sizePref: PREF_WEATHER_SIZE,
+    defaultSize: "small",
+    validSizes: ["small", "medium", "large"],
+    hasSidebar: true,
+    systemEnabledPref: PREF_WIDGETS_SYSTEM_WEATHER_ENABLED,
+    trainhopEnabledKey: "weatherEnabled",
+    trainhopSizeKey: "weatherSize",
+    trainhopSidebarKey: "weatherSidebar",
+    widgetsSettingsVisibleKey: "weatherVisible",
+    widgetsSettingsEnabledKey: "weatherEnabled",
+  },
+  {
+    id: "privacy",
+    telemetryName: "privacy",
+    order: 6,
+    enabledPref: PREF_WIDGETS_PRIVACY_ENABLED,
+    sizePref: PREF_PRIVACY_SIZE,
+    defaultSize: "medium",
+    validSizes: ["medium", "large"],
+    hasSidebar: false,
+    systemEnabledPref: PREF_WIDGETS_SYSTEM_PRIVACY_ENABLED,
+    trainhopEnabledKey: "privacyEnabled",
+    trainhopSizeKey: "privacySize",
+    trainhopSidebarKey: null,
+    widgetsSettingsVisibleKey: "privacyVisible",
+    widgetsSettingsEnabledKey: "privacyEnabled",
+    trainhopNamespace: "widgetPrivacy",
+  },
+  {
+    id: "crossword",
+    telemetryName: "crossword",
+    order: 7,
+    enabledPref: PREF_WIDGETS_CROSSWORD_ENABLED,
+    sizePref: PREF_CROSSWORD_SIZE,
+    defaultSize: "medium",
+    validSizes: ["medium", "large"],
+    hasSidebar: false,
+    systemEnabledPref: PREF_WIDGETS_SYSTEM_CROSSWORD_ENABLED,
+    trainhopEnabledKey: "crosswordEnabled",
+    trainhopSizeKey: "crosswordSize",
+    trainhopSidebarKey: null,
+    widgetsSettingsVisibleKey: "crosswordVisible",
+    widgetsSettingsEnabledKey: "crosswordEnabled",
+    trainhopNamespace: "widgetCrossword",
+  },
+  {
+    id: "stocks",
+    telemetryName: "stocks",
+    order: 8,
+    enabledPref: PREF_WIDGETS_STOCKS_ENABLED,
+    sizePref: PREF_STOCKS_SIZE,
+    defaultSize: "medium",
+    validSizes: ["small", "medium", "large"],
+    hasSidebar: false,
+    systemEnabledPref: PREF_WIDGETS_SYSTEM_STOCKS_ENABLED,
+    trainhopEnabledKey: "stocksEnabled",
+    trainhopSizeKey: "stocksSize",
+    trainhopSidebarKey: null,
+    widgetsSettingsVisibleKey: "stocksVisible",
+    widgetsSettingsEnabledKey: "stocksEnabled",
+  },
+];
+
+/**
+ * Returns an ordered list of all widget IDs (including disabled ones).
+ * Saved order is respected; any widget IDs not in the saved pref are appended
+ * in registry-default order. Unknown IDs in the saved pref are dropped.
+ *
+ * @param {string} orderPref - value of the widgets.order pref (CSV string)
+ */
+function getWidgetOrder(orderPref) {
+  const registryIds = WIDGET_REGISTRY.map(w => w.id);
+  if (!orderPref) {
+    return registryIds;
+  }
+  const seen = new Set();
+  const saved = orderPref
+    .split(",")
+    .filter(id => registryIds.includes(id) && !seen.has(id) && seen.add(id));
+  const appended = registryIds.filter(id => !seen.has(id));
+  return [...saved, ...appended];
+}
+
+/**
+ * Returns the effective widget render order. The user's saved order wins;
+ * a trainhop suggestion applies only when no user order is saved.
+ *
+ * @param {object} prefs - current pref values from the Redux store
+ * @returns {string[]} ordered array of widget IDs
+ */
+function resolveWidgetOrder(prefs) {
+  const userOrder = prefs[PREF_WIDGETS_ORDER];
+  if (userOrder) {
+    return getWidgetOrder(userOrder);
+  }
+  const trainhopOrder = prefs.trainhopConfig?.widgets?.order;
+  if (trainhopOrder) {
+    return getWidgetOrder(trainhopOrder);
+  }
+  return getWidgetOrder(null);
+}
+
+/**
+ * Returns true if the widget is available to the user, based on the
+ * system pref, the trainhopConfig.widgets addable key, or a
+ * widgetsSettings.*Visible override (revealing a toggle also makes the widget
+ * addable so the toggle is functional). Does not consider whether the user has
+ * turned the widget on, or whether the widgets container is enabled.
+ *
+ * @param {object} widget - a WIDGET_REGISTRY entry
+ * @param {object} prefs - current pref values from the Redux store
+ * @returns {boolean}
+ */
+function isWidgetAddable(widget, prefs) {
+  return Boolean(
+    (widget.trainhopNamespace &&
+      prefs.trainhopConfig?.[widget.trainhopNamespace]?.visible) ||
+    prefs.trainhopConfig?.widgets?.[widget.trainhopEnabledKey] ||
+    prefs.trainhopConfig?.widgetsSettings?.[widget.widgetsSettingsVisibleKey] ||
+    prefs[widget.systemEnabledPref]
+  );
+}
+
+/**
+ * Returns true if this widget's toggle should be shown in the settings UIs
+ * (about:preferences#home and the Customize menu). A widget is shown when it is
+ * addable (system pref, trainhopConfig.widgets, or widgetsSettings.*Visible) or
+ * when the legacy `widgetsConfig` Nimbus variable enables it. Showing a toggle
+ * does NOT enable the widget — enablement is the widget's own enabled pref,
+ * whose default can be overridden via widgetsSettings.*Enabled.
+ *
+ * @param {object} widget - a WIDGET_REGISTRY entry
+ * @param {object} prefs - current pref values from the Redux store
+ * @returns {boolean}
+ */
+function isWidgetToggleVisible(widget, prefs) {
+  return Boolean(
+    isWidgetAddable(widget, prefs) ||
+    prefs.widgetsConfig?.[widget.trainhopEnabledKey]
+  );
+}
+
+/**
+ * Returns true if the Widgets container/section toggle should be shown.
+ * Additive across the system pref, the legacy `widgetsConfig` variable, the
+ * `trainhopConfig.widgets.enabled` addable key, and the new
+ * `trainhopConfig.widgetsSettings.enabled` override.
+ *
+ * @param {object} prefs - current pref values from the Redux store
+ * @returns {boolean}
+ */
+function isWidgetsContainerVisible(prefs) {
+  return Boolean(
+    prefs["widgets.system.enabled"] ||
+    prefs.widgetsConfig?.enabled ||
+    prefs.trainhopConfig?.widgets?.enabled ||
+    prefs.trainhopConfig?.widgetsSettings?.enabled
+  );
+}
+
+/**
+ * Returns true if the widget is currently enabled: the widgets container is
+ * on, the widget is addable, and the user's enabled pref is set.
+ *
+ * @param {object} widget - a WIDGET_REGISTRY entry
+ * @param {object} prefs - current pref values from the Redux store
+ * @param {boolean} widgetsEnabled - value of the widgets.enabled container pref
+ * @returns {boolean}
+ */
+function isWidgetEnabled(widget, prefs, widgetsEnabled) {
+  return Boolean(
+    widgetsEnabled &&
+    isWidgetAddable(widget, prefs) &&
+    prefs[widget.enabledPref]
+  );
+}
+
+/**
+ * Returns the effective size for a widget, applying priority:
+ *   user-set pref > trainhop suggestion > registry defaultSize
+ *
+ * A sizePref value of "" means the user has not explicitly chosen a size,
+ * so trainhop and defaultSize are consulted. Any non-empty value was written
+ * by a user action (size picker, maximize/minimize button) and always wins.
+ *
+ * @param {object} widget - a WIDGET_REGISTRY entry
+ * @param {object} prefs - current pref values from the Redux store
+ * @returns {string}
+ */
+function resolveWidgetSize(widget, prefs) {
+  const userPref = prefs[widget.sizePref];
+  if (userPref) {
+    return userPref;
+  }
+  const dedicatedSize = widget.trainhopNamespace
+    ? prefs.trainhopConfig?.[widget.trainhopNamespace]?.size
+    : null;
+  const trainhopSize = widget.trainhopSizeKey
+    ? prefs.trainhopConfig?.widgets?.[widget.trainhopSizeKey]
+    : null;
+  return dedicatedSize || trainhopSize || widget.defaultSize;
+}
+
+/**
+ * Returns whether the widget should be placed in the sidebar.
+ * A trainhop override (trainhopSidebarKey) takes precedence over the
+ * static registry hasSidebar flag when present.
+ *
+ * @param {object} widget - a WIDGET_REGISTRY entry
+ * @param {object} prefs - current pref values from the Redux store
+ * @returns {boolean}
+ */
+function resolveWidgetHasSidebar(widget, prefs) {
+  if (widget.trainhopSidebarKey) {
+    const override = prefs.trainhopConfig?.widgets?.[widget.trainhopSidebarKey];
+    if (override !== undefined) {
+      return override;
+    }
+  }
+  return widget.hasSidebar;
+}
+
+/**
+ * Returns the Merino endpoint the Crossword widget iframe should load.
+ * The dedicated widgetCrossword trainhop object wins, then the legacy
+ * widgets.crosswordEndpoint key, then the raw pref, so the endpoint can be
+ * swapped (e.g. staging to production) without a release. The raw pref is never
+ * read directly by the component.
+ *
+ * @param {object} prefs - current pref values from the Redux store
+ * @returns {string}
+ */
+function resolveCrosswordEndpoint(prefs) {
+  return (
+    prefs.trainhopConfig?.widgetCrossword?.endpoint ||
+    prefs.trainhopConfig?.widgets?.crosswordEndpoint ||
+    prefs[PREF_CROSSWORD_ENDPOINT]
+  );
+}
+
+/**
+ * Picks the dedicated trainhopConfig.widgetPrivacy value when it has the
+ * expected type, otherwise falls through to the shared trainhopConfig.widgets
+ * key. A present-but-wrong-typed dedicated value is a recipe misconfig (e.g.
+ * the string "0.4" where a number is required — the string form is only correct
+ * for the pref, which cannot hold a float), so warn rather than silently
+ * masking the shared key with a value that is about to be discarded.
+ *
+ * @param {object} prefs - current pref values from the Redux store
+ * @param {string} key - key in trainhopConfig.widgetPrivacy
+ * @param {string} sharedKey - fallback key in trainhopConfig.widgets
+ * @param {string} type - expected typeof result
+ * @returns {*} the dedicated value, else the shared value, else undefined
+ */
+function resolvePrivacyTrainhopValue(prefs, key, sharedKey, type) {
+  const dedicated = prefs.trainhopConfig?.widgetPrivacy?.[key];
+  if (typeof dedicated === type) {
+    return dedicated;
+  }
+  if (dedicated !== undefined) {
+    console.warn(
+      `trainhopConfig.widgetPrivacy.${key} is ${JSON.stringify(
+        dedicated
+      )}; expected a ${type}. Ignoring it.`
+    );
+  }
+  return prefs.trainhopConfig?.widgets?.[sharedKey];
+}
+
+/**
+ * Resolves the today-count at which the Privacy widget fires its "daily cap"
+ * celebration message. This is NOT the display ceiling — the readout keeps
+ * showing the real number past this point (see resolvePrivacyDisplayCount).
+ * Priority: widgetPrivacy > widgets > pref > 100. Routed through this helper
+ * (never the raw pref) per the trainhop-gate convention.
+ *
+ * @param {object} prefs - current pref values from the Redux store
+ * @returns {number}
+ */
+function resolvePrivacyMaxCount(prefs) {
+  return (
+    resolvePrivacyTrainhopValue(
+      prefs,
+      "maxCount",
+      "privacyMaxCount",
+      "number"
+    ) ||
+    prefs[PREF_PRIVACY_MAX_COUNT] ||
+    100
+  );
+}
+
+/**
+ * Resolves the ceiling for the tracker-count readout: above it the number
+ * shows as "{cap}+" so it stays a tidy few characters. Default 999 (three
+ * digits). Distinct from resolvePrivacyMaxCount (the daily-cap celebration
+ * threshold). Priority: widgetPrivacy > widgets > pref > 999.
+ *
+ * @param {object} prefs - current pref values from the Redux store
+ * @returns {number}
+ */
+function resolvePrivacyDisplayCount(prefs) {
+  return (
+    resolvePrivacyTrainhopValue(
+      prefs,
+      "maxDisplayCount",
+      "privacyMaxDisplayCount",
+      "number"
+    ) ||
+    prefs[PREF_PRIVACY_MAX_DISPLAY_COUNT] ||
+    999
+  );
+}
+
+/**
+ * Resolves the Privacy widget "blank chance" — the probability (0..1) that an
+ * eligible info message is suppressed to keep the experience calm. It's compared
+ * against Math.random(), so it MUST be a 0–1 fraction (0.4 = 40%), not a percent.
+ * A value > 1 (e.g. 40) would blank every message; guard against that by warning
+ * and falling back to the default. Priority: widgetPrivacy > widgets > pref > 0.4.
+ *
+ * @param {object} prefs - current pref values from the Redux store
+ * @returns {number}
+ */
+function resolvePrivacyBlankChance(prefs) {
+  const DEFAULT = 0.4;
+  const trainhop = resolvePrivacyTrainhopValue(
+    prefs,
+    "blankChance",
+    "privacyBlankChance",
+    "number"
+  );
+  // The pref is stored as a string ("0.4") because Firefox prefs have no float
+  // type — a numeric default would land as 0 and silently disable blanks.
+  // trainhopConfig comes from JSON, so it's already a number.
+  const rawPref = prefs[PREF_PRIVACY_BLANK_CHANCE];
+  const raw = typeof trainhop === "number" ? trainhop : parseFloat(rawPref);
+  if (Number.isNaN(raw)) {
+    // Warn on a present-but-unparseable value (a misconfig); stay quiet when
+    // the pref is simply unset.
+    if (rawPref !== undefined && rawPref !== "") {
+      console.warn(
+        `widgets.privacy.blankChance is ${JSON.stringify(
+          rawPref
+        )}; expected a 0-1 number. Using ${DEFAULT}.`
+      );
+    }
+    return DEFAULT;
+  }
+  if (raw < 0 || raw > 1) {
+    console.warn(
+      `widgets.privacy.blankChance is ${raw}; expected a 0-1 fraction (0.4 = 40%). Using ${DEFAULT}.`
+    );
+    return DEFAULT;
+  }
+  return raw;
+}
+
+/**
+ * Resolves whether the Privacy widget may show VPN promotional messages. Off by
+ * default: not all users are eligible for the built-in VPN (unsupported region,
+ * enterprise-managed, removed from the toolbar), and promoting an unavailable
+ * feature erodes trust. An experiment can enable them for eligible cohorts — or
+ * force them off. Priority: widgetPrivacy > widgets > pref > false.
+ *
+ * @param {object} prefs - current pref values from the Redux store
+ * @returns {boolean}
+ */
+function resolvePrivacyShowVpnMessages(prefs) {
+  const trainhop = resolvePrivacyTrainhopValue(
+    prefs,
+    "showVpnMessages",
+    "privacyShowVpnMessages",
+    "boolean"
+  );
+  if (typeof trainhop === "boolean") {
+    return trainhop;
+  }
+  return !!prefs[PREF_PRIVACY_SHOW_VPN_MESSAGES];
+}
+
+/**
+ * Resolves how far the blocked-tracker count must climb before the count-up
+ * celebration fires. Priority: widgetPrivacy > widgets > pref > 10 (HNT-2845).
+ *
+ * @param {object} prefs - current pref values from the Redux store
+ * @returns {number}
+ */
+function resolvePrivacyCelebrationThreshold(prefs) {
+  const DEFAULT = 10;
+  const trainhop = resolvePrivacyTrainhopValue(
+    prefs,
+    "celebrationThreshold",
+    "privacyCelebrationThreshold",
+    "number"
+  );
+  const raw =
+    typeof trainhop === "number"
+      ? trainhop
+      : prefs[PREF_PRIVACY_CELEBRATION_THRESHOLD];
+  // A zero or negative threshold would fire on every refresh.
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 1) {
+    return DEFAULT;
+  }
+  return raw;
+}
+
+/**
+ * Returns the list of widgets to disable when "hide all" is triggered.
+ * A widget is included if it has no sidebar variant OR if it is currently
+ * in the row (not the sidebar). Each entry carries the pref to disable,
+ * the telemetry name, and whether it was active (for telemetry filtering).
+ *
+ * @param {object} prefs - current pref values from the Redux store
+ * @param {object} widgetEnabledMap - map of widget id → boolean (currently active in row)
+ * @returns {{ enabledPref: string, telemetryName: string, active: boolean }[]}
+ */
+function getHideAllTargets(prefs, widgetEnabledMap) {
+  return WIDGET_REGISTRY.filter(
+    w => !resolveWidgetHasSidebar(w, prefs) || widgetEnabledMap[w.id]
+  ).map(w => ({
+    enabledPref: w.enabledPref,
+    telemetryName: w.telemetryName,
+    active: !!widgetEnabledMap[w.id],
+  }));
+}
+
 ;// CONCATENATED MODULE: external "ReactRedux"
 const external_ReactRedux_namespaceObject = window["ReactRedux"];
 ;// CONCATENATED MODULE: external "React"
@@ -634,6 +1343,7 @@ function _extends() { return _extends = Object.assign ? Object.assign.bind() : f
 /* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this file,
  * You can obtain one at http://mozilla.org/MPL/2.0/. */
+
 
 
 
@@ -654,6 +1364,36 @@ const PREF_UNIFIED_ADS_ENDPOINT = "unifiedAds.endpoint";
 const PREF_ALLOWED_ENDPOINTS = "discoverystream.endpoints";
 const PREF_OHTTP_CONFIG = "discoverystream.ohttp.configURL";
 const PREF_OHTTP_RELAY = "discoverystream.ohttp.relayURL";
+const PREF_WIDGETS_SYSTEM_ENABLED = "widgets.system.enabled";
+
+// Turn a camelCase widget id into a human-readable label, e.g.
+// "pictureOfTheDay" -> "Picture Of The Day".
+function widgetLabel(id) {
+  const spaced = id.replace(/([A-Z])/g, " $1");
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+// Internal, pref-gated widget features that default off but we want to test in
+// devtools. Hand-maintained (outside the automatic registry-driven toggles).
+// Each `pref` is the full activity-stream-relative pref; toggles reuse
+// handleWidgetToggle, which sets the pref named by the toggle's id.
+const WIDGET_EXTRA_FEATURES = {
+  pictureOfTheDay: [{
+    pref: "widgets.pictureOfTheDay.setAsWallpaper.enabled",
+    label: "Set as wallpaper"
+  }],
+  privacy: [{
+    pref: "widgets.privacy.showVpnMessages",
+    label: "VPN messages"
+  }],
+  sportsWidget: [{
+    pref: "widgets.sportsWidget.live.enabled",
+    label: "Live scores"
+  }, {
+    pref: "widgets.sportsWidget.celebrations.enabled",
+    label: "Celebrations"
+  }]
+};
 const Row = props => /*#__PURE__*/external_React_default().createElement("tr", _extends({
   className: "message-item"
 }, props), props.children);
@@ -683,7 +1423,7 @@ class ToggleStoryButton extends (external_React_default()).PureComponent {
     this.props.onClick(this.props.story);
   }
   render() {
-    return /*#__PURE__*/external_React_default().createElement("button", {
+    return /*#__PURE__*/external_React_default().createElement("moz-button", {
       onClick: this.handleClick
     }, "collapse/open");
   }
@@ -727,6 +1467,11 @@ class DiscoveryStreamAdminUI extends (external_React_default()).PureComponent {
     this.handleDebugOverrideChange = this.handleDebugOverrideChange.bind(this);
     this.handleResetAllOverrides = this.handleResetAllOverrides.bind(this);
     this.handleSectionsToggle = this.handleSectionsToggle.bind(this);
+    this.handleWidgetsSystemToggle = this.handleWidgetsSystemToggle.bind(this);
+    this.handleWidgetToggle = this.handleWidgetToggle.bind(this);
+    this.handleWidgetsToggleAll = this.handleWidgetsToggleAll.bind(this);
+    this.handleResetWidgetInteractions = this.handleResetWidgetInteractions.bind(this);
+    this.handleResetWidgetsToDefaults = this.handleResetWidgetsToDefaults.bind(this);
     this.toggleIABBanners = this.toggleIABBanners.bind(this);
     this.handleAllizomToggle = this.handleAllizomToggle.bind(this);
     this.sendConversionEvent = this.sendConversionEvent.bind(this);
@@ -972,6 +1717,45 @@ class DiscoveryStreamAdminUI extends (external_React_default()).PureComponent {
     this.props.dispatch(actionCreators.SetPref(PREF_SECTIONS_ENABLED, pressed));
     this.props.dispatch(actionCreators.SetPref("discoverystream.sections.cards.enabled", pressed));
   }
+  handleWidgetsSystemToggle(e) {
+    this.props.dispatch(actionCreators.SetPref(PREF_WIDGETS_SYSTEM_ENABLED, e.target.pressed));
+  }
+  handleWidgetToggle(e) {
+    // e.target.id is the widget's systemEnabledPref (widgets.system.<name>.enabled)
+    this.props.dispatch(actionCreators.SetPref(e.target.id, e.target.pressed));
+  }
+  handleWidgetsToggleAll() {
+    const value = !this.areAllWidgetsEnabled();
+    const values = {
+      [PREF_WIDGETS_SYSTEM_ENABLED]: value
+    };
+    for (const widget of WIDGET_REGISTRY) {
+      values[widget.systemEnabledPref] = value;
+    }
+    this.props.dispatch(actionCreators.SetMultiplePrefs(values));
+  }
+  areAllWidgetsEnabled() {
+    const {
+      otherPrefs
+    } = this.props;
+    return Boolean(otherPrefs[PREF_WIDGETS_SYSTEM_ENABLED] && WIDGET_REGISTRY.every(widget => otherPrefs[widget.systemEnabledPref]));
+  }
+  clearPrefs(prefNames) {
+    for (const prefName of prefNames) {
+      this.props.dispatch(actionCreators.OnlyToMain({
+        type: actionTypes.CLEAR_PREF,
+        data: {
+          name: prefName
+        }
+      }));
+    }
+  }
+  handleResetWidgetInteractions() {
+    this.clearPrefs(Object.keys(this.props.otherPrefs).filter(prefName => /^widgets\..+\.interaction$/.test(prefName)));
+  }
+  handleResetWidgetsToDefaults() {
+    this.clearPrefs(Object.keys(this.props.otherPrefs).filter(prefName => prefName.startsWith("widgets.")));
+  }
   sendConversionEvent() {
     const detail = {
       partnerId: "295BEEF7-1E3B-4128-B8F8-858E12AA660B",
@@ -1011,8 +1795,8 @@ class DiscoveryStreamAdminUI extends (external_React_default()).PureComponent {
         id: "weather-query",
         onChange: this.handleWeatherUpdate,
         value: this.weatherQuery
-      }), /*#__PURE__*/external_React_default().createElement("button", {
-        type: "submit"
+      }), /*#__PURE__*/external_React_default().createElement("moz-button", {
+        onClick: this.handleWeatherSubmit
       }, "Submit")), /*#__PURE__*/external_React_default().createElement("table", null, /*#__PURE__*/external_React_default().createElement("tbody", null, suggestions.map(suggestion => /*#__PURE__*/external_React_default().createElement("tr", {
         className: "message-item",
         key: suggestion.city_name
@@ -1071,11 +1855,9 @@ class DiscoveryStreamAdminUI extends (external_React_default()).PureComponent {
       className: "inferred-overrides-title"
     }, "Inferred Personalization"), /*#__PURE__*/external_React_default().createElement("div", {
       className: "inferred-overrides-actions"
-    }, /*#__PURE__*/external_React_default().createElement("button", {
-      className: "button",
+    }, /*#__PURE__*/external_React_default().createElement("moz-button", {
       onClick: this.refreshInferredPersonalizationAndDebug
-    }, "Recompute Interest Vector"), /*#__PURE__*/external_React_default().createElement("button", {
-      className: "button",
+    }, "Recompute Interest Vector"), /*#__PURE__*/external_React_default().createElement("moz-button", {
       onClick: this.refreshCache
     }, "Refresh Story Cache"))), /*#__PURE__*/external_React_default().createElement("div", {
       className: "inferred-overrides-last-refreshed"
@@ -1100,8 +1882,7 @@ class DiscoveryStreamAdminUI extends (external_React_default()).PureComponent {
       className: "inferred-overrides-refresh-row"
     }, /*#__PURE__*/external_React_default().createElement("td", {
       colSpan: "3"
-    }, /*#__PURE__*/external_React_default().createElement("button", {
-      className: "button",
+    }, /*#__PURE__*/external_React_default().createElement("moz-button", {
       disabled: hasAnyNonZeroOverride ? null : true,
       onClick: this.handleResetAllOverrides
     }, "Reset overrides"))), /*#__PURE__*/external_React_default().createElement(Row, {
@@ -1151,6 +1932,32 @@ class DiscoveryStreamAdminUI extends (external_React_default()).PureComponent {
     const feed = feeds.data[url].data;
     return /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, /*#__PURE__*/external_React_default().createElement("h4", null, "Feed url: ", url), /*#__PURE__*/external_React_default().createElement("table", null, /*#__PURE__*/external_React_default().createElement("tbody", null, feed.recommendations?.map(story => this.renderStoryData(story)))));
   }
+  renderTrainhop() {
+    const {
+      trainhopConfig = {},
+      trainhopVersion,
+      nimbusDebug
+    } = this.props.otherPrefs;
+    return /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, /*#__PURE__*/external_React_default().createElement("table", {
+      className: "minimal-table trainhop-info"
+    }, /*#__PURE__*/external_React_default().createElement("tbody", null, /*#__PURE__*/external_React_default().createElement(Row, null, /*#__PURE__*/external_React_default().createElement("td", {
+      className: "min"
+    }, "Installed version"), /*#__PURE__*/external_React_default().createElement("td", null, trainhopVersion ?? "unknown")), /*#__PURE__*/external_React_default().createElement(Row, null, /*#__PURE__*/external_React_default().createElement("td", {
+      className: "min"
+    }, "nimbus.debug"), /*#__PURE__*/external_React_default().createElement("td", null, nimbusDebug ? "true" : "false")))), /*#__PURE__*/external_React_default().createElement("p", null, "Manage the experiments and rollouts that populate this config in", " ", /*#__PURE__*/external_React_default().createElement("a", {
+      target: "_blank",
+      rel: "noopener noreferrer",
+      href: "about:studies"
+    }, "about:studies"), ", or install the", " ", /*#__PURE__*/external_React_default().createElement("a", {
+      target: "_blank",
+      rel: "noopener noreferrer",
+      href: "https://github.com/mozilla-extensions/nimbus-devtools/releases"
+    }, "Nimbus devtools extension"), "."), Object.keys(trainhopConfig || {}).length ? /*#__PURE__*/external_React_default().createElement("pre", {
+      className: "trainhop-config"
+    }, JSON.stringify(trainhopConfig, null, 2)) : /*#__PURE__*/external_React_default().createElement("p", {
+      className: "trainhop-empty"
+    }, "No train-hop config. This build isn't enrolled in any newtabTrainhop experiment or rollout."));
+  }
   renderFeedsData() {
     const {
       feeds
@@ -1173,8 +1980,7 @@ class DiscoveryStreamAdminUI extends (external_React_default()).PureComponent {
     const {
       blocks
     } = this.props.state.DiscoveryStream;
-    return /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, /*#__PURE__*/external_React_default().createElement("h4", null, "Blocks"), /*#__PURE__*/external_React_default().createElement("button", {
-      className: "button",
+    return /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, /*#__PURE__*/external_React_default().createElement("h4", null, "Blocks"), /*#__PURE__*/external_React_default().createElement("moz-button", {
       onClick: this.resetBlocks
     }, "Reset Blocks"), " ", /*#__PURE__*/external_React_default().createElement("table", null, /*#__PURE__*/external_React_default().createElement("tbody", null, Object.keys(blocks).map(key => {
       return /*#__PURE__*/external_React_default().createElement(Row, {
@@ -1250,7 +2056,12 @@ class DiscoveryStreamAdminUI extends (external_React_default()).PureComponent {
       className: "min"
     }, "spocs endpoint"), /*#__PURE__*/external_React_default().createElement("td", null, spocsEndpoint)), /*#__PURE__*/external_React_default().createElement(Row, null, /*#__PURE__*/external_React_default().createElement("td", {
       className: "min"
-    }, "Data last fetched"), /*#__PURE__*/external_React_default().createElement("td", null, relativeTime(spocs.lastUpdated))))), /*#__PURE__*/external_React_default().createElement("h4", null, "Spoc data"), /*#__PURE__*/external_React_default().createElement("table", null, /*#__PURE__*/external_React_default().createElement("tbody", null, spocsData.map(spoc => this.renderStoryData(spoc)))), /*#__PURE__*/external_React_default().createElement("h4", null, "Spoc frequency caps"), /*#__PURE__*/external_React_default().createElement("table", null, /*#__PURE__*/external_React_default().createElement("tbody", null, spocs.frequency_caps.map(spoc => this.renderStoryData(spoc)))));
+    }, "Data last fetched"), /*#__PURE__*/external_React_default().createElement("td", null, relativeTime(spocs.lastUpdated))))), /*#__PURE__*/external_React_default().createElement("moz-button", {
+      style: {
+        marginBlockStart: "var(--space-large)"
+      },
+      onClick: this.sendConversionEvent
+    }, "Send conversion event"), /*#__PURE__*/external_React_default().createElement("h4", null, "Spoc data"), /*#__PURE__*/external_React_default().createElement("table", null, /*#__PURE__*/external_React_default().createElement("tbody", null, spocsData.map(spoc => this.renderStoryData(spoc)))), /*#__PURE__*/external_React_default().createElement("h4", null, "Spoc frequency caps"), /*#__PURE__*/external_React_default().createElement("table", null, /*#__PURE__*/external_React_default().createElement("tbody", null, spocs.frequency_caps.map(spoc => this.renderStoryData(spoc)))));
   }
   onStoryToggle(story) {
     const {
@@ -1307,28 +2118,24 @@ class DiscoveryStreamAdminUI extends (external_React_default()).PureComponent {
     const mediumRectangleEnabledPressed = mediumRectangleEnabled && spocPlacements.includes("newtab_rectangle");
     const billboardPressed = billboardsEnabled && spocPlacements.includes("newtab_billboard");
     const leaderboardPressed = leaderboardEnabled && spocPlacements.includes("newtab_leaderboard");
-    return /*#__PURE__*/external_React_default().createElement("div", null, /*#__PURE__*/external_React_default().createElement("button", {
-      className: "button",
+    const widgetsSystemEnabled = this.props.otherPrefs[PREF_WIDGETS_SYSTEM_ENABLED];
+    return /*#__PURE__*/external_React_default().createElement("div", null, /*#__PURE__*/external_React_default().createElement("div", {
+      className: "admin-button-row"
+    }, /*#__PURE__*/external_React_default().createElement("moz-button", {
       onClick: this.refreshCache
-    }, "Refresh Cache"), /*#__PURE__*/external_React_default().createElement("br", null), /*#__PURE__*/external_React_default().createElement("button", {
-      className: "button",
+    }, "Refresh Cache"), /*#__PURE__*/external_React_default().createElement("moz-button", {
       onClick: this.expireCache
-    }, "Expire Cache"), " ", /*#__PURE__*/external_React_default().createElement("button", {
-      className: "button",
+    }, "Expire Cache"), /*#__PURE__*/external_React_default().createElement("moz-button", {
       onClick: this.systemTick
-    }, "Trigger System Tick"), " ", /*#__PURE__*/external_React_default().createElement("button", {
-      className: "button",
+    }, "Trigger System Tick"), /*#__PURE__*/external_React_default().createElement("moz-button", {
       onClick: this.idleDaily
-    }, "Trigger Idle Daily"), /*#__PURE__*/external_React_default().createElement("br", null), /*#__PURE__*/external_React_default().createElement("button", {
-      className: "button",
+    }, "Trigger Idle Daily"), /*#__PURE__*/external_React_default().createElement("moz-button", {
       onClick: this.syncRemoteSettings
-    }, "Sync Remote Settings"), " ", /*#__PURE__*/external_React_default().createElement("button", {
-      className: "button",
+    }, "Sync Remote Settings"), /*#__PURE__*/external_React_default().createElement("moz-button", {
       onClick: this.refreshTopicSelectionCache
-    }, "Refresh Topic selection count"), /*#__PURE__*/external_React_default().createElement("br", null), /*#__PURE__*/external_React_default().createElement("button", {
-      className: "button",
+    }, "Refresh Topic selection count"), /*#__PURE__*/external_React_default().createElement("moz-button", {
       onClick: this.showPlaceholder
-    }, "Show Placeholder Cards"), " ", /*#__PURE__*/external_React_default().createElement("div", {
+    }, "Show Placeholder Cards")), /*#__PURE__*/external_React_default().createElement("div", {
       className: "toggle-wrapper"
     }, /*#__PURE__*/external_React_default().createElement("moz-toggle", {
       id: "sections-toggle",
@@ -1336,6 +2143,8 @@ class DiscoveryStreamAdminUI extends (external_React_default()).PureComponent {
       ontoggle: this.handleSectionsToggle,
       label: "Toggle DS Sections"
     })), /*#__PURE__*/external_React_default().createElement("details", {
+      className: "details-section"
+    }, /*#__PURE__*/external_React_default().createElement("summary", null, "Train Hop"), this.renderTrainhop()), /*#__PURE__*/external_React_default().createElement("details", {
       className: "details-section"
     }, /*#__PURE__*/external_React_default().createElement("summary", null, "IAB Banner Ad Sizes"), /*#__PURE__*/external_React_default().createElement("div", {
       className: "toggle-wrapper"
@@ -1358,10 +2167,47 @@ class DiscoveryStreamAdminUI extends (external_React_default()).PureComponent {
       pressed: mediumRectangleEnabledPressed || null,
       ontoggle: this.toggleIABBanners,
       label: "Enable IAB Medium Rectangle (MREC)"
-    }))), /*#__PURE__*/external_React_default().createElement("button", {
-      className: "button",
-      onClick: this.sendConversionEvent
-    }, "Send conversion event"), /*#__PURE__*/external_React_default().createElement("h3", null, "Layout"), layout.map((row, rowIndex) => /*#__PURE__*/external_React_default().createElement("div", {
+    }))), /*#__PURE__*/external_React_default().createElement("details", {
+      className: "details-section"
+    }, /*#__PURE__*/external_React_default().createElement("summary", null, "Widgets"), /*#__PURE__*/external_React_default().createElement("div", {
+      className: "toggle-wrapper"
+    }, /*#__PURE__*/external_React_default().createElement("moz-toggle", {
+      id: "widgets-system-enabled",
+      pressed: widgetsSystemEnabled || null,
+      ontoggle: this.handleWidgetsSystemToggle,
+      label: "Enable widget system"
+    })), /*#__PURE__*/external_React_default().createElement("div", {
+      className: "admin-button-row"
+    }, /*#__PURE__*/external_React_default().createElement("moz-button", {
+      onClick: this.handleWidgetsToggleAll
+    }, this.areAllWidgetsEnabled() ? "Disable all" : "Enable all"), /*#__PURE__*/external_React_default().createElement("moz-button", {
+      onClick: this.handleResetWidgetInteractions
+    }, "Reset interaction"), /*#__PURE__*/external_React_default().createElement("moz-button", {
+      type: "destructive",
+      onClick: this.handleResetWidgetsToDefaults
+    }, "Reset to defaults")), /*#__PURE__*/external_React_default().createElement("hr", null), WIDGET_REGISTRY.map(widget => /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, {
+      key: widget.id
+    }, /*#__PURE__*/external_React_default().createElement("div", {
+      className: "toggle-wrapper"
+    }, /*#__PURE__*/external_React_default().createElement("moz-toggle", {
+      id: widget.systemEnabledPref,
+      pressed: this.props.otherPrefs[widget.systemEnabledPref] || null,
+      disabled: !widgetsSystemEnabled || null,
+      ontoggle: this.handleWidgetToggle,
+      label: widgetLabel(widget.id)
+    })), (WIDGET_EXTRA_FEATURES[widget.id] || []).map(feature => /*#__PURE__*/external_React_default().createElement("div", {
+      className: "toggle-wrapper",
+      key: feature.pref,
+      style: {
+        marginInlineStart: "var(--space-large)"
+      }
+    }, /*#__PURE__*/external_React_default().createElement("moz-toggle", {
+      id: feature.pref,
+      pressed: this.props.otherPrefs[feature.pref] || null,
+      disabled: !widgetsSystemEnabled || null,
+      ontoggle: this.handleWidgetToggle,
+      label: feature.label
+    })))))), /*#__PURE__*/external_React_default().createElement("h3", null, "Layout"), layout.map((row, rowIndex) => /*#__PURE__*/external_React_default().createElement("div", {
       key: `row-${rowIndex}`
     }, row.components.map((component, componentIndex) => /*#__PURE__*/external_React_default().createElement("div", {
       key: `component-${componentIndex}`,
@@ -1379,11 +2225,40 @@ class DiscoveryStreamAdminInner extends (external_React_default()).PureComponent
   constructor(props) {
     super(props);
     this.setState = this.setState.bind(this);
+    this.dismiss = this.dismiss.bind(this);
+    this.handleKeyDown = this.handleKeyDown.bind(this);
+  }
+  componentDidMount() {
+    globalThis.addEventListener("keydown", this.handleKeyDown);
+  }
+  componentWillUnmount() {
+    globalThis.removeEventListener("keydown", this.handleKeyDown);
+  }
+  dismiss() {
+    globalThis.location.hash = "";
+  }
+  handleKeyDown(e) {
+    if (e.key !== "Escape" || e.defaultPrevented) {
+      return;
+    }
+    // Don't hijack Escape while the user is typing in a field.
+    const tag = e.target?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA") {
+      return;
+    }
+    this.dismiss();
   }
   render() {
     return /*#__PURE__*/external_React_default().createElement("div", {
       className: `discoverystream-admin ${this.props.collapsed ? "collapsed" : "expanded"}`
-    }, /*#__PURE__*/external_React_default().createElement("main", {
+    }, /*#__PURE__*/external_React_default().createElement("moz-button", {
+      className: "discoverystream-admin-close",
+      type: "icon ghost",
+      title: "Close devtools",
+      "aria-label": "Close devtools",
+      iconsrc: "chrome://global/skin/icons/close.svg",
+      onClick: this.dismiss
+    }), /*#__PURE__*/external_React_default().createElement("main", {
       className: "main-panel"
     }, /*#__PURE__*/external_React_default().createElement("h1", null, "Discovery Stream Admin"), /*#__PURE__*/external_React_default().createElement("p", {
       className: "helpLink"
@@ -1408,13 +2283,26 @@ function CollapseToggle(props) {
     devtoolsCollapsed
   } = props;
   const label = `${devtoolsCollapsed ? "Expand" : "Collapse"} devtools`;
-  return /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, /*#__PURE__*/external_React_default().createElement("button", {
+  // @nova-cleanup(remove-conditional): Remove this novaEnabled read and the
+  // ternary below in the returned JSX; always render the moz-button icon button
+  // and delete the legacy classic-enabled <button> branch.
+  const novaEnabled = props.Prefs?.values?.["nova.enabled"];
+  const className = `discoverystream-admin-toggle ${devtoolsCollapsed ? "expanded" : "collapsed"}`;
+  const onToggleClick = () => {
+    globalThis.location.hash = devtoolsCollapsed ? "#devtools" : "";
+  };
+  return /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, novaEnabled ? /*#__PURE__*/external_React_default().createElement("moz-button", {
+    type: "primary",
+    className: className,
     title: label,
     "aria-label": label,
-    className: `discoverystream-admin-toggle ${devtoolsCollapsed ? "expanded" : "collapsed"}`,
-    onClick: () => {
-      globalThis.location.hash = devtoolsCollapsed ? "#devtools" : "";
-    }
+    iconsrc: "chrome://global/skin/icons/developer.svg",
+    onClick: onToggleClick
+  }) : /*#__PURE__*/external_React_default().createElement("button", {
+    title: label,
+    "aria-label": label,
+    className: `${className} classic-enabled`,
+    onClick: onToggleClick
   }, /*#__PURE__*/external_React_default().createElement("div", null, /*#__PURE__*/external_React_default().createElement("img", {
     role: "presentation",
     src: "chrome://global/skin/icons/developer.svg"
@@ -1707,10 +2595,11 @@ class DSImage extends (external_React_default()).PureComponent {
           srcSetRules.push(srcSetRule);
           srcSetRules.push(srcSetRule2x);
         }
+        const explicitSize = this.props.sizes[this.props.sizes.length - 1];
         if (this.props.sizes.length) {
           // We have to supply a fallback in the very unlikely event that none of
           // the media queries match. The smallest dimension was chosen arbitrarily.
-          sizeRules.push(`${this.props.sizes[this.props.sizes.length - 1].width}px`);
+          sizeRules.push(`${explicitSize.width}px`);
         }
         img = /*#__PURE__*/external_React_default().createElement("img", {
           loading: "lazy",
@@ -1720,7 +2609,11 @@ class DSImage extends (external_React_default()).PureComponent {
           onError: this.onOptimizedImageError,
           sizes: sizeRules.join(","),
           src: securedSource,
-          srcSet: srcSetRules.join(",")
+          srcSet: srcSetRules.join(","),
+          style: explicitSize ? {
+            width: `${explicitSize.width}px`,
+            height: `${explicitSize.height}px`
+          } : undefined
         });
       } else if (this.props.source && !this.state.nonOptimizedImageFailed) {
         img = /*#__PURE__*/external_React_default().createElement("img", {
@@ -2255,6 +3148,16 @@ const LinkMenuOptions = {
       data: { index },
     },
   }),
+  // Opens the "New Shortcut" dialog. index -1 routes through the feed's insert
+  // path (append to the pinned group / first free slot), like the add button.
+  AddTopSite: () => ({
+    id: "newtab-menu-add-topsite",
+    ariaHasPopup: "dialog",
+    action: {
+      type: actionTypes.TOP_SITES_EDIT,
+      data: { index: -1 },
+    },
+  }),
   CheckBookmark: site =>
     site.bookmarkGuid
       ? LinkMenuOptions.RemoveBookmark(site)
@@ -2449,7 +3352,7 @@ const LinkMenuOptions = {
 
 
 
-const DEFAULT_SITE_MENU_OPTIONS = ["CheckPinTopSite", "EditTopSite", "Separator", "OpenInNewWindow", "OpenInPrivateWindow", "Separator", "BlockUrl"];
+const DEFAULT_SITE_MENU_OPTIONS = ["CheckPinTopSite", "EditTopSite", "AddTopSite", "Separator", "OpenInNewWindow", "OpenInPrivateWindow", "Separator", "BlockUrl"];
 class _LinkMenu extends (external_React_default()).PureComponent {
   getOptions() {
     const {
@@ -3043,6 +3946,7 @@ const TOP_SITES_SOURCE = "TOP_SITES";
 const TOP_SITES_CONTEXT_MENU_OPTIONS = [
   "CheckPinTopSite",
   "EditTopSite",
+  "AddTopSite",
   "Separator",
   "OpenInNewWindow",
   "OpenInPrivateWindow",
@@ -3074,6 +3978,16 @@ const TOP_SITES_SEARCH_SHORTCUTS_CONTEXT_MENU_OPTIONS = [
 const MIN_RICH_FAVICON_SIZE = 96;
 // minimum size necessary to show any icon
 const MIN_SMALL_FAVICON_SIZE = 16;
+
+// "SPOC" = Sponsored Pocket content; one of the two sponsored-topsite sources.
+const SPOC_TYPE = "SPOC";
+
+// We have two sources for sponsored topsites: sponsored_position is set by one
+// source, and type is set by another. Use this when we only care whether a link
+// is sponsored by either.
+function isSponsored(link) {
+  return link?.sponsored_position || link?.type === SPOC_TYPE;
+}
 
 ;// CONCATENATED MODULE: ./content-src/components/DiscoveryStreamImpressionStats/ImpressionStats.jsx
 /* This Source Code Form is subject to the terms of the Mozilla Public
@@ -3537,6 +4451,9 @@ const SponsorLabel = ({
   sponsor,
   context,
   newSponsoredLabel,
+  // @nova-cleanup(remove-conditional): Delete this prop and keep only the
+  // source-wrapper branch below; the classic FluentOrText label goes away, along
+  // with the now-unused FluentOrText import and the classList variable.
   novaEnabled
 }) => {
   const classList = `story-sponsored-label ${newSponsoredLabel || ""} clamp`;
@@ -4159,6 +5076,8 @@ class _DSCard extends (external_React_default()).PureComponent {
       readTime: displayReadTime
     } = DiscoveryStream;
     const sectionsEnabled = Prefs.values[DSCard_PREF_SECTIONS_ENABLED];
+    // @nova-cleanup(remove-pref): Delete this read and the two novaEnabled props
+    // passed to DSContextFooter below; that component drops the prop entirely.
     const novaEnabled = Prefs.values["nova.enabled"];
     // We can ignore hideDescriptions if we are in sections.
     const excerpt = !hideDescriptions || sectionsEnabled ? this.props.excerpt : "";
@@ -4918,6 +5837,7 @@ const AdBanner = ({
 
 
 
+// @nova-cleanup(remove-pref): Delete this const; see the showNovaHeader read below.
 const CardGrid_PREF_NOVA_ENABLED = "nova.enabled";
 const PREF_SECTIONS_CARDS_ENABLED = "discoverystream.sections.cards.enabled";
 const CardGrid_PREF_SECTIONS_ENABLED = "discoverystream.sections.enabled";
@@ -5204,6 +6124,9 @@ class _CardGrid extends (external_React_default()).PureComponent {
     // Handle the case where a user has dismissed all recommendations
     const isEmpty = data.recommendations.length === 0;
     const prefs = this.props.Prefs.values;
+    // @nova-cleanup(remove-conditional): Delete novaEnabled and replace
+    // showNovaHeader with `const showHeader = !sectionsEnabled;`, renaming the
+    // two showNovaHeader uses in the JSX below.
     const novaEnabled = prefs[CardGrid_PREF_NOVA_ENABLED];
     const sectionsEnabled = prefs[CardGrid_PREF_SECTIONS_ENABLED];
     const showNovaHeader = novaEnabled && !sectionsEnabled;
@@ -6600,6 +7523,8 @@ class Dedupe {
 
 const TOP_SITES_DEFAULT_ROWS = 1;
 const TOP_SITES_MAX_SITES_PER_ROW = 8;
+// Maximum number of shortcut rows the grid can grow to.
+const TOP_SITES_MAX_ROWS = 4;
 
 ;// CONCATENATED MODULE: ./common/Reducers.sys.mjs
 /* This Source Code Form is subject to the terms of the Mozilla Public
@@ -6608,8 +7533,19 @@ const TOP_SITES_MAX_SITES_PER_ROW = 8;
 
 
 
+// Namespace import: a named import of an export missing on older train-hop
+// platforms is a link error; a namespace member is just undefined.
 
 
+
+
+// @backward-compat { version 154 }
+// TOP_SITES_MAX_ROWS lands in platform constants.mjs in 154; until that reaches
+// Release it's absent on train-hop, so fall back to 4. At 154-Release: drop the
+// namespace import above, delete this shim, and add TOP_SITES_MAX_ROWS to the
+// re-export block above.
+const Reducers_sys_TOP_SITES_MAX_ROWS =
+  TOP_SITES_MAX_ROWS ?? 4;
 
 const dedupe = new Dedupe(site => site && site.url);
 
@@ -6626,6 +7562,10 @@ const INITIAL_STATE = {
       Wallpaper: false,
     },
     customizeMenuVisible: false,
+    // When the customize panel is opened via a CTA that should deep-link into a
+    // specific wallpaper category (e.g. "firefox"), this holds that category id
+    // so WallpaperCategories can open it. Cleared when the panel closes.
+    customizePanelWallpaperCategory: null,
   },
   Ads: {
     initialized: false,
@@ -6758,6 +7698,17 @@ const INITIAL_STATE = {
   },
   SectionsLayout: {
     configs: {},
+    orderings: {},
+  },
+  // Web notifications surfaced on newtab. Distinct from `Notifications` above,
+  // which is in-newtab toast UI state. `notifications` is the canonical
+  // id-keyed table; `byOrigin` is an id-only index. Fed by WebNotificationsFeed.
+  WebNotifications: {
+    initialized: false,
+    lastUpdated: null,
+    notifications: {},
+    byOrigin: {},
+    error: null,
   },
   Weather: {
     initialized: false,
@@ -6776,6 +7727,25 @@ const INITIAL_STATE = {
     suggestedLocations: [],
   },
   // Widgets
+  Stocks: {
+    tickers: [],
+    lastUpdated: null,
+    error: false,
+  },
+  PictureOfTheDay: {
+    initialized: false,
+    lastUpdated: null,
+    imageUrl: "",
+    thumbnailUrl: "",
+    title: "",
+    description: "",
+    publishedDate: "",
+    sourceUrl: "",
+    author: "",
+    licenseLabel: "",
+    licenseUrl: "",
+    error: null,
+  },
   ListsWidget: {
     // value pointing to last selectled list
     selected: "taskList",
@@ -6835,6 +7805,42 @@ const INITIAL_STATE = {
     // just-ended match's global_event_id to the ms timestamp it left /live;
     // `celebrated` lists ids that have already triggered a celebration.
     celebrations: { endedAt: {}, celebrated: [] },
+    // Session-only state for infinite-scroll load-more on the Upcoming and
+    // Results expanded "View all" lists. Each direction tracks its own
+    // in-flight flag, end-of-data flag, and the most recently requested
+    // date. Fetched windows are NOT persisted — they re-fetch on next
+    // session start.
+    loadMore: {
+      upcoming: { loading: false, exhausted: false, lastFetchedDate: null },
+      results: { loading: false, exhausted: false, lastFetchedDate: null },
+    },
+  },
+  PrivacyWidget: {
+    initialized: false,
+    // Count of trackers blocked today, fetched by PrivacyFeed.
+    trackersToday: 0,
+    // Count of distinct sites visited today (Places-based proxy for
+    // "sites where we blocked something"; see PrivacyFeed).
+    sitesToday: 0,
+    lastUpdated: null,
+    // Secondary-message decision chosen by PrivacyFeed's selector
+    // (Bug 2050954). variant: empty | blank | streak | tip. `category` is the
+    // message family (CATEGORY) so the UI can tell a celebration from an
+    // ordinary tip; `icon` is an icon key (see Privacy.jsx); `countArg` is the
+    // l10n plural/var arg.
+    variant: null,
+    messageId: null,
+    category: null,
+    icon: null,
+    countArg: null,
+    // SpecialMessageAction for the message's CTA button (null → no button).
+    cta: null,
+    // When set, the count readout shows "{countCeiling}+" (the daily-cap render).
+    countCeiling: null,
+    // Pending count-up celebration awarded by PrivacyFeed, or null. Shaped
+    // { awardedAt, fromCount, toCount }, plus `forcedTier` when the debug
+    // pref made it; `awardedAt` doubles as its id.
+    celebration: null,
   },
 };
 
@@ -6878,10 +7884,12 @@ function App(prevState = INITIAL_STATE.App, action) {
     case actionTypes.SHOW_PERSONALIZE:
       return Object.assign({}, prevState, {
         customizeMenuVisible: true,
+        customizePanelWallpaperCategory: action.data?.wallpaperCategory ?? null,
       });
     case actionTypes.HIDE_PERSONALIZE:
       return Object.assign({}, prevState, {
         customizeMenuVisible: false,
+        customizePanelWallpaperCategory: null,
       });
     default:
       return prevState;
@@ -7042,6 +8050,10 @@ function Prefs(prevState = INITIAL_STATE.Prefs, action) {
       newValues = Object.assign({}, prevState.values);
       newValues[action.data.name] = action.data.value;
       return Object.assign({}, prevState, { values: newValues });
+    case actionTypes.MULTIPLE_PREFS_CHANGED:
+      return Object.assign({}, prevState, {
+        values: Object.assign({}, prevState.values, action.data.values),
+      });
     default:
       return prevState;
   }
@@ -7640,7 +8652,11 @@ function Wallpapers(prevState = INITIAL_STATE.Wallpapers, action) {
 function SectionsLayout(prevState = INITIAL_STATE.SectionsLayout, action) {
   switch (action.type) {
     case actionTypes.SECTIONS_LAYOUT_UPDATE:
-      return { ...prevState, configs: action.data.configs };
+      return {
+        ...prevState,
+        configs: action.data.configs,
+        orderings: action.data.orderings ?? prevState.orderings,
+      };
     default:
       return prevState;
   }
@@ -7675,6 +8691,61 @@ function Notifications(prevState = INITIAL_STATE.Notifications, action) {
   }
 }
 
+/** Merges one notification into the id table and origin index. */
+function addWebNotification(prevState, notification) {
+  const { id, origin } = notification;
+  const originIds = prevState.byOrigin[origin] || [];
+  return {
+    ...prevState,
+    initialized: true,
+    notifications: { ...prevState.notifications, [id]: notification },
+    byOrigin: {
+      ...prevState.byOrigin,
+      [origin]: originIds.includes(id) ? originIds : [...originIds, id],
+    },
+  };
+}
+
+/** Drops a list of `{origin, id}` pairs from the id table and origin index. */
+function removeWebNotifications(prevState, removed) {
+  const notifications = { ...prevState.notifications };
+  const byOrigin = { ...prevState.byOrigin };
+  for (const { origin, id } of removed) {
+    delete notifications[id];
+    const remaining = (byOrigin[origin] || []).filter(
+      existing => existing !== id
+    );
+    if (remaining.length) {
+      byOrigin[origin] = remaining;
+    } else {
+      delete byOrigin[origin];
+    }
+  }
+  return { ...prevState, notifications, byOrigin };
+}
+
+function WebNotifications(prevState = INITIAL_STATE.WebNotifications, action) {
+  switch (action.type) {
+    case actionTypes.WEB_NOTIFICATIONS_UPDATED:
+      return {
+        ...prevState,
+        initialized: true,
+        lastUpdated: action.data.lastUpdated,
+        notifications: action.data.notifications,
+        byOrigin: action.data.byOrigin,
+        error: null,
+      };
+    case actionTypes.WEB_NOTIFICATIONS_ADDED:
+      return addWebNotification(prevState, action.data.notification);
+    case actionTypes.WEB_NOTIFICATIONS_REMOVED:
+      return removeWebNotifications(prevState, action.data.removed);
+    case actionTypes.WEB_NOTIFICATIONS_ERROR:
+      return { ...prevState, error: action.data };
+    default:
+      return prevState;
+  }
+}
+
 function Weather(prevState = INITIAL_STATE.Weather, action) {
   switch (action.type) {
     case actionTypes.WEATHER_UPDATE:
@@ -7694,6 +8765,45 @@ function Weather(prevState = INITIAL_STATE.Weather, action) {
       return { ...prevState, suggestedLocations: action.data };
     case actionTypes.WEATHER_LOCATION_DATA_UPDATE:
       return { ...prevState, locationData: action.data };
+    default:
+      return prevState;
+  }
+}
+
+const PictureOfTheDay = (prevState = INITIAL_STATE.PictureOfTheDay, action) => {
+  switch (action.type) {
+    case actionTypes.PICTURE_OF_THE_DAY_UPDATE:
+      return {
+        ...prevState,
+        imageUrl: action.data.imageUrl ?? "",
+        thumbnailUrl: action.data.thumbnailUrl ?? "",
+        title: action.data.title ?? "",
+        description: action.data.description ?? "",
+        publishedDate: action.data.publishedDate ?? "",
+        sourceUrl: action.data.sourceUrl ?? "",
+        author: action.data.author ?? "",
+        licenseLabel: action.data.licenseLabel ?? "",
+        licenseUrl: action.data.licenseUrl ?? "",
+        lastUpdated: action.data.lastUpdated ?? null,
+        error: action.data.error ?? null,
+        initialized: true,
+      };
+    default:
+      return prevState;
+  }
+};
+
+function PrivacyWidget(prevState = INITIAL_STATE.PrivacyWidget, action) {
+  switch (action.type) {
+    case actionTypes.WIDGETS_PRIVACY_UPDATE:
+      // Merge whatever the feed sent: SYSTEM_TICK/INIT broadcast counts only
+      // (message fields absent → kept); NEW_TAB_INIT also carries the
+      // selector's message decision.
+      return {
+        ...prevState,
+        ...action.data,
+        initialized: true,
+      };
     default:
       return prevState;
   }
@@ -7800,6 +8910,20 @@ function TimerWidget(prevState = INITIAL_STATE.TimerWidget, action) {
   }
 }
 
+function Stocks(prevState = INITIAL_STATE.Stocks, action) {
+  switch (action.type) {
+    case actionTypes.WIDGETS_STOCKS_UPDATE:
+      return {
+        ...prevState,
+        tickers: action.data.tickers,
+        lastUpdated: action.data.lastUpdated,
+        error: action.data.error ?? false,
+      };
+    default:
+      return prevState;
+  }
+}
+
 function ListsWidget(prevState = INITIAL_STATE.ListsWidget, action) {
   switch (action.type) {
     case actionTypes.WIDGETS_LISTS_SET:
@@ -7825,8 +8949,6 @@ function ExternalComponents(
 
 function SportsWidget(prevState = INITIAL_STATE.SportsWidget, action) {
   switch (action.type) {
-    case actionTypes.WIDGETS_SPORTS_WIDGET_SET:
-      return { ...prevState, data: action.data, initialized: true };
     case actionTypes.WIDGETS_SPORTS_SET_WIDGET_STATE:
       return { ...prevState, widgetState: action.data };
     case actionTypes.WIDGETS_SPORTS_SET_SELECTED_TEAMS:
@@ -7838,11 +8960,19 @@ function SportsWidget(prevState = INITIAL_STATE.SportsWidget, action) {
         ...prevState,
         followedOnly: { ...prevState.followedOnly, ...action.data },
       };
-    case actionTypes.WIDGETS_SPORTS_WATCH_LIVE_REQUEST:
+    case actionTypes.WIDGETS_SPORTS_WATCH_LIVE_REQUEST: {
+      // Preserve any previously-fetched payload so a re-request (e.g. the modal
+      // refreshing links on open) doesn't drop the data the "Watch live" entry
+      // point is gated on. Only show the loading state when nothing is cached.
+      const existingWatchLiveData = prevState.watchLive?.data ?? null;
       return {
         ...prevState,
-        watchLive: { loaded: false, data: null },
+        watchLive: {
+          loaded: !!existingWatchLiveData,
+          data: existingWatchLiveData,
+        },
       };
+    }
     case actionTypes.WIDGETS_SPORTS_WATCH_LIVE_SET:
       return {
         ...prevState,
@@ -7862,6 +8992,67 @@ function SportsWidget(prevState = INITIAL_STATE.SportsWidget, action) {
       return { ...prevState, liveIndex: action.data };
     case actionTypes.WIDGETS_SPORTS_SET_CELEBRATIONS:
       return { ...prevState, celebrations: action.data };
+    case actionTypes.WIDGETS_SPORTS_SET_LOAD_MORE: {
+      const {
+        direction,
+        matches: newMatches,
+        ...loadMoreUpdates
+      } = action.data || {};
+      if (direction !== "upcoming" && direction !== "results") {
+        return prevState;
+      }
+      // Upcoming appends to data.matches.next; results appends to
+      // data.matches.previous. The key used to skip duplicates is the same
+      // in both cases.
+      const targetField = direction === "upcoming" ? "next" : "previous";
+      const nextState = {
+        ...prevState,
+        loadMore: {
+          ...prevState.loadMore,
+          [direction]: {
+            ...prevState.loadMore[direction],
+            ...loadMoreUpdates,
+          },
+        },
+      };
+      if (Array.isArray(newMatches) && newMatches.length && prevState.data) {
+        const existing = prevState.data.matches?.[targetField] ?? [];
+        // Build a stable key for each match so we can skip ones already in
+        // the list. Prefer global_event_id; fall back to a composite that
+        // mirrors the React row key used in the list view.
+        const matchKey = match =>
+          match?.global_event_id ??
+          `${match?.home_team?.key}-${match?.away_team?.key}-${match?.date}`;
+        const existingKeys = new Set(existing.map(matchKey));
+        const additions = newMatches.filter(
+          m => !existingKeys.has(matchKey(m))
+        );
+        if (additions.length) {
+          nextState.data = {
+            ...prevState.data,
+            matches: {
+              ...(prevState.data.matches || {
+                previous: [],
+                current: [],
+                next: [],
+              }),
+              [targetField]: [...existing, ...additions],
+            },
+          };
+        }
+      }
+      return nextState;
+    }
+    case actionTypes.WIDGETS_SPORTS_WIDGET_SET:
+      // A wholesale-replace of `data` (initial load / post-match resync) also
+      // resets the session-only load-more state so we don't keep stale
+      // lastFetchedDate / exhausted flags from a previous fetch round.
+      return {
+        ...prevState,
+        data: action.data,
+        initialized: true,
+        loadMore: { ...INITIAL_STATE.SportsWidget.loadMore },
+      };
     default:
       return prevState;
   }
@@ -7884,9 +9075,13 @@ const reducers = {
   ListsWidget,
   Wallpapers,
   SectionsLayout,
+  WebNotifications,
   Weather,
+  Stocks,
   ExternalComponents,
   SportsWidget,
+  PrivacyWidget,
+  PictureOfTheDay,
 };
 
 ;// CONCATENATED MODULE: ./content-src/components/TopSites/TopSiteFormInput.jsx
@@ -7920,11 +9115,6 @@ function TopSiteFormInput({
   (0,external_React_namespaceObject.useEffect)(() => {
     setValidationError(validationErrorProp);
   }, [validationErrorProp]);
-  const onClearIconPress = event => {
-    if (event.key === "Enter") {
-      onClear();
-    }
-  };
   const handleChange = ev => {
     if (validationError) {
       setValidationError(false);
@@ -7940,11 +9130,12 @@ function TopSiteFormInput({
         className: "loading-animation"
       }));
     } else if (showClearButton) {
-      return /*#__PURE__*/external_React_default().createElement("button", {
-        type: "button",
-        className: "icon icon-clear-input icon-button-style",
+      return /*#__PURE__*/external_React_default().createElement("moz-button", {
+        className: "icon-clear-input",
+        type: "icon ghost",
+        size: "small",
+        iconSrc: "chrome://global/skin/icons/close.svg",
         onClick: onClear,
-        onKeyDown: onClearIconPress,
         "data-l10n-id": "newtab-topsites-clear-input"
       });
     }
@@ -7970,6 +9161,603 @@ function TopSiteFormInput({
     "data-l10n-id": errorMessageId
   })));
 }
+;// CONCATENATED MODULE: ./content-src/components/TopSites/PinnedAreaOverlay.jsx
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+
+
+// Sort pinned tiles by absolute slot index and group them into rows by top edge,
+// so multi-row pinned groups (wrapping at a breakpoint) work.
+function tilesToRows(tiles) {
+  const entries = tiles.map(el => ({
+    index: parseInt(el.dataset.index, 10),
+    rect: el.getBoundingClientRect()
+  })).sort((a, b) => a.index - b.index);
+  const rows = [];
+  for (const entry of entries) {
+    const row = rows.find(r => Math.abs(r[0].rect.top - entry.rect.top) < entry.rect.height / 2);
+    if (row) {
+      row.push(entry);
+    } else {
+      rows.push([entry]);
+    }
+  }
+  return rows;
+}
+
+// Min/max edges of a row of tile entries.
+function rowBounds(row) {
+  return {
+    top: Math.min(...row.map(e => e.rect.top)),
+    bottom: Math.max(...row.map(e => e.rect.bottom)),
+    left: Math.min(...row.map(e => e.rect.left)),
+    right: Math.max(...row.map(e => e.rect.right))
+  };
+}
+
+/**
+ * Per-row bounding boxes for the pinned group, relative to `containerEl`, for the
+ * drag-time drop overlay. Pinned tiles can wrap, so it's a set of row rects; each
+ * carries `startAbsIdx` (first slot index on that row).
+ */
+function computePinnedRowRects(tiles, containerEl) {
+  if (!tiles.length || !containerEl) {
+    return [];
+  }
+  const containerRect = containerEl.getBoundingClientRect();
+  return tilesToRows(tiles).map(row => {
+    const {
+      top: rowTop,
+      bottom,
+      left,
+      right
+    } = rowBounds(row);
+    return {
+      startAbsIdx: row[0].index,
+      top: rowTop - containerRect.top,
+      left: left - containerRect.left,
+      width: right - left,
+      height: bottom - rowTop
+    };
+  });
+}
+
+// The "Pinned Area" drop-zone box drawn around the pinned region during a drag.
+// Self-measuring: it reads the currently rendered `.pinned-cell` tiles from its
+// parent list, so it tracks the live reorder preview (growing/shrinking as the
+// dragged tile joins or leaves the group) without the drag hook owning any
+// geometry. `revision` changes whenever the previewed order does, to re-measure.
+function PinnedAreaOverlay({
+  active,
+  revision
+}) {
+  const rootRef = (0,external_React_namespaceObject.useRef)(null);
+  const [rowRects, setRowRects] = (0,external_React_namespaceObject.useState)([]);
+  (0,external_React_namespaceObject.useLayoutEffect)(() => {
+    const list = rootRef.current?.parentElement;
+    if (!list) {
+      return;
+    }
+    const cells = [...list.querySelectorAll(".top-site-outer.pinned-cell:not(.drag-ghost)")];
+    setRowRects(computePinnedRowRects(cells, list));
+  }, [active, revision]);
+  if (!active) {
+    return null;
+  }
+  return /*#__PURE__*/external_React_default().createElement("div", {
+    className: "pinned-drag-overlay",
+    ref: rootRef
+  }, rowRects.map((row, rowIdx) => /*#__PURE__*/external_React_default().createElement("div", {
+    key: row.startAbsIdx,
+    className: "pinned-drop-box",
+    style: {
+      top: `${row.top}px`,
+      left: `${row.left}px`,
+      width: `${row.width}px`,
+      height: `${row.height}px`
+    }
+  }, rowIdx === 0 && /*#__PURE__*/external_React_default().createElement("div", {
+    className: "pinned-area-label"
+  }, /*#__PURE__*/external_React_default().createElement("span", {
+    className: "icon icon-pin-small"
+  }), /*#__PURE__*/external_React_default().createElement("span", {
+    "data-l10n-id": "newtab-shortcuts-pinned-area"
+  })))));
+}
+;// CONCATENATED MODULE: ./content-src/lib/web-notification-match.mjs
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+// Some apps serve their app (and register their notification service worker)
+// on a subdomain, but users pin the apex. A tile at the apex would never match
+// the origin its notifications are stored under. These aliases redirect the
+// apex (and www) to that app origin. Kept explicit rather than collapsing to a
+// registrable domain, which would wrongly merge unrelated siblings such as
+// Google's mail/calendar/docs onto a single tile.
+const ORIGIN_ALIASES = new Map([
+  ["https://gmail.com", "https://mail.google.com"],
+  ["https://www.gmail.com", "https://mail.google.com"],
+  ["https://slack.com", "https://app.slack.com"],
+  ["https://www.slack.com", "https://app.slack.com"],
+]);
+
+// Stable reference so selectors don't return a fresh array on every store
+// update for sites with no notifications.
+const EMPTY_IDS = Object.freeze([]);
+
+/**
+ * @param {string} url
+ * @returns {?string} The http(s) origin, or null for other schemes / bad input.
+ */
+function originFromUrl(url) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    return parsed.origin;
+  } catch (e) {
+    return null;
+  }
+}
+
+/**
+ * The origin a tile's notifications are stored under, resolving known apex
+ * aliases. Unknown origins pass through unchanged, so the worst case is an
+ * exact-match miss, never a wrong-app match.
+ *
+ * @param {string} url
+ * @returns {?string}
+ */
+function notificationKeyForUrl(url) {
+  const siteOrigin = originFromUrl(url);
+  if (!siteOrigin) {
+    return null;
+  }
+  return ORIGIN_ALIASES.get(siteOrigin) ?? siteOrigin;
+}
+
+/**
+ * The stored notification ids for the site a tile points at.
+ *
+ * @param {object} state Newtab Redux state.
+ * @param {string} url The tile's url.
+ * @returns {string[]}
+ */
+function getNotificationIdsForUrl(state, url) {
+  const key = notificationKeyForUrl(url);
+  return (key && state.WebNotifications.byOrigin[key]) || EMPTY_IDS;
+}
+
+/**
+ * Whether to render any web notifications surface. The feature has to exist for
+ * this profile (`system.showWebNotifications`, or a trainhop enrollment via
+ * `trainhopConfig.webNotifications.enabled`, which is also what decides whether
+ * the customize toggle is offered at all) and the user has to want it
+ * (`showWebNotifications`, what that toggle writes).
+ *
+ * @param {object} state Newtab Redux state.
+ * @returns {boolean}
+ */
+function isWebNotificationsEnabled(state) {
+  const prefs = state.Prefs.values;
+  const systemEnabled =
+    prefs["system.showWebNotifications"] ||
+    prefs.trainhopConfig?.webNotifications?.enabled;
+  return Boolean(systemEnabled && prefs.showWebNotifications);
+}
+
+;// CONCATENATED MODULE: ./content-src/lib/web-notification-icon.mjs
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+// Notification icons are third-party URLs chosen by the notifying site. Loading
+// one directly would tell that site the user's IP and when their New Tab
+// rendered, so icons go through the same image proxy the stories use: the fetch
+// is made by the CDN rather than by the user. Resizing comes along for free.
+const IMAGE_PROXY_ORIGIN = "https://img-getpocket.cdn.mozilla.net";
+
+// Icons render at --size-item-large (32px); request 2x so they stay sharp on
+// HiDPI. `no_upscale()` leaves a smaller source alone rather than blowing it up.
+const ICON_SIZE = 64;
+
+const PROXY_FILTERS =
+  "filters:format(webp):quality(75):no_upscale():strip_exif()";
+
+/**
+ * The proxied URL for a notification icon.
+ *
+ * Returns null for anything that cannot be proxied, and callers then render no
+ * icon at all rather than falling back to the origin URL — a fallback would
+ * reintroduce the direct third-party load this exists to prevent.
+ *
+ * @param {string} [url] The icon URL the notification carried.
+ * @returns {?string}
+ */
+function proxiedIconUrl(url) {
+  if (!url) {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch (e) {
+    return null;
+  }
+  if (parsed.protocol !== "https:") {
+    return null;
+  }
+  return `${IMAGE_PROXY_ORIGIN}/${ICON_SIZE}x${ICON_SIZE}/${PROXY_FILTERS}/${encodeURIComponent(
+    url
+  )}`;
+}
+
+;// CONCATENATED MODULE: ./content-src/components/TopSitesHoverCard/CardWebNotifications/CardWebNotifications.jsx
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+
+
+
+
+
+
+// Origins whose notification icon just repeats the site's own shortcut icon, so
+// listing it is visual noise. Hand-curated; grown as needed.
+const ICON_SUPPRESS_ORIGINS = new Set(["https://apnews.com"]);
+
+// Biggest units first, so the loop returns the coarsest one that fits.
+// Anything under a minute falls through to the "just now" string.
+const RELATIVE_TIME_UNITS = [["year", 365 * 24 * 60 * 60 * 1000], ["month", 30 * 24 * 60 * 60 * 1000], ["week", 7 * 24 * 60 * 60 * 1000], ["day", 24 * 60 * 60 * 1000], ["hour", 60 * 60 * 1000], ["minute", 60 * 1000]];
+
+/**
+ * Picks the largest relative-time unit that fits ("2 hours ago", "5 days ago").
+ * Returns null when the delta is under a minute, so the caller can show
+ * "just now" instead.
+ *
+ * @param {number} timestamp ms epoch the notification was posted.
+ * @param {string} [locale] BCP-47 locale; falls back to the runtime default.
+ * @param {number} now ms epoch to measure against.
+ * @returns {?string}
+ */
+function formatRelativeTime(timestamp, locale, now) {
+  const delta = timestamp - now;
+  const abs = Math.abs(delta);
+  for (const [unit, ms] of RELATIVE_TIME_UNITS) {
+    if (abs >= ms) {
+      return new Intl.RelativeTimeFormat(locale || undefined, {
+        numeric: "auto"
+      }).format(Math.round(delta / ms), unit);
+    }
+  }
+  return null;
+}
+function NotificationTime({
+  timestamp,
+  locale,
+  now
+}) {
+  if (!timestamp) {
+    return null;
+  }
+  const relative = formatRelativeTime(timestamp, locale, now);
+  const dateTime = new Date(timestamp).toISOString();
+  // A null relative string means it's under a minute, so show "just now".
+  if (relative === null) {
+    return /*#__PURE__*/external_React_default().createElement("time", {
+      className: "top-sites-hover-card-notification-time",
+      dateTime: dateTime,
+      "data-l10n-id": "newtab-topsites-hover-card-just-now"
+    });
+  }
+  return /*#__PURE__*/external_React_default().createElement("time", {
+    className: "top-sites-hover-card-notification-time",
+    dateTime: dateTime
+  }, relative);
+}
+
+/**
+ * A notification's icon, proxied. Renders nothing when the icon cannot be
+ * proxied or the proxy fails to serve it — there is deliberately no fallback to
+ * the origin URL, which is the load the proxy exists to avoid.
+ */
+function NotificationIcon({
+  notification
+}) {
+  const [failed, setFailed] = external_React_default().useState(false);
+  if (ICON_SUPPRESS_ORIGINS.has(notification.origin)) {
+    return null;
+  }
+  const src = proxiedIconUrl(notification.icon);
+  if (!src || failed) {
+    return null;
+  }
+  return /*#__PURE__*/external_React_default().createElement("img", {
+    src: src,
+    alt: "",
+    className: "top-sites-hover-card-notification-icon",
+    onError: () => setFailed(true)
+  });
+}
+function NotificationList({
+  notifications,
+  locale,
+  now,
+  onActivate,
+  onDismiss
+}) {
+  return /*#__PURE__*/external_React_default().createElement("ul", {
+    className: "top-sites-hover-card-notifications"
+  }, notifications.map(notification => {
+    return /*#__PURE__*/external_React_default().createElement("li", {
+      className: "top-sites-hover-card-notification",
+      key: notification.id,
+      dir: notification.dir || "auto"
+    }, /*#__PURE__*/external_React_default().createElement("button", {
+      type: "button",
+      className: "top-sites-hover-card-notification-activate",
+      onClick: () => onActivate(notification)
+    }, /*#__PURE__*/external_React_default().createElement(NotificationIcon, {
+      notification: notification
+    }), /*#__PURE__*/external_React_default().createElement("div", {
+      className: "top-sites-hover-card-notification-text"
+    }, /*#__PURE__*/external_React_default().createElement("span", {
+      className: "top-sites-hover-card-notification-title"
+    }, notification.title), notification.body ? /*#__PURE__*/external_React_default().createElement("span", {
+      className: "top-sites-hover-card-notification-body"
+    }, notification.body) : null, /*#__PURE__*/external_React_default().createElement(NotificationTime, {
+      timestamp: notification.timestamp,
+      locale: locale,
+      now: now
+    }))), /*#__PURE__*/external_React_default().createElement("button", {
+      type: "button",
+      className: "top-sites-hover-card-notification-dismiss",
+      "data-l10n-id": "newtab-topsites-hover-card-dismiss",
+      onClick: () => onDismiss(notification)
+    }));
+  }));
+}
+
+/**
+ * Web notifications variant of the top-sites hover card. Lists the hovered
+ * site's web notifications, most recent first, and renders nothing when the
+ * site has no notifications. The list scrolls in place past roughly three
+ * entries rather than spilling into a separate surface.
+ *
+ * This is one discrete content card behind the TopSitesHoverCard shell, which
+ * renders exactly one variant per tile (see hover-card-content.jsx). Clicking a
+ * service-worker notification fires its origin and dismisses it; the dismiss and
+ * mark-all controls remove entries durably via WebNotificationsFeed.
+ *
+ * @param link The top site link object for the hovered tile.
+ */
+function CardWebNotifications({
+  link
+}) {
+  const dispatch = (0,external_ReactRedux_namespaceObject.useDispatch)();
+  const locale = (0,external_ReactRedux_namespaceObject.useSelector)(state => state.App.locale);
+  const byId = (0,external_ReactRedux_namespaceObject.useSelector)(state => state.WebNotifications.notifications);
+  const ids = (0,external_ReactRedux_namespaceObject.useSelector)(state => getNotificationIdsForUrl(state, link?.url));
+  const notifications = ids.map(id => byId[id]).filter(Boolean).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+  if (!notifications.length) {
+    return null;
+  }
+  const site = link?.label || link?.hostname || originFromUrl(link?.url) || "";
+  const now = Date.now();
+  const openSettings = () => {
+    dispatch({
+      type: actionTypes.SHOW_PERSONALIZE
+    });
+    dispatch(actionCreators.UserEvent({
+      event: "SHOW_PERSONALIZE"
+    }));
+  };
+  const activate = notification => dispatch(actionCreators.AlsoToMain({
+    type: actionTypes.WEB_NOTIFICATIONS_CLICK,
+    data: {
+      origin: notification.origin,
+      id: notification.id
+    }
+  }));
+  const dismiss = notification => dispatch(actionCreators.AlsoToMain({
+    type: actionTypes.WEB_NOTIFICATIONS_DISMISS,
+    data: {
+      origin: notification.origin,
+      id: notification.id
+    }
+  }));
+  const dismissAll = () => dispatch(actionCreators.AlsoToMain({
+    type: actionTypes.WEB_NOTIFICATIONS_DISMISS_ALL,
+    data: {
+      origin: notifications[0].origin
+    }
+  }));
+  return /*#__PURE__*/external_React_default().createElement("div", {
+    className: "top-sites-hover-card",
+    role: "group"
+  }, /*#__PURE__*/external_React_default().createElement("div", {
+    className: "top-sites-hover-card-inner"
+  }, /*#__PURE__*/external_React_default().createElement("div", {
+    className: "top-sites-hover-card-header"
+  }, /*#__PURE__*/external_React_default().createElement("span", {
+    className: "top-sites-hover-card-header-title",
+    "data-l10n-id": "newtab-topsites-hover-card-header",
+    "data-l10n-args": JSON.stringify({
+      site
+    })
+  }), /*#__PURE__*/external_React_default().createElement("div", {
+    className: "top-sites-hover-card-header-actions"
+  }, /*#__PURE__*/external_React_default().createElement("button", {
+    type: "button",
+    className: "top-sites-hover-card-mark-read",
+    "data-l10n-id": "newtab-topsites-hover-card-mark-all-read",
+    onClick: dismissAll
+  }), /*#__PURE__*/external_React_default().createElement("button", {
+    type: "button",
+    className: "top-sites-hover-card-settings",
+    "data-l10n-id": "newtab-topsites-hover-card-settings",
+    onClick: openSettings
+  }))), /*#__PURE__*/external_React_default().createElement(NotificationList, {
+    notifications: notifications,
+    locale: locale,
+    now: now,
+    onActivate: activate,
+    onDismiss: dismiss
+  })));
+}
+
+;// CONCATENATED MODULE: ./content-src/components/TopSitesHoverCard/CardAd/CardAd.jsx
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+/**
+ * Sponsored-tile variant of the top-sites hover card. A placeholder today: it
+ * renders nothing, but its presence in the content registry routes sponsored
+ * tiles here (ad-wins precedence) so notifications never appear on an ad tile.
+ * A real sponsored hover card can grow in here without touching the shell.
+ *
+ * @returns {null}
+ */
+function CardAd() {
+  return null;
+}
+
+;// CONCATENATED MODULE: ./content-src/components/TopSitesHoverCard/hover-card-content.jsx
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+
+
+
+/**
+ * Ordered content registry for the top-sites hover card. The shell renders
+ * exactly one variant — the first whose `match` accepts the tile — so content
+ * types never mix in a single card. Order is precedence: a sponsored tile
+ * matches the ad variant first, keeping notifications off ad tiles.
+ *
+ * Each variant component takes `{ link }` and is responsible for rendering
+ * nothing when it has nothing to show, so an unmatched-but-empty variant never
+ * paints an empty card.
+ *
+ * @type {Array<{key: string, match: (link: object) => boolean, Component: Function}>}
+ */
+const HOVER_CARD_CONTENT = [{
+  key: "ad",
+  match: link => Boolean(link?.isSponsored || link?.sponsored_tile_id || link?.show_sponsored_label || link?.sponsored_position),
+  Component: CardAd
+}, {
+  key: "notifications",
+  match: () => true,
+  Component: CardWebNotifications
+}];
+;// CONCATENATED MODULE: ./content-src/components/TopSitesHoverCard/TopSitesHoverCard.jsx
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+
+
+
+
+
+/**
+ * Applies the web notifications feature gate, then routes the tile to exactly
+ * one content variant from the registry (see hover-card-content.jsx). The
+ * chosen variant owns the full card chrome and decides whether it has anything
+ * to paint.
+ *
+ * @param link The top site link object for the hovered tile.
+ */
+function HoverCardContent({
+  link
+}) {
+  const enabled = (0,external_ReactRedux_namespaceObject.useSelector)(isWebNotificationsEnabled);
+  if (!enabled) {
+    return null;
+  }
+  const variant = HOVER_CARD_CONTENT.find(entry => entry.match(link));
+  if (!variant) {
+    return null;
+  }
+  const {
+    Component
+  } = variant;
+  return /*#__PURE__*/external_React_default().createElement(Component, {
+    link: link
+  });
+}
+
+/**
+ * Floating card shown on hover over a top site tile, rendered as a descendant
+ * of the tile's `.top-site-inner`, which owns the positioning context and CSS
+ * hover visibility.
+ *
+ * Every tile renders this, including bare tile mounts in unit tests that have
+ * no redux Provider. Bail before any store access in that case; the running
+ * app always has a Provider, so the content renders normally there.
+ *
+ * @param link The top site link object for the hovered tile.
+ */
+function TopSitesHoverCard({
+  link
+}) {
+  const store = external_React_default().useContext(external_ReactRedux_namespaceObject.ReactReduxContext);
+  if (!store) {
+    return null;
+  }
+  return /*#__PURE__*/external_React_default().createElement(HoverCardContent, {
+    link: link
+  });
+}
+
+;// CONCATENATED MODULE: ./content-src/components/TopSiteWebNotification/TopSiteWebNotification.jsx
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+
+
+
+function Badge({
+  link
+}) {
+  const enabled = (0,external_ReactRedux_namespaceObject.useSelector)(isWebNotificationsEnabled);
+  const count = (0,external_ReactRedux_namespaceObject.useSelector)(state => getNotificationIdsForUrl(state, link?.url).length);
+  if (!enabled || !count) {
+    return null;
+  }
+  return /*#__PURE__*/external_React_default().createElement("div", {
+    className: "top-site-web-notification"
+  }, count);
+}
+
+/**
+ * Count badge on a top site tile for the site's web notifications. Rendered on
+ * every tile (including bare tile mounts in tests with no redux Provider), so it
+ * bails before any store access when there is no store; the running app always
+ * has one.
+ *
+ * @param link The top site link object for the tile.
+ */
+function TopSiteWebNotification({
+  link
+}) {
+  const store = external_React_default().useContext(external_ReactRedux_namespaceObject.ReactReduxContext);
+  if (!store) {
+    return null;
+  }
+  return /*#__PURE__*/external_React_default().createElement(Badge, {
+    link: link
+  });
+}
+
 ;// CONCATENATED MODULE: ./content-src/components/TopSites/TopSiteImpressionWrapper.jsx
 /* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -8093,341 +9881,6 @@ TopSiteImpressionWrapper.defaultProps = {
   actionType: null,
   tile: null
 };
-;// CONCATENATED MODULE: ./content-src/components/MessageWrapper/MessageWrapper.jsx
-/* This Source Code Form is subject to the terms of the Mozilla Public
- * License, v. 2.0. If a copy of the MPL was not distributed with this file,
- * You can obtain one at http://mozilla.org/MPL/2.0/. */
-
-
-
-
-
-
-// Note: MessageWrapper emits events via submitGleanPingForPing() in the OMC messaging-system.
-// If a feature is triggered outside of this flow (e.g., the Mobile Download QR Promo),
-// it should emit New Tab-specific Glean events independently.
-
-function MessageWrapper({
-  children,
-  dispatch,
-  hiddenOverride,
-  onDismiss,
-  wrapperClassName
-}) {
-  const message = (0,external_ReactRedux_namespaceObject.useSelector)(state => state.Messages);
-  const [isIntersecting, setIsIntersecting] = (0,external_React_namespaceObject.useState)(false);
-  const [tabIsVisible, setTabIsVisible] = (0,external_React_namespaceObject.useState)(() => typeof document !== "undefined" && document.visibilityState === "visible");
-  const [hasRun, setHasRun] = (0,external_React_namespaceObject.useState)();
-  const handleIntersection = (0,external_React_namespaceObject.useCallback)(() => {
-    setIsIntersecting(true);
-    // only send impression if messageId is defined and tab is visible
-    if (tabIsVisible && message.messageData.id && !hasRun) {
-      setHasRun(true);
-      dispatch(actionCreators.AlsoToMain({
-        type: actionTypes.MESSAGE_IMPRESSION,
-        data: message.messageData
-      }));
-    }
-  }, [dispatch, message, tabIsVisible, hasRun]);
-  (0,external_React_namespaceObject.useEffect)(() => {
-    // we dont want to dispatch this action unless the current tab is open and visible
-    if (message.isVisible && tabIsVisible) {
-      dispatch(actionCreators.AlsoToMain({
-        type: actionTypes.MESSAGE_NOTIFY_VISIBILITY,
-        data: true
-      }));
-    }
-  }, [message, dispatch, tabIsVisible]);
-  (0,external_React_namespaceObject.useEffect)(() => {
-    const handleVisibilityChange = () => {
-      setTabIsVisible(document.visibilityState === "visible");
-    };
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    return () => {
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-    };
-  }, []);
-  const ref = useIntersectionObserver(handleIntersection);
-  const handleClose = (0,external_React_namespaceObject.useCallback)(() => {
-    const action = {
-      type: actionTypes.MESSAGE_TOGGLE_VISIBILITY,
-      data: false //isVisible
-    };
-    if (message.portID) {
-      dispatch(actionCreators.OnlyToOneContent(action, message.portID));
-    } else {
-      dispatch(actionCreators.AlsoToMain(action));
-    }
-    dispatch(actionCreators.AlsoToMain({
-      type: actionTypes.MESSAGE_NOTIFY_VISIBILITY,
-      data: false
-    }));
-    onDismiss?.();
-  }, [dispatch, message, onDismiss]);
-  function handleDismiss() {
-    const {
-      id
-    } = message.messageData;
-    if (id) {
-      dispatch(actionCreators.OnlyToMain({
-        type: actionTypes.MESSAGE_DISMISS,
-        data: {
-          message: message.messageData
-        }
-      }));
-    }
-    handleClose();
-  }
-  function handleBlock() {
-    const {
-      id
-    } = message.messageData;
-    if (id) {
-      dispatch(actionCreators.OnlyToMain({
-        type: actionTypes.MESSAGE_BLOCK,
-        data: id
-      }));
-    }
-  }
-  function handleClick(elementId) {
-    const {
-      id
-    } = message.messageData;
-    if (id) {
-      dispatch(actionCreators.OnlyToMain({
-        type: actionTypes.MESSAGE_CLICK,
-        data: {
-          message: message.messageData,
-          source: elementId || ""
-        }
-      }));
-    }
-  }
-  if (!message || !hiddenOverride && !message.isVisible) {
-    return null;
-  }
-
-  // only display the message if `isVisible` is true
-  return /*#__PURE__*/external_React_default().createElement("div", {
-    ref: el => {
-      ref.current = [el];
-    },
-    className: wrapperClassName ? `message-wrapper ${wrapperClassName}` : "message-wrapper"
-  }, /*#__PURE__*/external_React_default().cloneElement(children, {
-    isIntersecting,
-    handleDismiss,
-    handleClick,
-    handleBlock,
-    handleClose,
-    dispatch
-  }));
-}
-
-;// CONCATENATED MODULE: ./content-src/components/DiscoveryStreamComponents/FeatureHighlight/FeatureHighlight.jsx
-/* This Source Code Form is subject to the terms of the Mozilla Public
- * License, v. 2.0. If a copy of the MPL was not distributed with this file,
- * You can obtain one at http://mozilla.org/MPL/2.0/. */
-
-
-
-function FeatureHighlight({
-  message,
-  icon,
-  toggle,
-  arrowPosition = "",
-  position = "top-left",
-  verticalPosition = "",
-  title,
-  ariaLabel,
-  feature = "FEATURE_HIGHLIGHT_DEFAULT",
-  dispatch = () => {},
-  windowObj = __webpack_require__.g,
-  openedOverride = false,
-  showButtonIcon = true,
-  dismissCallback = () => {},
-  outsideClickCallback = () => {},
-  modalClassName = ""
-}) {
-  const [opened, setOpened] = (0,external_React_namespaceObject.useState)(openedOverride);
-  const ref = (0,external_React_namespaceObject.useRef)(null);
-  (0,external_React_namespaceObject.useEffect)(() => {
-    const handleOutsideClick = e => {
-      if (!ref?.current?.contains(e.target)) {
-        setOpened(false);
-        outsideClickCallback();
-      }
-    };
-    const handleKeyDown = e => {
-      if (e.key === "Escape") {
-        outsideClickCallback();
-      }
-    };
-    windowObj.document.addEventListener("click", handleOutsideClick);
-    windowObj.document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      windowObj.document.removeEventListener("click", handleOutsideClick);
-      windowObj.document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [windowObj, outsideClickCallback]);
-  const onToggleClick = (0,external_React_namespaceObject.useCallback)(() => {
-    if (!opened) {
-      dispatch(actionCreators.DiscoveryStreamUserEvent({
-        event: "CLICK",
-        source: "FEATURE_HIGHLIGHT",
-        value: {
-          feature
-        }
-      }));
-    }
-    setOpened(!opened);
-  }, [dispatch, feature, opened]);
-  const onDismissClick = (0,external_React_namespaceObject.useCallback)(() => {
-    setOpened(false);
-    dismissCallback();
-  }, [dismissCallback]);
-  const hideButtonClass = showButtonIcon ? `` : `isHidden`;
-  const openedClassname = opened ? `opened` : `closed`;
-  return /*#__PURE__*/external_React_default().createElement("div", {
-    ref: ref,
-    className: `feature-highlight ${verticalPosition}`
-  }, /*#__PURE__*/external_React_default().createElement("button", {
-    title: title,
-    "aria-haspopup": "true",
-    "aria-label": ariaLabel,
-    className: `toggle-button ${hideButtonClass}`,
-    onClick: onToggleClick
-  }, toggle), /*#__PURE__*/external_React_default().createElement("div", {
-    className: `feature-highlight-modal ${position} ${arrowPosition} ${modalClassName} ${openedClassname}`
-  }, /*#__PURE__*/external_React_default().createElement("div", {
-    className: "message-icon"
-  }, icon), /*#__PURE__*/external_React_default().createElement("div", {
-    className: "content-wrapper"
-  }, message), /*#__PURE__*/external_React_default().createElement("moz-button", {
-    type: "icon ghost",
-    size: "small",
-    "data-l10n-id": "feature-highlight-dismiss-button",
-    iconsrc: "chrome://global/skin/icons/close.svg",
-    onClick: onDismissClick,
-    onKeyDown: onDismissClick
-  })));
-}
-;// CONCATENATED MODULE: ./content-src/components/DiscoveryStreamComponents/FeatureHighlight/ShortcutFeatureHighlight.jsx
-/* This Source Code Form is subject to the terms of the Mozilla Public
- * License, v. 2.0. If a copy of the MPL was not distributed with this file,
- * You can obtain one at http://mozilla.org/MPL/2.0/. */
-
-
-
-function ShortcutFeatureHighlight({
-  dispatch,
-  feature,
-  handleBlock,
-  handleDismiss,
-  messageData,
-  position
-}) {
-  const onDismiss = (0,external_React_namespaceObject.useCallback)(() => {
-    handleDismiss();
-    handleBlock();
-  }, [handleDismiss, handleBlock]);
-  return /*#__PURE__*/external_React_default().createElement("div", {
-    className: `shortcut-feature-highlight ${messageData.content?.darkModeDismiss ? "is-inverted-dark-dismiss-button" : ""}`
-  }, /*#__PURE__*/external_React_default().createElement(FeatureHighlight, {
-    position: position,
-    feature: feature,
-    dispatch: dispatch,
-    message: /*#__PURE__*/external_React_default().createElement("div", {
-      className: "shortcut-feature-highlight-content"
-    }, /*#__PURE__*/external_React_default().createElement("picture", {
-      className: "follow-section-button-highlight-image"
-    }, /*#__PURE__*/external_React_default().createElement("source", {
-      srcSet: messageData.content?.darkModeImageURL || "chrome://newtab/content/data/content/assets/highlights/omc-newtab-shortcuts.svg",
-      media: "(prefers-color-scheme: dark)"
-    }), /*#__PURE__*/external_React_default().createElement("source", {
-      srcSet: messageData.content?.imageURL || "chrome://newtab/content/data/content/assets/highlights/omc-newtab-shortcuts.svg",
-      media: "(prefers-color-scheme: light)"
-    }), /*#__PURE__*/external_React_default().createElement("img", {
-      width: "320",
-      height: "195",
-      alt: ""
-    })), /*#__PURE__*/external_React_default().createElement("div", {
-      className: "shortcut-feature-highlight-copy"
-    }, messageData.content?.cardTitle ? /*#__PURE__*/external_React_default().createElement("p", {
-      className: "title"
-    }, messageData.content.cardTitle) : /*#__PURE__*/external_React_default().createElement("p", {
-      className: "title",
-      "data-l10n-id": "newtab-shortcuts-highlight-title"
-    }), messageData.content?.cardMessage ? /*#__PURE__*/external_React_default().createElement("p", {
-      className: "subtitle"
-    }, messageData.content.cardMessage) : /*#__PURE__*/external_React_default().createElement("p", {
-      className: "subtitle",
-      "data-l10n-id": "newtab-shortcuts-highlight-subtitle"
-    }))),
-    openedOverride: true,
-    showButtonIcon: false,
-    dismissCallback: onDismiss,
-    outsideClickCallback: handleDismiss
-  }));
-}
-;// CONCATENATED MODULE: ./content-src/lib/asrouter-message-utils.mjs
-/* This Source Code Form is subject to the terms of the Mozilla Public
- * License, v. 2.0. If a copy of the MPL was not distributed with this file,
- * You can obtain one at http://mozilla.org/MPL/2.0/. */
-
-const ASROUTER_NEWTAB_MESSAGE_POSITIONS = Object.freeze({
-  ABOVE_TOPSITES: "ABOVE_TOPSITES",
-  ABOVE_WIDGETS: "ABOVE_WIDGETS",
-  ABOVE_CONTENT_FEED: "ABOVE_CONTENT_FEED",
-});
-
-/**
- * Returns true if the Messages state has a visible message whose messageType
- * matches componentId.
- *
- * @param {object} messagesProp - The Messages slice of Redux state ({ messageData, isVisible }).
- * @param {string} componentId - The messageType value to match against.
- * @returns {boolean}
- */
-function shouldShowOMCHighlight(messagesProp, componentId) {
-  const messageData = messagesProp?.messageData;
-  const isVisible = messagesProp?.isVisible;
-  if (!messageData || Object.keys(messageData).length === 0 || !isVisible) {
-    return false;
-  }
-  return messageData?.content?.messageType === componentId;
-}
-
-/**
- * Returns true if the Messages state has a visible ASRouterNewTabMessage whose
- * configured position matches currentPosition.  When no position is set on the
- * message, it defaults to ABOVE_TOPSITES.
- *
- * @param {object} messagesProps - The Messages slice of Redux state ({ messageData, isVisible }).
- * @param {string} componentId - The messageType value to match against (e.g. "ASRouterNewTabMessage").
- * @param {string} currentPosition - One of the ASROUTER_NEWTAB_MESSAGE_POSITIONS values.
- * @returns {boolean}
- */
-function shouldShowASRouterNewTabMessage(
-  messagesProps,
-  componentId,
-  currentPosition
-) {
-  const messageData = messagesProps?.messageData;
-  if (!messageData) {
-    return false;
-  }
-
-  const configuredPosition =
-    messageData.content?.position ??
-    ASROUTER_NEWTAB_MESSAGE_POSITIONS.ABOVE_TOPSITES;
-
-  if (configuredPosition === currentPosition) {
-    return shouldShowOMCHighlight(messagesProps, componentId);
-  }
-
-  return false;
-}
-
 ;// CONCATENATED MODULE: ./content-src/components/TopSites/TopSite.jsx
 function TopSite_extends() { return TopSite_extends = Object.assign ? Object.assign.bind() : function (n) { for (var e = 1; e < arguments.length; e++) { var t = arguments[e]; for (var r in t) ({}).hasOwnProperty.call(t, r) && (n[r] = t[r]); } return n; }, TopSite_extends.apply(null, arguments); }
 /* This Source Code Form is subject to the terms of the Mozilla Public
@@ -8447,16 +9900,38 @@ function TopSite_extends() { return TopSite_extends = Object.assign ? Object.ass
 
 
 
-const SPOC_TYPE = "SPOC";
 const NEWTAB_SOURCE = "newtab";
 
-// For cases if we want to know if this is sponsored by either sponsored_position or type.
-// We have two sources for sponsored topsites, and
-// sponsored_position is set by one sponsored source, and type is set by another.
-// This is not called in all cases, sometimes we want to know if it's one source
-// or the other. This function is only applicable in cases where we only care if it's either.
-function isSponsored(link) {
-  return link?.sponsored_position || link?.type === SPOC_TYPE;
+// Tilt so the lifted drag ghost reads as "picked up" (counter-clockwise).
+const DRAG_GHOST_ROTATION_DEG = -7.5;
+// Cursor relative to the ghost's top edge; negative = cursor sits just above it.
+const DRAG_GHOST_CURSOR_INSET = -12;
+
+/**
+ * Clones the dragged tile, styles it (size + rotation, pin/menu chrome hidden via
+ * `.drag-ghost`), and hands it to native setDragImage so the platform draws and
+ * follows it. Mounted off-screen under the tile's parent to keep the cascade.
+ * Caller MUST call destroy() on dragend.
+ */
+function createDragGhost(e, el) {
+  const restingSize = Math.round(el.getBoundingClientRect().width);
+  const mountPoint = el.parentElement || document.body;
+  const clone = el.cloneNode(true);
+  clone.classList.add("drag-ghost", "active");
+  // Drop any open context menu from the clone so only the tile is lifted.
+  clone.querySelector(".context-menu")?.remove();
+  // Size the ghost to the hover/expanded tile (--col-width, per Figma), falling
+  // back to the resting size where that token isn't defined.
+  clone.style.cssText = `position:fixed;top:-9999px;left:-9999px;width:var(--col-width, ${restingSize}px);height:var(--col-width, ${restingSize}px);margin:0;pointer-events:none;transform:rotate(${DRAG_GHOST_ROTATION_DEG}deg)`;
+  mountPoint.appendChild(clone);
+
+  // offsetWidth is the layout width, unaffected by the rotate transform.
+  e.dataTransfer.setDragImage(clone, clone.offsetWidth / 2, DRAG_GHOST_CURSOR_INSET);
+  return {
+    destroy() {
+      clone.remove();
+    }
+  };
 }
 class TopSiteLink extends (external_React_default()).PureComponent {
   constructor(props) {
@@ -8474,7 +9949,15 @@ class TopSiteLink extends (external_React_default()).PureComponent {
    * or the add shortcut button as their position is fixed.
    */
   _allowDrop(e) {
-    return (this.dragged || !isSponsored(this.props.link) && !this.props.isAddButton) && e.dataTransfer.types.includes("text/topsite-index");
+    if (!e.dataTransfer.types.includes("text/topsite-index")) {
+      return false;
+    }
+    // Grouped reorder is bounded to the pinned block: only pinned tiles are
+    // valid drop targets, so a tile can't be dropped out into the frecent area.
+    if (this.props.groupedPinsEnabled) {
+      return !!this.props.link.isPinned;
+    }
+    return this.dragged || !isSponsored(this.props.link);
   }
   onDragEvent(event) {
     switch (event.type) {
@@ -8493,9 +9976,15 @@ class TopSiteLink extends (external_React_default()).PureComponent {
         this.dragged = true;
         event.dataTransfer.effectAllowed = "move";
         event.dataTransfer.setData("text/topsite-index", this.props.index);
+        if (this.props.groupedPinsEnabled) {
+          // Lift a styled clone (rotated, hover-sized) as the drag image.
+          this._dragGhost = createDragGhost(event, event.currentTarget);
+        }
         this.props.onDragEvent(event, this.props.index, this.props.link, this.props.title);
         break;
       case "dragend":
+        this._dragGhost?.destroy();
+        this._dragGhost = null;
         this.props.onDragEvent(event);
         break;
       case "dragenter":
@@ -8538,7 +10027,7 @@ class TopSiteLink extends (external_React_default()).PureComponent {
     // If we have tabbed to a search shortcut top site, and we click 'enter',
     // we should execute the onClick function. This needs to be added because
     // search top sites are anchor tags without an href. See bug 1483135
-    if (event.key === "Enter" && (this.props.link.searchTopSite || this.props.isAddButton)) {
+    if (event.key === "Enter" && this.props.link.searchTopSite) {
       this.props.onClick(event);
     }
   }
@@ -8634,10 +10123,9 @@ class TopSiteLink extends (external_React_default()).PureComponent {
       link,
       onClick,
       title,
-      isAddButton,
       visibleTopSites
     } = this.props;
-    const topSiteOuterClassName = `top-site-outer${className ? ` ${className}` : ""}${link.isDragged ? " dragged" : ""}${link.searchTopSite ? " search-shortcut" : ""}`;
+    const topSiteOuterClassName = `top-site-outer${className ? ` ${className}` : ""}${link.isDragged ? " dragged" : ""}${link.isCollapsed ? " collapsed" : ""}${link.searchTopSite ? " search-shortcut" : ""}`;
     const [letterFallback] = title;
     const {
       showSmallFavicon,
@@ -8646,12 +10134,6 @@ class TopSiteLink extends (external_React_default()).PureComponent {
       imageClassName,
       selectedColor
     } = this.calculateStyle();
-    const addButtonLabell10n = {
-      "data-l10n-id": "newtab-topsites-add-shortcut-label"
-    };
-    const addButtonTitlel10n = {
-      "data-l10n-id": "newtab-topsites-add-shortcut-title"
-    };
     const addPinnedTitlel10n = {
       "data-l10n-id": "topsite-label-pinned",
       "data-l10n-args": JSON.stringify({
@@ -8723,11 +10205,17 @@ class TopSiteLink extends (external_React_default()).PureComponent {
     }
     return /*#__PURE__*/external_React_default().createElement("li", TopSite_extends({
       className: topSiteOuterClassName,
+      ref: this.props.setRef
+    }, this.props.groupedPinsEnabled && {
+      // The drop-zone overlay measures the pinned block by data-index.
+      "data-index": this.props.index
+    }, !this.props.dropsOnList && {
+      // Per-tile drop targets (classic + grouped reorder). Zero-pin moves
+      // these to the list, since it has a single synthetic target.
       onDrop: this.onDragEvent,
       onDragOver: this.onDragEvent,
       onDragEnter: this.onDragEvent,
-      onDragLeave: this.onDragEvent,
-      ref: this.props.setRef
+      onDragLeave: this.onDragEvent
     }, draggableProps), /*#__PURE__*/external_React_default().createElement("div", {
       className: "top-site-inner"
     }, /*#__PURE__*/external_React_default().createElement("a", TopSite_extends({
@@ -8739,11 +10227,8 @@ class TopSiteLink extends (external_React_default()).PureComponent {
       draggable: true,
       "data-is-sponsored-link": !!link.sponsored_tile_id,
       onFocus: this.props.onFocus,
-      "aria-label": link.isPinned ? undefined : title
-    }, isAddButton && {
-      ...addButtonTitlel10n
-    }, !isAddButton && {
-      title
+      "aria-label": link.isPinned ? undefined : title,
+      title: title
     }, link.isPinned && {
       ...addPinnedTitlel10n
     }, {
@@ -8753,6 +10238,8 @@ class TopSiteLink extends (external_React_default()).PureComponent {
     }), /*#__PURE__*/external_React_default().createElement("div", {
       className: "tile",
       "aria-hidden": true
+    }, /*#__PURE__*/external_React_default().createElement("div", {
+      className: "icon-stack"
     }, /*#__PURE__*/external_React_default().createElement("div", {
       className: selectedColor ? "icon-wrapper letter-fallback" : "icon-wrapper",
       "data-fallback": letterFallback,
@@ -8766,29 +10253,23 @@ class TopSiteLink extends (external_React_default()).PureComponent {
       className: "top-site-icon default-icon",
       "data-fallback": smallFaviconStyle ? "" : letterFallback,
       style: smallFaviconStyle
+    })), /*#__PURE__*/external_React_default().createElement(TopSiteWebNotification, {
+      link: link
     }))), link.isPinned && /*#__PURE__*/external_React_default().createElement("div", {
       className: "icon icon-pin-small"
     }), /*#__PURE__*/external_React_default().createElement("div", {
       className: `title${link.isPinned ? " has-icon pinned" : ""}${link.type === SPOC_TYPE || link.show_sponsored_label ? " sponsored" : ""}`
-    }, /*#__PURE__*/external_React_default().createElement("span", TopSite_extends({
+    }, /*#__PURE__*/external_React_default().createElement("span", {
       className: "title-label",
       dir: "auto"
-    }, isAddButton && {
-      ...addButtonLabell10n
-    }), link.searchTopSite && /*#__PURE__*/external_React_default().createElement("div", {
+    }, link.searchTopSite && /*#__PURE__*/external_React_default().createElement("div", {
       className: "top-site-icon search-topsite"
     }), title), /*#__PURE__*/external_React_default().createElement("span", {
       className: "sponsored-label",
       "data-l10n-id": "newtab-topsite-sponsored"
-    }))), isAddButton && shouldShowOMCHighlight(this.props.Messages, "ShortcutHighlight") && /*#__PURE__*/external_React_default().createElement(MessageWrapper, {
-      dispatch: this.props.dispatch,
-      onClick: e => e.stopPropagation()
-    }, /*#__PURE__*/external_React_default().createElement(ShortcutFeatureHighlight, {
-      dispatch: this.props.dispatch,
-      feature: "FEATURE_SHORTCUT_HIGHLIGHT",
-      position: "inset-block-end inset-inline-start",
-      messageData: this.props.Messages?.messageData
-    })), children, impressionStats));
+    }))), children, impressionStats, /*#__PURE__*/external_React_default().createElement(TopSitesHoverCard, {
+      link: link
+    })), this.props.addButton);
   }
 }
 TopSiteLink.defaultProps = {
@@ -9026,14 +10507,32 @@ class TopSiteAddButton extends (external_React_default()).PureComponent {
     });
   }
   render() {
-    return /*#__PURE__*/external_React_default().createElement(TopSiteLink, TopSite_extends({}, this.props, {
-      isAddButton: true,
-      className: `add-button ${this.props.className || ""}`,
-      onClick: this.onEditButtonClick,
-      setPref: this.props.setPref,
-      isDraggable: false,
-      tabIndex: this.props.tabIndex
+    // In-grid buttons are large to match the tile icons; the full-row hover
+    // overlay uses the default size. Both variants participate in the shortcuts'
+    // arrow-key navigation.
+    const button = /*#__PURE__*/external_React_default().createElement("moz-button", TopSite_extends({
+      type: "primary",
+      className: "add-button",
+      tabIndex: this.props.tabIndex,
+      onFocus: this.props.onFocus
+    }, this.props.inGrid && {
+      size: "large"
+    }, {
+      iconsrc: "chrome://global/skin/icons/plus.svg",
+      "data-l10n-id": "newtab-topsites-add-shortcut-title",
+      onClick: this.onEditButtonClick
     }));
+    if (this.props.inGrid) {
+      return /*#__PURE__*/external_React_default().createElement("li", {
+        className: `top-site-outer add-button-tile ${this.props.className ? `${this.props.className}` : ""}`
+      }, button);
+    }
+
+    // For a full row, overlay the button on the last tile; reveal on hover or
+    // when the shortcuts row has focus.
+    return /*#__PURE__*/external_React_default().createElement("div", {
+      className: "add-button-hidden"
+    }, button);
   }
 }
 class TopSitePlaceholder extends (external_React_default()).PureComponent {
@@ -9044,175 +10543,56 @@ class TopSitePlaceholder extends (external_React_default()).PureComponent {
     }));
   }
 }
+
+// The classic path renders this mode-agnostically. The grouped-pins path extends
+// it through an explicit, opt-in prop contract (all inert when groupedPinsEnabled
+// is false), kept here intentionally rather than composed via children/render-prop:
+//   - groupedPinsEnabled: turns on the grouped-mode behavior below
+//   - listProps / dropsOnList: zero-pin variant makes the whole <ul> one drop target
+//   - decorations: zero-pin placeholder slot (zeroPinSlot/overZeroPin/setZeroPinRef)
+//   - listRef: hands the <ul> back for the zero-pin drop geometry
+//   - PinnedAreaOverlay (rendered inside the <ul>) self-measures .pinned-cell tiles
+// Longer term these could be composed from the container (children/render-prop)
+// so this list goes back to being fully mode-agnostic.
 class _TopSiteList extends (external_React_default()).PureComponent {
   static get DEFAULT_STATE() {
     return {
       activeIndex: null,
-      draggedIndex: null,
-      draggedSite: null,
-      draggedTitle: null,
-      topSitesPreview: null,
       focusedIndex: 0
     };
   }
   constructor(props) {
     super(props);
     this.state = _TopSiteList.DEFAULT_STATE;
-    this.onDragEvent = this.onDragEvent.bind(this);
     this.onActivate = this.onActivate.bind(this);
     this.onWrapperFocus = this.onWrapperFocus.bind(this);
     this.onTopsiteFocus = this.onTopsiteFocus.bind(this);
     this.onWrapperBlur = this.onWrapperBlur.bind(this);
     this.onKeyDown = this.onKeyDown.bind(this);
+    this.onListDragLeave = this.onListDragLeave.bind(this);
+    this.onListDragOver = this.onListDragOver.bind(this);
   }
   componentDidUpdate(prevProps) {
-    if (this.state.draggedSite) {
-      const prevTopSites = prevProps.TopSites && prevProps.TopSites.rows;
-      const newTopSites = this.props.TopSites && this.props.TopSites.rows;
-      if (prevTopSites && prevTopSites[this.state.draggedIndex] && prevTopSites[this.state.draggedIndex].url === this.state.draggedSite.url && (!newTopSites[this.state.draggedIndex] || newTopSites[this.state.draggedIndex].url !== this.state.draggedSite.url)) {
-        // We got the new order from the redux store via props. We can clear state now.
-        // eslint-disable-next-line react/no-did-update-set-state
-        this.setState(_TopSiteList.DEFAULT_STATE);
-      }
-    }
-  }
-  userEvent(event, index) {
-    this.props.dispatch(actionCreators.UserEvent({
-      event,
-      source: TOP_SITES_SOURCE,
-      action_position: index
-    }));
-  }
-  onDragEvent(event, index, link, title) {
-    switch (event.type) {
-      case "dragstart":
-        this.dropped = false;
-        this.setState({
-          draggedIndex: index,
-          draggedSite: link,
-          draggedTitle: title,
-          activeIndex: null
-        });
-        this.userEvent("DRAG", index);
-        break;
-      case "dragend":
-        if (!this.dropped) {
-          // If there was no drop event, reset the state to the default.
-          this.setState(_TopSiteList.DEFAULT_STATE);
-        }
-        break;
-      case "dragenter":
-        if (index === this.state.draggedIndex) {
-          this.setState({
-            topSitesPreview: null
-          });
-        } else {
-          this.setState({
-            topSitesPreview: this._makeTopSitesPreview(index)
-          });
-        }
-        break;
-      case "drop":
-        if (index !== this.state.draggedIndex) {
-          this.dropped = true;
-          this.props.dispatch(actionCreators.AlsoToMain({
-            type: actionTypes.TOP_SITES_INSERT,
-            data: {
-              site: {
-                url: this.state.draggedSite.url,
-                label: this.state.draggedTitle,
-                customScreenshotURL: this.state.draggedSite.customScreenshotURL,
-                // Only if the search topsites experiment is enabled
-                ...(this.state.draggedSite.searchTopSite && {
-                  searchTopSite: true
-                })
-              },
-              index,
-              draggedFromIndex: this.state.draggedIndex
-            }
-          }));
-          this.userEvent("DROP", index);
-        }
-        break;
-    }
-  }
-  _getTopSites() {
-    // Make a copy of the sites to truncate or extend to desired length
-    let topSites = this.props.TopSites.rows.slice();
-    topSites.length = (this.props.TopSitesRows ?? 0) * (this.props.topSitesMaxSitesPerRow ?? TOP_SITES_MAX_SITES_PER_ROW);
-    // if topSites do not fill an entire row add 'Add shortcut' button to array of topSites
-    // (there should only be one of these)
-    const addButtonIndex = topSites.findIndex(site => site?.isAddButton);
-
-    // Find the position right after the last regular shortcut
-    let targetPosition = topSites.length - 1;
-    for (let i = topSites.length - 1; i >= 0; i--) {
-      if (topSites[i] && !topSites[i].isAddButton) {
-        targetPosition = i + 1;
-        break;
-      }
-    }
-    if (addButtonIndex === -1) {
-      // No add button exists yet, insert it at target position if it's within bounds
-      if (targetPosition < topSites.length) {
-        topSites[targetPosition] = {
-          isAddButton: true
-        };
-      }
-    } else if (addButtonIndex !== targetPosition) {
-      // Add button exists but not at the end, move it
-      const [button] = topSites.splice(addButtonIndex, 1);
-      // Adjust target if we removed something before it
-      const adjustedTarget = addButtonIndex < targetPosition ? targetPosition - 1 : targetPosition;
-      topSites[adjustedTarget] = button;
-    }
-    return topSites;
-  }
-
-  /**
-   * Make a preview of the topsites that will be the result of dropping the currently
-   * dragged site at the specified index.
-   */
-  _makeTopSitesPreview(index) {
-    const topSites = this._getTopSites();
-    topSites[this.state.draggedIndex] = null;
-    const preview = topSites.map(site => site && (site.isPinned || isSponsored(site) || site.isAddButton) ? site : null);
-    const unpinned = topSites.filter(site => site && !site.isPinned && !isSponsored(site) && !site.isAddButton);
-    const siteToInsert = Object.assign({}, this.state.draggedSite, {
-      isPinned: true,
-      isDragged: true
-    });
-    if (!preview[index]) {
-      preview[index] = siteToInsert;
-    } else {
-      // Find the hole to shift the pinned site(s) towards. We shift towards the
-      // hole left by the site being dragged.
-      let holeIndex = index;
-      const indexStep = index > this.state.draggedIndex ? -1 : 1;
-      while (preview[holeIndex]) {
-        holeIndex += indexStep;
-      }
-
-      // Shift towards the hole.
-      const shiftingStep = index > this.state.draggedIndex ? 1 : -1;
-      while (index > this.state.draggedIndex ? holeIndex < index : holeIndex > index) {
-        let nextIndex = holeIndex + shiftingStep;
-        while (preview[nextIndex] && (isSponsored(preview[nextIndex]) || preview[nextIndex].isAddButton)) {
-          nextIndex += shiftingStep;
-        }
-        preview[holeIndex] = preview[nextIndex];
-        holeIndex = nextIndex;
-      }
-      preview[index] = siteToInsert;
+    // Drag state lives in the hook now; mirror the old reset of our own view
+    // state (menu + focus) off the dragged-site signal.
+    const started = !prevProps.draggedSite && this.props.draggedSite;
+    const ended = prevProps.draggedSite && !this.props.draggedSite;
+    if (started || ended) {
+      // eslint-disable-next-line react/no-did-update-set-state
+      this.setState(ended ? _TopSiteList.DEFAULT_STATE : {
+        activeIndex: null
+      });
     }
 
-    // Fill in the remaining holes with unpinned sites.
-    for (let i = 0; i < preview.length; i++) {
-      if (!preview[i]) {
-        preview[i] = unpinned.shift() || null;
-      }
+    // Keyboard focus: the shortcuts share one roving tab stop (focusedIndex). If
+    // the row count shrinks, the focused tile may no longer be rendered, leaving
+    // the row with no tab stop — reset to the first tile to keep the row focusable.
+    if (prevProps.TopSitesRows !== this.props.TopSitesRows) {
+      // eslint-disable-next-line react/no-did-update-set-state
+      this.setState({
+        focusedIndex: 0
+      });
     }
-    return preview;
   }
   onActivate(index) {
     this.setState({
@@ -9223,16 +10603,29 @@ class _TopSiteList extends (external_React_default()).PureComponent {
     if (this.state.activeIndex || this.state.activeIndex === 0) {
       return;
     }
-    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-      // Arrow direction should match visual navigation direction in RTL
-      const isRTL = document.dir === "rtl";
-      const navigateToPrevious = isRTL ? e.key === "ArrowRight" : e.key === "ArrowLeft";
-      const targetTopSite = navigateToPrevious ? this.focusedRef?.previousSibling : this.focusedRef?.nextSibling;
-      const targetAnchor = targetTopSite?.querySelector("a");
-      if (targetAnchor) {
-        targetAnchor.tabIndex = 0;
-        targetAnchor.focus();
-      }
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") {
+      return;
+    }
+    // Arrow direction should match visual navigation direction in RTL
+    const isRTL = document.dir === "rtl";
+    const navigateToPrevious = isRTL ? e.key === "ArrowRight" : e.key === "ArrowLeft";
+
+    // Walk a flat, DOM-ordered list of focus targets: each tile's link plus
+    // the add-button.
+    const focusTargets = [...this.focusRef.querySelectorAll("a, .add-button")];
+    const currentIndex = focusTargets.indexOf(e.target);
+    if (currentIndex === -1) {
+      return;
+    }
+    // Wrap around the row: stepping forward past the last target returns to the
+    // first, and vice versa. The extra `+ count` keeps the modulo positive when
+    // wrapping backward from index 0.
+    const count = focusTargets.length;
+    const delta = navigateToPrevious ? -1 : 1;
+    const target = focusTargets[(currentIndex + delta + count) % count];
+    if (target) {
+      target.tabIndex = 0;
+      target.focus();
     }
   }
   onWrapperFocus() {
@@ -9246,16 +10639,70 @@ class _TopSiteList extends (external_React_default()).PureComponent {
       focusedIndex: focusIndex
     }));
   }
+
+  // dragover fires continuously on whatever's under the cursor, so it's the
+  // reliable "current element" signal (dragenter/dragleave order can't be
+  // trusted between adjacent tiles). The reflow should only live while the
+  // cursor is within the pinned drop region (the purple outline), so hit-test
+  // the live overlay boxes: each box spans a whole pinned row, so crossing the
+  // gaps between pins stays inside and doesn't flicker. Classic has no pinned
+  // region, so it keeps its original behavior.
+  onListDragOver(event) {
+    // Preserve any list-level handler (zero-pin grouped drop geometry).
+    this.props.listProps?.onDragOver?.(event);
+    if (!this.props.groupedPinsEnabled) {
+      return;
+    }
+    const boxes = [...event.currentTarget.querySelectorAll(".pinned-drop-box")];
+    if (!boxes.length) {
+      return;
+    }
+    const inside = boxes.some(box => {
+      const r = box.getBoundingClientRect();
+      return event.clientX >= r.left && event.clientX <= r.right && event.clientY >= r.top && event.clientY <= r.bottom;
+    });
+    if (!inside) {
+      this.props.onDragEvent(event);
+    }
+  }
+
+  // Safety net for the grouped pinned-region clear: leaving the grid straight
+  // off an edge tile, where no in-region dragover lands first. Filters out
+  // tile-to-tile crossings via relatedTarget. Grouped-only, so classic keeps its
+  // original "placeholder persists until drop/dragend" behavior.
+  onListDragLeave(event) {
+    // Preserve any list-level handler (e.g. zero-pin grouped drop).
+    this.props.listProps?.onDragLeave?.(event);
+    if (!this.props.groupedPinsEnabled) {
+      return;
+    }
+    if (!event.currentTarget.contains(event.relatedTarget)) {
+      this.props.onDragEvent(event);
+    }
+  }
   render() {
     const {
       props
     } = this;
-    const topSites = this.state.topSitesPreview || this._getTopSites();
+    const topSites = this.props.sites;
+    const maxSitesPerRow = props.topSitesMaxSitesPerRow ?? TOP_SITES_MAX_SITES_PER_ROW;
+    // The array can be sparse (e.g. dismissed tiles leave holes), so count the
+    // tiles that actually render rather than relying on slot indices.
+    const tileCount = topSites.filter(site => site && !site.isAddButton).length;
+    const rowFull = tileCount > 0 && tileCount % maxSitesPerRow === 0;
     const topSitesUI = [];
     const commonProps = {
-      onDragEvent: this.onDragEvent,
-      dispatch: props.dispatch
+      onDragEvent: this.props.onDragEvent,
+      dispatch: props.dispatch,
+      groupedPinsEnabled: this.props.groupedPinsEnabled,
+      // Zero-pin drops on the list (single synthetic target, no per-tile
+      // handlers). The reorder+append path keeps per-tile handlers and adds a
+      // list-level append target, so it passes listProps without this flag.
+      dropsOnList: !!this.props.dropsOnList
     };
+    const {
+      decorations
+    } = this.props;
     // We assign a key to each placeholder slot. We need it to be independent
     // of the slot index (i below) so that the keys used stay the same during
     // drag and drop reordering and the underlying DOM nodes are reused.
@@ -9268,11 +10715,24 @@ class _TopSiteList extends (external_React_default()).PureComponent {
     const maxNarrowVisibleIndex = props.TopSitesRows * 6;
     const maxSmallVisibleIndex = props.TopSitesRows * 8;
     for (let i = 0, l = topSites.length; i < l; i++) {
+      // Zero-pin grouped drag: with no pins there are no slots to reorder, so
+      // open the pin area with one placeholder at the first pinnable slot.
+      if (decorations && i === decorations.zeroPinSlot) {
+        topSitesUI.push(/*#__PURE__*/external_React_default().createElement(TopSitePlaceholder, TopSite_extends({
+          key: "pinned-zero-drop",
+          index: i
+        }, commonProps, {
+          className: `zero-pin-placeholder pinned-cell${decorations.overZeroPin ? " over" : ""}`,
+          setRef: decorations.setZeroPinRef
+        })));
+      }
       const link = topSites[i] && Object.assign({}, topSites[i], {
         iconType: this.props.topSiteIconType(topSites[i])
       });
       const slotProps = {
-        key: link?.url || `hole-${holeIndex++}`,
+        // Stable key so the button isn't remounted (and re-flashed) as its slot
+        // shifts on pin/unpin — it has no url to key off of.
+        key: link?.isAddButton ? "add-button" : link?.url || `hole-${holeIndex++}`,
         index: i
       };
       // @nova-cleanup(remove-conditional): Remove classic path once Nova ships
@@ -9286,6 +10746,11 @@ class _TopSiteList extends (external_React_default()).PureComponent {
         slotProps.className = "hide-for-small";
       } else if (i >= maxNarrowVisibleIndex) {
         slotProps.className = "hide-for-narrow";
+      }
+      // Marker (no styles) the drop-zone overlay measures to size the box. The
+      // preview marks a joining frecent isPinned, so the box grows with it.
+      if (this.props.groupedPinsEnabled && link?.isPinned) {
+        slotProps.className = `${slotProps.className ? `${slotProps.className} ` : ""}pinned-cell`;
       }
       const {
         key: slotKey,
@@ -9301,20 +10766,36 @@ class _TopSiteList extends (external_React_default()).PureComponent {
           }, restSlotProps, commonProps));
         }
       } else if (topSites[i]?.isAddButton) {
-        topSiteLink = /*#__PURE__*/external_React_default().createElement(TopSiteAddButton, TopSite_extends({
-          key: slotKey
-        }, restSlotProps, commonProps, {
-          setRef: i === this.state.focusedIndex ? el => {
-            this.focusedRef = el;
-          } : () => {},
-          tabIndex: i === this.state.focusedIndex ? 0 : -1,
-          onFocus: () => {
-            this.onTopsiteFocus(i);
-          },
-          Messages: this.props.Messages,
-          visibleTopSites: this.props.visibleTopSites
-        }));
+        // Render the add button in-grid when the row isn't full. It carries the
+        // slot's responsive hide class so it drops at the same breakpoints as a
+        // tile in that column would.
+        if (!rowFull) {
+          topSiteLink = /*#__PURE__*/external_React_default().createElement(TopSiteAddButton, {
+            inGrid: true,
+            className: slotProps.className,
+            key: slotKey,
+            index: i,
+            dispatch: props.dispatch,
+            tabIndex: i === this.state.focusedIndex ? 0 : -1,
+            onFocus: () => {
+              this.onTopsiteFocus(i);
+            }
+          });
+        }
       } else {
+        // When this is the last tile of a full row, the add button has no free
+        // cell of its own, so render it as a hover overlay anchored to this tile.
+        let addButton = null;
+        if (topSites[i + 1]?.isAddButton && rowFull) {
+          addButton = /*#__PURE__*/external_React_default().createElement(TopSiteAddButton, {
+            index: i + 1,
+            dispatch: props.dispatch,
+            tabIndex: i + 1 === this.state.focusedIndex ? 0 : -1,
+            onFocus: () => {
+              this.onTopsiteFocus(i + 1);
+            }
+          });
+        }
         topSiteLink = /*#__PURE__*/external_React_default().createElement(TopSite, TopSite_extends({
           key: slotKey,
           link: link,
@@ -9322,14 +10803,12 @@ class _TopSiteList extends (external_React_default()).PureComponent {
           onActivate: this.onActivate
         }, restSlotProps, commonProps, {
           colors: props.colors,
-          setRef: i === this.state.focusedIndex ? el => {
-            this.focusedRef = el;
-          } : () => {},
           tabIndex: i === this.state.focusedIndex ? 0 : -1,
           onFocus: () => {
             this.onTopsiteFocus(i);
           },
-          visibleTopSites: this.props.visibleTopSites
+          visibleTopSites: this.props.visibleTopSites,
+          addButton: addButton
         }));
       }
 
@@ -9340,24 +10819,30 @@ class _TopSiteList extends (external_React_default()).PureComponent {
     }
     return /*#__PURE__*/external_React_default().createElement("div", {
       className: "top-sites-list-wrapper"
-    }, /*#__PURE__*/external_React_default().createElement("ul", {
+    }, /*#__PURE__*/external_React_default().createElement("ul", TopSite_extends({
       role: "group",
       "aria-label": "Shortcuts",
       onFocus: this.onWrapperFocus,
-      onBlur: this.onWrapperBlur,
+      onBlur: this.onWrapperBlur
+    }, this.props.listProps, {
+      onDragOver: this.onListDragOver,
+      onDragLeave: this.onListDragLeave,
       ref: el => {
         this.focusRef = el;
+        this.props.listRef?.(el);
       },
-      className: `top-sites-list${this.state.draggedSite ? " dnd-active" : ""}`,
+      className: `top-sites-list${this.props.draggedSite ? " dnd-active" : ""}`,
       style: {
         "--top-sites-max-per-row": this.props.topSitesMaxSitesPerRow ?? TOP_SITES_MAX_SITES_PER_ROW
       }
-    }, topSitesUI));
+    }), topSitesUI, this.props.groupedPinsEnabled && /*#__PURE__*/external_React_default().createElement(PinnedAreaOverlay, {
+      active: !!this.props.draggedSite,
+      revision: topSites
+    })));
   }
 }
 const TopSiteList = (0,external_ReactRedux_namespaceObject.connect)(state => ({
   App: state.App,
-  Messages: state.Messages,
   Prefs: state.Prefs
 }))(_TopSiteList);
 ;// CONCATENATED MODULE: ./content-src/components/TopSites/TopSiteForm.jsx
@@ -9542,13 +11027,6 @@ class TopSiteForm extends (external_React_default()).PureComponent {
     // Set focus on error if the url field is valid or when the input is first rendered and is empty
     const shouldFocus = validationError && this.validateUrl(this.state.url) || !customScreenshotUrl;
     const isLoading = this.props.previewResponse === null && customScreenshotUrl && this.props.previewUrl === this.cleanUrl(customScreenshotUrl);
-    if (!this.state.showCustomScreenshotForm) {
-      return /*#__PURE__*/external_React_default().createElement(A11yLinkButton, {
-        onClick: this.onEnableScreenshotUrlForm,
-        className: "enable-custom-image-input",
-        "data-l10n-id": "newtab-topsites-use-image-link"
-      });
-    }
     return /*#__PURE__*/external_React_default().createElement("div", {
       className: "custom-image-input-container"
     }, /*#__PURE__*/external_React_default().createElement(TopSiteFormInput, {
@@ -9614,11 +11092,17 @@ class TopSiteForm extends (external_React_default()).PureComponent {
       typeUrl: true,
       placeholderId: "newtab-topsites-url-input",
       errorMessageId: "newtab-topsites-url-validation"
-    }), this._renderCustomScreenshotInput()), /*#__PURE__*/external_React_default().createElement(TopSiteLink, {
+    }), this.state.showCustomScreenshotForm && this._renderCustomScreenshotInput()), /*#__PURE__*/external_React_default().createElement(TopSiteLink, {
       link: previewLink,
       defaultStyle: requestFailed,
       title: this.state.label
-    }))), /*#__PURE__*/external_React_default().createElement("section", {
+    }))), /*#__PURE__*/external_React_default().createElement("footer", {
+      className: "topsite-form-footer"
+    }, !this.state.showCustomScreenshotForm && /*#__PURE__*/external_React_default().createElement(A11yLinkButton, {
+      onClick: this.onEnableScreenshotUrlForm,
+      className: "enable-custom-image-input",
+      "data-l10n-id": "newtab-topsites-use-custom-image-link"
+    }), /*#__PURE__*/external_React_default().createElement("section", {
       className: "actions"
     }, /*#__PURE__*/external_React_default().createElement("moz-button-group", {
       className: "button-group"
@@ -9637,18 +11121,631 @@ class TopSiteForm extends (external_React_default()).PureComponent {
       type: "primary",
       "data-l10n-id": showAsAdd ? "newtab-topsites-add-button" : "newtab-topsites-save-button",
       onClick: this.onDoneButtonClick
-    }))));
+    })))));
   }
 }
 TopSiteForm.defaultProps = {
   site: null,
   index: -1
 };
+;// CONCATENATED MODULE: ./content-src/components/TopSites/useTopSitesDnD.jsx
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+
+
+// Classic TopSites drag-and-drop — pure mechanics over a caller-built list.
+// Movability rules, the persisted action, and telemetry are all injected, so
+// nothing domain- or store-shaped lives in here.
+function useTopSitesDnD({
+  baseSites,
+  rows,
+  isMovable,
+  // site flows into the free pool
+  isShiftable,
+  // anchored site that slides to make room
+  onDragStart,
+  onReorder,
+  // ({ site, title, fromIndex, toIndex }) — caller persists it
+  pinInPlace // let a movable tile commit at its own slot (grouped pins only)
+}) {
+  const [draggedIndex, setDraggedIndex] = (0,external_React_namespaceObject.useState)(null);
+  const [draggedSite, setDraggedSite] = (0,external_React_namespaceObject.useState)(null);
+  const [draggedTitle, setDraggedTitle] = (0,external_React_namespaceObject.useState)(null);
+  const [previewSites, setPreviewSites] = (0,external_React_namespaceObject.useState)(null);
+  // Set on drop so the trailing dragend doesn't reset us.
+  const droppedRef = (0,external_React_namespaceObject.useRef)(false);
+  const resetDrag = (0,external_React_namespaceObject.useCallback)(() => {
+    setDraggedIndex(null);
+    setDraggedSite(null);
+    setDraggedTitle(null);
+    setPreviewSites(null);
+  }, []);
+
+  // The list as it'd look after dropping at `index`: anchors hold their spot
+  // (shiftable ones slide to make room), movable tiles refill the holes.
+  const makeTopSitesPreview = (0,external_React_namespaceObject.useCallback)(index => {
+    const sites = baseSites.slice(); // shared — don't mutate in place
+    sites[draggedIndex] = null;
+    const preview = sites.map(site => site && !isMovable(site) ? site : null);
+    const pool = sites.filter(site => site && isMovable(site));
+    const siteToInsert = Object.assign({}, draggedSite, {
+      isPinned: true,
+      isDragged: true
+    });
+    if (!preview[index]) {
+      preview[index] = siteToInsert;
+    } else {
+      // Shift anchors toward the hole the dragged tile left.
+      let holeIndex = index;
+      const indexStep = index > draggedIndex ? -1 : 1;
+      while (preview[holeIndex]) {
+        holeIndex += indexStep;
+      }
+      const shiftingStep = index > draggedIndex ? 1 : -1;
+      while (index > draggedIndex ? holeIndex < index : holeIndex > index) {
+        let nextIndex = holeIndex + shiftingStep;
+        // Skip fixed anchors — they don't move.
+        while (preview[nextIndex] && !isMovable(preview[nextIndex]) && !isShiftable(preview[nextIndex])) {
+          nextIndex += shiftingStep;
+        }
+        preview[holeIndex] = preview[nextIndex];
+        holeIndex = nextIndex;
+      }
+      preview[index] = siteToInsert;
+    }
+    for (let i = 0; i < preview.length; i++) {
+      if (!preview[i]) {
+        preview[i] = pool.shift() || null;
+      }
+    }
+    return preview;
+  }, [baseSites, draggedIndex, draggedSite, isMovable, isShiftable]);
+  const onDragEvent = (0,external_React_namespaceObject.useCallback)((event, index, link, title) => {
+    switch (event.type) {
+      case "dragstart":
+        droppedRef.current = false;
+        setDraggedIndex(index);
+        setDraggedSite(link);
+        setDraggedTitle(title);
+        onDragStart?.(index);
+        break;
+      case "dragend":
+        if (!droppedRef.current) {
+          resetDrag();
+        }
+        break;
+      case "dragenter":
+        // Dropping on the dragged tile's own slot is a no-op when reordering,
+        // but with pinInPlace a movable tile dropped there still gets pinned,
+        // so preview the reflow instead of clearing it.
+        if (index === draggedIndex && !(pinInPlace && isMovable(draggedSite))) {
+          setPreviewSites(null);
+        } else {
+          setPreviewSites(makeTopSitesPreview(index));
+        }
+        break;
+      case "dragover":
+        // List-level signal (no index) that the cursor left the pinned drop
+        // region. Tiles pass their index, so a tile's own dragover is ignored.
+        if (index === undefined) {
+          setPreviewSites(null);
+        }
+        break;
+      case "dragleave":
+        // Safety net for leaving the grid entirely off an edge tile, where no
+        // bare-grid dragover lands first.
+        setPreviewSites(null);
+        break;
+      case "drop":
+        if (index !== draggedIndex || pinInPlace && isMovable(draggedSite)) {
+          droppedRef.current = true;
+          onReorder?.({
+            site: draggedSite,
+            title: draggedTitle,
+            fromIndex: draggedIndex,
+            toIndex: index
+          });
+        }
+        break;
+    }
+  }, [draggedIndex, draggedSite, draggedTitle, isMovable, pinInPlace, makeTopSitesPreview, onDragStart, onReorder, resetDrag]);
+
+  // Clear the drag once the committed order arrives. Usually the dragged url has
+  // left its old slot; a pin-in-place drop commits at the same slot, so also
+  // clear when a drop happened and new rows arrived. Layout effect so the
+  // preview doesn't flash first.
+  const prevRowsRef = (0,external_React_namespaceObject.useRef)(rows);
+  (0,external_React_namespaceObject.useLayoutEffect)(() => {
+    const prevRows = prevRowsRef.current;
+    const movedFromSlot = prevRows?.[draggedIndex]?.url === draggedSite?.url && rows[draggedIndex]?.url !== draggedSite?.url;
+    const committedInPlace = droppedRef.current && prevRows && prevRows !== rows;
+    if (draggedSite && (movedFromSlot || committedInPlace)) {
+      resetDrag();
+    }
+    prevRowsRef.current = rows;
+  }, [rows, draggedSite, draggedIndex, resetDrag]);
+  return {
+    previewSites,
+    onDragEvent,
+    draggedSite
+  };
+}
+;// CONCATENATED MODULE: ./content-src/components/TopSites/TopSiteListContainer.jsx
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+
+
+
+
+
+
+
+
+// Build the displayed list: truncate/extend to the grid and place the Add button.
+function buildTopSitesList(rows, topSitesRows, maxSitesPerRow) {
+  let topSites = rows.slice();
+  topSites.length = (topSitesRows ?? 0) * (maxSitesPerRow ?? TOP_SITES_MAX_SITES_PER_ROW);
+  const addButtonIndex = topSites.findIndex(site => site?.isAddButton);
+
+  // Add button goes right after the last shortcut (front if there are none).
+  let targetPosition = 0;
+  for (let i = topSites.length - 1; i >= 0; i--) {
+    if (topSites[i] && !topSites[i].isAddButton) {
+      targetPosition = i + 1;
+      break;
+    }
+  }
+  if (addButtonIndex === -1) {
+    // Show the add button when there's a free slot, or when the grid is full
+    // but can still grow a row. Hidden once the grid is full at the max rows.
+    if (targetPosition < topSites.length || topSitesRows < Reducers_sys_TOP_SITES_MAX_ROWS) {
+      topSites[targetPosition] = {
+        isAddButton: true
+      };
+    }
+  } else if (addButtonIndex !== targetPosition) {
+    const [button] = topSites.splice(addButtonIndex, 1);
+    const adjustedTarget = addButtonIndex < targetPosition ? targetPosition - 1 : targetPosition;
+    topSites[adjustedTarget] = button;
+  }
+  return topSites;
+}
+
+// Movability rules the DnD hook is told about (so it stays domain-free).
+const isMovable = site => !site.isPinned && !isSponsored(site) && !site.isAddButton;
+const isShiftable = site => !!site.isPinned;
+
+// Owns the DnD concern and feeds it to the presentational TopSiteList. Later this
+// is the one spot a pref swaps classic vs. grouped DnD.
+function TopSiteListContainer(props) {
+  const dispatch = (0,external_ReactRedux_namespaceObject.useDispatch)();
+  const baseSites = (0,external_React_namespaceObject.useMemo)(() => buildTopSitesList(props.TopSites.rows, props.TopSitesRows, props.topSitesMaxSitesPerRow), [props.TopSites.rows, props.TopSitesRows, props.topSitesMaxSitesPerRow]);
+  const onDragStart = (0,external_React_namespaceObject.useCallback)(index => dispatch(actionCreators.UserEvent({
+    event: "DRAG",
+    source: TOP_SITES_SOURCE,
+    action_position: index
+  })), [dispatch]);
+  const onReorder = (0,external_React_namespaceObject.useCallback)(({
+    site,
+    title,
+    fromIndex,
+    toIndex
+  }) => {
+    dispatch(actionCreators.AlsoToMain({
+      type: actionTypes.TOP_SITES_INSERT,
+      data: {
+        site: {
+          url: site.url,
+          label: title,
+          customScreenshotURL: site.customScreenshotURL,
+          ...(site.searchTopSite && {
+            searchTopSite: true
+          })
+        },
+        index: toIndex,
+        draggedFromIndex: fromIndex
+      }
+    }));
+    dispatch(actionCreators.UserEvent({
+      event: "DROP",
+      source: TOP_SITES_SOURCE,
+      action_position: toIndex
+    }));
+  }, [dispatch]);
+  const {
+    previewSites,
+    onDragEvent,
+    draggedSite
+  } = useTopSitesDnD({
+    baseSites,
+    rows: props.TopSites.rows,
+    isMovable,
+    isShiftable,
+    onDragStart,
+    onReorder
+  });
+  return /*#__PURE__*/external_React_default().createElement(TopSiteList, {
+    TopSitesRows: props.TopSitesRows,
+    topSitesMaxSitesPerRow: props.topSitesMaxSitesPerRow,
+    dispatch: props.dispatch,
+    topSiteIconType: props.topSiteIconType,
+    colors: props.colors,
+    visibleTopSites: props.visibleTopSites,
+    sites: previewSites || baseSites,
+    onDragEvent: onDragEvent,
+    draggedSite: draggedSite
+  });
+}
+;// CONCATENATED MODULE: ./content-src/components/TopSites/useAppendPinDrop.jsx
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+
+
+// Append-to-end drop slot for the has-pins case. Dragging a frecent (a new pin,
+// not an existing one) opens one reserved, net-zero placeholder right after the
+// last pin, hidden until the cursor is over it — the same mechanic as
+// useZeroPinDrop, just at the end of an existing group. It layers on top of
+// useTopSitesDnD's insert-anywhere reflow: over a pin you get the reflow, over
+// this slot you append.
+//
+// Placeholders aren't native drop targets in grouped mode (_allowDrop gates on
+// isPinned), so the drop is caught at the list via geometry. The preview and the
+// commit reuse useTopSitesDnD's onDragEvent: a no-index dragover clears the
+// reflow while this slot owns the interaction, and the drop replays at
+// appendIndex so the existing reorder/telemetry path commits it.
+function useAppendPinDrop({
+  baseSites,
+  draggedSite,
+  isMovable,
+  onDragEvent,
+  // shared with useTopSitesDnD
+  previewActive // a reflow preview is showing (cursor is over a pin)
+}) {
+  const [over, setOver] = (0,external_React_namespaceObject.useState)(false);
+  const placeholderElRef = (0,external_React_namespaceObject.useRef)(null);
+  const setRef = (0,external_React_namespaceObject.useCallback)(el => {
+    placeholderElRef.current = el;
+  }, []);
+  const enabled = !!draggedSite && isMovable(draggedSite);
+
+  // First free slot after the contiguous pinned block.
+  const lastPinIndex = baseSites.reduce((last, site, i) => site?.isPinned ? i : last, -1);
+  const appendIndex = lastPinIndex + 1;
+  const isOver = (0,external_React_namespaceObject.useCallback)(event => {
+    const rect = placeholderElRef.current?.getBoundingClientRect();
+    return !!rect && event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom;
+  }, []);
+  const onDragOver = (0,external_React_namespaceObject.useCallback)(event => {
+    if (!enabled) {
+      return;
+    }
+    const nowOver = isOver(event);
+    if (nowOver) {
+      event.preventDefault();
+      // This slot owns the preview now; drop the insert-anywhere reflow.
+      onDragEvent(event);
+    }
+    if (over !== nowOver) {
+      setOver(nowOver);
+    }
+  }, [enabled, isOver, over, onDragEvent]);
+  const onDrop = (0,external_React_namespaceObject.useCallback)(event => {
+    if (!enabled || !isOver(event)) {
+      return;
+    }
+    event.preventDefault();
+    // Commit through the reorder hook's drop at the append slot.
+    onDragEvent(event, appendIndex);
+  }, [enabled, isOver, onDragEvent, appendIndex]);
+  const onDragLeave = (0,external_React_namespaceObject.useCallback)(event => {
+    if (event.currentTarget.contains(event.relatedTarget)) {
+      return;
+    }
+    if (over) {
+      setOver(false);
+    }
+  }, [over]);
+
+  // Collapse the dragged source out of flow so the reserved slot nets zero cells.
+  const sites = enabled ? baseSites.map(site => site && site.url === draggedSite.url ? {
+    ...site,
+    isCollapsed: true
+  } : site) : baseSites;
+  return {
+    sites,
+    listProps: {
+      onDragOver,
+      onDrop,
+      onDragLeave
+    },
+    decorations: {
+      // Hide the reserved slot while the reflow drives (cursor over a pin), so we
+      // don't add a cell on top of the reflow's own growth.
+      zeroPinSlot: enabled && !previewActive ? appendIndex : -1,
+      overZeroPin: over,
+      setZeroPinRef: setRef
+    }
+  };
+}
+;// CONCATENATED MODULE: ./content-src/components/TopSites/useZeroPinDrop.jsx
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+
+
+// Drag-and-drop for the zero-pin case: with no pins there's nothing to reorder,
+// so this is just "drag one tile onto one target." A single placeholder marks
+// the first pinnable slot; dropping on it pins the tile there. No slots, no
+// geometry, no reorder preview — once there's a group, reordering is the classic
+// useTopSitesDnD hook. Domain bits are injected, as elsewhere.
+function useZeroPinDrop({
+  baseSites,
+  isSponsored,
+  // leading anchors the pin sits behind
+  onDragStart,
+  onReorder // ({ site, title, fromIndex, toIndex }) — caller persists it
+}) {
+  const [draggedIndex, setDraggedIndex] = (0,external_React_namespaceObject.useState)(null);
+  const [draggedSite, setDraggedSite] = (0,external_React_namespaceObject.useState)(null);
+  const [draggedTitle, setDraggedTitle] = (0,external_React_namespaceObject.useState)(null);
+  const [over, setOver] = (0,external_React_namespaceObject.useState)(false);
+  // Set on drop so the trailing dragend doesn't un-collapse the source before
+  // the pin commits (which swaps this container out entirely).
+  const droppedRef = (0,external_React_namespaceObject.useRef)(false);
+  const placeholderElRef = (0,external_React_namespaceObject.useRef)(null);
+  const setZeroPinRef = (0,external_React_namespaceObject.useCallback)(el => {
+    placeholderElRef.current = el;
+  }, []);
+
+  // First pinnable slot (after any leading sponsored); the backend lands it at
+  // group position 0.
+  const slot = baseSites.findIndex(site => site && !isSponsored(site));
+  const insertIndex = slot === -1 ? 0 : slot;
+  const isOver = (0,external_React_namespaceObject.useCallback)(event => {
+    const rect = placeholderElRef.current?.getBoundingClientRect();
+    return !!rect && event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom;
+  }, []);
+  const resetDrag = (0,external_React_namespaceObject.useCallback)(() => {
+    setDraggedIndex(null);
+    setDraggedSite(null);
+    setDraggedTitle(null);
+    setOver(false);
+  }, []);
+  const onDragEvent = (0,external_React_namespaceObject.useCallback)((event, index, link, title) => {
+    switch (event.type) {
+      case "dragstart":
+        droppedRef.current = false;
+        setDraggedIndex(index);
+        setDraggedSite(link);
+        setDraggedTitle(title);
+        onDragStart?.(index);
+        break;
+      case "dragend":
+        if (!droppedRef.current) {
+          resetDrag();
+        } else {
+          // Keep the source collapsed until the pin commits and this unmounts.
+          setOver(false);
+        }
+        break;
+    }
+  }, [onDragStart, resetDrag]);
+  const onDragOver = (0,external_React_namespaceObject.useCallback)(event => {
+    if (!draggedSite) {
+      return;
+    }
+    const nowOver = isOver(event);
+    if (nowOver) {
+      event.preventDefault();
+    }
+    if (over !== nowOver) {
+      setOver(nowOver);
+    }
+  }, [draggedSite, isOver, over]);
+  const onDrop = (0,external_React_namespaceObject.useCallback)(event => {
+    if (!draggedSite || !isOver(event)) {
+      return;
+    }
+    event.preventDefault();
+    droppedRef.current = true;
+    onReorder?.({
+      site: draggedSite,
+      title: draggedTitle,
+      fromIndex: draggedIndex,
+      toIndex: insertIndex
+    });
+  }, [draggedSite, draggedTitle, draggedIndex, isOver, onReorder, insertIndex]);
+  const onDragLeave = (0,external_React_namespaceObject.useCallback)(event => {
+    if (event.currentTarget.contains(event.relatedTarget)) {
+      return;
+    }
+    if (over) {
+      setOver(false);
+    }
+  }, [over]);
+
+  // The container no longer unmounts on the first pin, so clear our own drag
+  // state once the drop commits (new baseSites arrive after the refresh). Layout
+  // effect so the source doesn't un-collapse for a frame before the pin lands.
+  const prevBaseRef = (0,external_React_namespaceObject.useRef)(baseSites);
+  (0,external_React_namespaceObject.useLayoutEffect)(() => {
+    if (droppedRef.current && prevBaseRef.current !== baseSites) {
+      droppedRef.current = false;
+      resetDrag();
+    }
+    prevBaseRef.current = baseSites;
+  }, [baseSites, resetDrag]);
+
+  // Collapse the dragged source out of flow; the placeholder stands in for it
+  // (net-zero cells, so a full row won't overflow).
+  const sites = draggedSite ? baseSites.map(site => site && site.url === draggedSite.url ? {
+    ...site,
+    isCollapsed: true
+  } : site) : baseSites;
+  return {
+    sites,
+    draggedSite,
+    onDragEvent,
+    listProps: {
+      onDragOver,
+      onDrop,
+      onDragLeave
+    },
+    decorations: {
+      // Only open the drop placeholder while actually dragging; otherwise it
+      // would sit in the grid as an invisible (visibility:hidden) blank slot.
+      zeroPinSlot: draggedSite ? insertIndex : -1,
+      overZeroPin: over,
+      setZeroPinRef
+    }
+  };
+}
+;// CONCATENATED MODULE: ./content-src/components/TopSites/GroupedTopSiteListContainer.jsx
+function GroupedTopSiteListContainer_extends() { return GroupedTopSiteListContainer_extends = Object.assign ? Object.assign.bind() : function (n) { for (var e = 1; e < arguments.length; e++) { var t = arguments[e]; for (var r in t) ({}).hasOwnProperty.call(t, r) && (n[r] = t[r]); } return n; }, GroupedTopSiteListContainer_extends.apply(null, arguments); }
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+
+
+
+
+
+
+
+
+
+
+// Grouped reorder uses the classic DnD hook: `isShiftable = isPinned` already
+// slides the pinned block, and the constant-cell preview already grows the block
+// when a frecent joins — natively, no geometry. Grouping itself (contiguity, the
+// drop-zone box) lives in the feed and PinnedAreaOverlay, not here.
+const GroupedTopSiteListContainer_isMovable = site => !site.isPinned && !isSponsored(site) && !site.isAddButton;
+const GroupedTopSiteListContainer_isShiftable = site => !!site.isPinned;
+
+// The TOP_SITES_INSERT + telemetry dispatch both grouped variants commit on a
+// drop. Identical shape to the classic container's, kept domain-side here.
+function useGroupedInsert() {
+  const dispatch = (0,external_ReactRedux_namespaceObject.useDispatch)();
+  const onDragStart = (0,external_React_namespaceObject.useCallback)(index => dispatch(actionCreators.UserEvent({
+    event: "DRAG",
+    source: TOP_SITES_SOURCE,
+    action_position: index
+  })), [dispatch]);
+  const onReorder = (0,external_React_namespaceObject.useCallback)(({
+    site,
+    title,
+    fromIndex,
+    toIndex
+  }) => {
+    dispatch(actionCreators.AlsoToMain({
+      type: actionTypes.TOP_SITES_INSERT,
+      data: {
+        site: {
+          url: site.url,
+          label: title,
+          customScreenshotURL: site.customScreenshotURL,
+          ...(site.searchTopSite && {
+            searchTopSite: true
+          })
+        },
+        index: toIndex,
+        draggedFromIndex: fromIndex
+      }
+    }));
+    dispatch(actionCreators.UserEvent({
+      event: "DROP",
+      source: TOP_SITES_SOURCE,
+      action_position: toIndex
+    }));
+  }, [dispatch]);
+  return {
+    onDragStart,
+    onReorder
+  };
+}
+function useBaseSites(props) {
+  return (0,external_React_namespaceObject.useMemo)(() => buildTopSitesList(props.TopSites.rows, props.TopSitesRows, props.topSitesMaxSitesPerRow), [props.TopSites.rows, props.TopSitesRows, props.topSitesMaxSitesPerRow]);
+}
+
+// Picks the grouped DnD variant by whether any pin exists: zero pins is a
+// simpler "drag one tile onto one target" interaction with its own hook, while
+// with pins present it's slot reordering, plus an append slot (useAppendPinDrop)
+// layered on the reorder hook for dropping a frecent at the group's end. The
+// hooks all run every render (rules of hooks) and we consume only the active
+// path — that's deliberate: rendering a single TopSiteList across the
+// zero-pin<->has-pin flip keeps the subtree mounted, so sponsored tiles don't
+// remount on the first pin / last unpin and re-fire their ad impressions. While
+// a drag is in flight the hook that owns it (its `draggedSite` is set) stays
+// active regardless of `hasPins`, so a mid-drag pinned-set change can't swap
+// hooks and strand the gesture.
+function GroupedTopSiteListContainer(props) {
+  const baseSites = useBaseSites(props);
+  const {
+    onDragStart,
+    onReorder
+  } = useGroupedInsert();
+  const hasPins = props.TopSites.rows.some(site => site?.isPinned);
+  const reorder = useTopSitesDnD({
+    baseSites,
+    rows: props.TopSites.rows,
+    isMovable: GroupedTopSiteListContainer_isMovable,
+    isShiftable: GroupedTopSiteListContainer_isShiftable,
+    onDragStart,
+    onReorder,
+    pinInPlace: true
+  });
+
+  // With pins present, dragging a frecent (a new pin) opens a reserved append
+  // slot after the last pin; existing-pin drags just reflow. Layered on the
+  // reorder hook: over a pin its reflow drives, over the slot append takes over.
+  const append = useAppendPinDrop({
+    baseSites,
+    draggedSite: reorder.draggedSite,
+    isMovable: GroupedTopSiteListContainer_isMovable,
+    onDragEvent: reorder.onDragEvent,
+    previewActive: !!reorder.previewSites
+  });
+  const zeroPin = useZeroPinDrop({
+    baseSites,
+    isSponsored: isSponsored,
+    onDragStart,
+    onReorder
+  });
+
+  // A live drag's owner (draggedSite set) wins; only when idle do we pick by
+  // hasPins. Keeps one hook authoritative for the whole gesture across a flip.
+  let active;
+  if (reorder.draggedSite) {
+    active = reorder;
+  } else if (zeroPin.draggedSite) {
+    active = zeroPin;
+  } else {
+    active = hasPins ? reorder : zeroPin;
+  }
+  const isZeroPin = active === zeroPin;
+  return /*#__PURE__*/external_React_default().createElement(TopSiteList, GroupedTopSiteListContainer_extends({}, props, {
+    sites: isZeroPin ? zeroPin.sites : reorder.previewSites || append.sites,
+    onDragEvent: active.onDragEvent,
+    draggedSite: active.draggedSite,
+    groupedPinsEnabled: true,
+    listProps: isZeroPin ? zeroPin.listProps : append.listProps,
+    decorations: isZeroPin ? zeroPin.decorations : append.decorations
+  }));
+}
 ;// CONCATENATED MODULE: ./content-src/components/TopSites/TopSites.jsx
 function TopSites_extends() { return TopSites_extends = Object.assign ? Object.assign.bind() : function (n) { for (var e = 1; e < arguments.length; e++) { var t = arguments[e]; for (var r in t) ({}).hasOwnProperty.call(t, r) && (n[r] = t[r]); } return n; }, TopSites_extends.apply(null, arguments); }
 /* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this file,
  * You can obtain one at http://mozilla.org/MPL/2.0/. */
+
 
 
 
@@ -9781,6 +11878,7 @@ class _TopSites extends (external_React_default()).PureComponent {
     } = props.TopSites;
     let visibleTopSites;
     const colors = props.Prefs.values["newNewtabExperience.colors"];
+    const ListContainer = props.Prefs.values.topSitesGroupedPins ? GroupedTopSiteListContainer : TopSiteListContainer;
 
     // do not run this function when for startup cache
     if (!props.App.isForStartupCache.TopSites) {
@@ -9795,7 +11893,7 @@ class _TopSites extends (external_React_default()).PureComponent {
       "data-section-id": "topsites"
     }, /*#__PURE__*/external_React_default().createElement(ErrorBoundary, {
       className: "section-body-fallback"
-    }, /*#__PURE__*/external_React_default().createElement(TopSiteList, {
+    }, /*#__PURE__*/external_React_default().createElement(ListContainer, {
       TopSites: props.TopSites,
       TopSitesRows: props.TopSitesRows,
       topSitesMaxSitesPerRow: props.TopSitesMaxSitesPerRow,
@@ -10671,6 +12769,65 @@ const selectLayoutRender = ({ state = {}, prefs = {} }) => {
   return { layoutRender };
 };
 
+;// CONCATENATED MODULE: ./content-src/lib/asrouter-message-utils.mjs
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+const ASROUTER_NEWTAB_MESSAGE_POSITIONS = Object.freeze({
+  ABOVE_TOPSITES: "ABOVE_TOPSITES",
+  ABOVE_WIDGETS: "ABOVE_WIDGETS",
+  ABOVE_CONTENT_FEED: "ABOVE_CONTENT_FEED",
+});
+
+/**
+ * Returns true if the Messages state has a visible message whose messageType
+ * matches componentId.
+ *
+ * @param {object} messagesProp - The Messages slice of Redux state ({ messageData, isVisible }).
+ * @param {string} componentId - The messageType value to match against.
+ * @returns {boolean}
+ */
+function shouldShowOMCHighlight(messagesProp, componentId) {
+  const messageData = messagesProp?.messageData;
+  const isVisible = messagesProp?.isVisible;
+  if (!messageData || Object.keys(messageData).length === 0 || !isVisible) {
+    return false;
+  }
+  return messageData?.content?.messageType === componentId;
+}
+
+/**
+ * Returns true if the Messages state has a visible ASRouterNewTabMessage whose
+ * configured position matches currentPosition.  When no position is set on the
+ * message, it defaults to ABOVE_TOPSITES.
+ *
+ * @param {object} messagesProps - The Messages slice of Redux state ({ messageData, isVisible }).
+ * @param {string} componentId - The messageType value to match against (e.g. "ASRouterNewTabMessage").
+ * @param {string} currentPosition - One of the ASROUTER_NEWTAB_MESSAGE_POSITIONS values.
+ * @returns {boolean}
+ */
+function shouldShowASRouterNewTabMessage(
+  messagesProps,
+  componentId,
+  currentPosition
+) {
+  const messageData = messagesProps?.messageData;
+  if (!messageData) {
+    return false;
+  }
+
+  const configuredPosition =
+    messageData.content?.position ??
+    ASROUTER_NEWTAB_MESSAGE_POSITIONS.ABOVE_TOPSITES;
+
+  if (configuredPosition === currentPosition) {
+    return shouldShowOMCHighlight(messagesProps, componentId);
+  }
+
+  return false;
+}
+
 ;// CONCATENATED MODULE: ./content-src/components/DiscoveryStreamComponents/SectionContextMenu/SectionContextMenu.jsx
 /* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
@@ -10810,6 +12967,7 @@ function SectionFollowButton({
   }, hoverHandlers), /*#__PURE__*/external_React_default().createElement("moz-button", {
     key: remountKey,
     type: buttonType,
+    size: "small",
     iconsrc: icon,
     onClick: following ? onUnfollowClick : handleFollowClick,
     "data-l10n-id": isHovered ? followButtonL10nId : labelL10nId,
@@ -11174,6 +13332,94 @@ const PersonalizedCard = ({
     }
   }, messageData.content.linkText))));
 };
+;// CONCATENATED MODULE: ./content-src/components/DiscoveryStreamComponents/FeatureHighlight/FeatureHighlight.jsx
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+
+
+function FeatureHighlight({
+  message,
+  icon,
+  toggle,
+  arrowPosition = "",
+  position = "top-left",
+  verticalPosition = "",
+  title,
+  ariaLabel,
+  feature = "FEATURE_HIGHLIGHT_DEFAULT",
+  dispatch = () => {},
+  windowObj = __webpack_require__.g,
+  openedOverride = false,
+  showButtonIcon = true,
+  dismissCallback = () => {},
+  outsideClickCallback = () => {},
+  modalClassName = ""
+}) {
+  const [opened, setOpened] = (0,external_React_namespaceObject.useState)(openedOverride);
+  const ref = (0,external_React_namespaceObject.useRef)(null);
+  (0,external_React_namespaceObject.useEffect)(() => {
+    const handleOutsideClick = e => {
+      if (!ref?.current?.contains(e.target)) {
+        setOpened(false);
+        outsideClickCallback();
+      }
+    };
+    const handleKeyDown = e => {
+      if (e.key === "Escape") {
+        outsideClickCallback();
+      }
+    };
+    windowObj.document.addEventListener("click", handleOutsideClick);
+    windowObj.document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      windowObj.document.removeEventListener("click", handleOutsideClick);
+      windowObj.document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [windowObj, outsideClickCallback]);
+  const onToggleClick = (0,external_React_namespaceObject.useCallback)(() => {
+    if (!opened) {
+      dispatch(actionCreators.DiscoveryStreamUserEvent({
+        event: "CLICK",
+        source: "FEATURE_HIGHLIGHT",
+        value: {
+          feature
+        }
+      }));
+    }
+    setOpened(!opened);
+  }, [dispatch, feature, opened]);
+  const onDismissClick = (0,external_React_namespaceObject.useCallback)(() => {
+    setOpened(false);
+    dismissCallback();
+  }, [dismissCallback]);
+  const hideButtonClass = showButtonIcon ? `` : `isHidden`;
+  const openedClassname = opened ? `opened` : `closed`;
+  return /*#__PURE__*/external_React_default().createElement("div", {
+    ref: ref,
+    className: `feature-highlight ${verticalPosition}`
+  }, /*#__PURE__*/external_React_default().createElement("button", {
+    title: title,
+    "aria-haspopup": "true",
+    "aria-label": ariaLabel,
+    className: `toggle-button ${hideButtonClass}`,
+    onClick: onToggleClick
+  }, toggle), /*#__PURE__*/external_React_default().createElement("div", {
+    className: `feature-highlight-modal ${position} ${arrowPosition} ${modalClassName} ${openedClassname}`
+  }, /*#__PURE__*/external_React_default().createElement("div", {
+    className: "message-icon"
+  }, icon), /*#__PURE__*/external_React_default().createElement("div", {
+    className: "content-wrapper"
+  }, message), /*#__PURE__*/external_React_default().createElement("moz-button", {
+    type: "icon ghost",
+    size: "small",
+    "data-l10n-id": "feature-highlight-dismiss-button",
+    iconsrc: "chrome://global/skin/icons/close.svg",
+    onClick: onDismissClick,
+    onKeyDown: onDismissClick
+  })));
+}
 ;// CONCATENATED MODULE: ./content-src/components/DiscoveryStreamComponents/FeatureHighlight/FollowSectionButtonHighlight.jsx
 /* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -11236,6 +13482,136 @@ function FollowSectionButtonHighlight({
     outsideClickCallback: handleDismiss
   }));
 }
+;// CONCATENATED MODULE: ./content-src/components/MessageWrapper/MessageWrapper.jsx
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+
+
+
+
+
+// Note: MessageWrapper emits events via submitGleanPingForPing() in the OMC messaging-system.
+// If a feature is triggered outside of this flow (e.g., the Mobile Download QR Promo),
+// it should emit New Tab-specific Glean events independently.
+
+function MessageWrapper({
+  children,
+  dispatch,
+  hiddenOverride,
+  onDismiss,
+  wrapperClassName
+}) {
+  const message = (0,external_ReactRedux_namespaceObject.useSelector)(state => state.Messages);
+  const [isIntersecting, setIsIntersecting] = (0,external_React_namespaceObject.useState)(false);
+  const [tabIsVisible, setTabIsVisible] = (0,external_React_namespaceObject.useState)(() => typeof document !== "undefined" && document.visibilityState === "visible");
+  const [hasRun, setHasRun] = (0,external_React_namespaceObject.useState)();
+  const handleIntersection = (0,external_React_namespaceObject.useCallback)(() => {
+    setIsIntersecting(true);
+    // only send impression if messageId is defined and tab is visible
+    if (tabIsVisible && message.messageData.id && !hasRun) {
+      setHasRun(true);
+      dispatch(actionCreators.AlsoToMain({
+        type: actionTypes.MESSAGE_IMPRESSION,
+        data: message.messageData
+      }));
+    }
+  }, [dispatch, message, tabIsVisible, hasRun]);
+  (0,external_React_namespaceObject.useEffect)(() => {
+    // we dont want to dispatch this action unless the current tab is open and visible
+    if (message.isVisible && tabIsVisible) {
+      dispatch(actionCreators.AlsoToMain({
+        type: actionTypes.MESSAGE_NOTIFY_VISIBILITY,
+        data: true
+      }));
+    }
+  }, [message, dispatch, tabIsVisible]);
+  (0,external_React_namespaceObject.useEffect)(() => {
+    const handleVisibilityChange = () => {
+      setTabIsVisible(document.visibilityState === "visible");
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, []);
+  const ref = useIntersectionObserver(handleIntersection);
+  const handleClose = (0,external_React_namespaceObject.useCallback)(() => {
+    const action = {
+      type: actionTypes.MESSAGE_TOGGLE_VISIBILITY,
+      data: false //isVisible
+    };
+    if (message.portID) {
+      dispatch(actionCreators.OnlyToOneContent(action, message.portID));
+    } else {
+      dispatch(actionCreators.AlsoToMain(action));
+    }
+    dispatch(actionCreators.AlsoToMain({
+      type: actionTypes.MESSAGE_NOTIFY_VISIBILITY,
+      data: false
+    }));
+    onDismiss?.();
+  }, [dispatch, message, onDismiss]);
+  const handleDismiss = (0,external_React_namespaceObject.useCallback)(() => {
+    const {
+      id
+    } = message.messageData;
+    if (id) {
+      dispatch(actionCreators.OnlyToMain({
+        type: actionTypes.MESSAGE_DISMISS,
+        data: {
+          message: message.messageData
+        }
+      }));
+    }
+    handleClose();
+  }, [dispatch, message, handleClose]);
+  const handleBlock = (0,external_React_namespaceObject.useCallback)(() => {
+    const {
+      id
+    } = message.messageData;
+    if (id) {
+      dispatch(actionCreators.OnlyToMain({
+        type: actionTypes.MESSAGE_BLOCK,
+        data: id
+      }));
+    }
+  }, [dispatch, message]);
+  const handleClick = (0,external_React_namespaceObject.useCallback)(elementId => {
+    const {
+      id
+    } = message.messageData;
+    if (id) {
+      dispatch(actionCreators.OnlyToMain({
+        type: actionTypes.MESSAGE_CLICK,
+        data: {
+          message: message.messageData,
+          source: elementId || ""
+        }
+      }));
+    }
+  }, [dispatch, message]);
+  if (!message || !hiddenOverride && !message.isVisible) {
+    return null;
+  }
+
+  // only display the message if `isVisible` is true
+  return /*#__PURE__*/external_React_default().createElement("div", {
+    ref: el => {
+      ref.current = [el];
+    },
+    className: wrapperClassName ? `message-wrapper ${wrapperClassName}` : "message-wrapper"
+  }, /*#__PURE__*/external_React_default().cloneElement(children, {
+    isIntersecting,
+    handleDismiss,
+    handleClick,
+    handleBlock,
+    handleClose,
+    dispatch
+  }));
+}
+
 ;// CONCATENATED MODULE: ./content-src/components/DiscoveryStreamComponents/BriefingCard/BriefingCard.jsx
 /* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -11457,6 +13833,61 @@ const CURATED_RECOMMENDATIONS_FEED_URL = "https://merino.services.mozilla.com/ap
 
 // Divides evenly by 2, 3, and 4 to avoid orphan cards in any column layout.
 const DEFAULT_MAX_TILES = 12;
+
+// Each card's footprint in grid units, sized so a medium reads as the square it
+// is: a small is half a medium (2x1), a large is two mediums wide (4x2). A grid
+// column is 2 units wide, so a full row spans columnCount * 2 units.
+const CARD_SIZE = {
+  small: {
+    width: 2,
+    height: 1
+  },
+  medium: {
+    width: 2,
+    height: 2
+  },
+  large: {
+    width: 4,
+    height: 2
+  }
+};
+const sizeOf = tile => CARD_SIZE[tile.size] ?? CARD_SIZE.medium;
+
+// Return the tileIndexes that fall into an incomplete final row at this
+// breakpoint. These are the orphan cards to hide.
+function getOrphanTileIndexes(tiles, columnCount) {
+  const rowWidth = columnCount * 2; // a grid column is 2 units wide
+  let currentRow = []; // tile indexes in the row we're filling
+  let filled = 0; // units used in this row, including tall cards from above
+  let carry = 0; // units this row's tall cards reserve in the next row
+
+  // Walks each tile, filling currentRow until the row is filled,
+  // then clears it and goes to the next row.
+  // At the end if currentRow is not empty, we have a remainder.
+  tiles.forEach((tile, index) => {
+    const {
+      width,
+      height
+    } = sizeOf(tile);
+    currentRow.push(index);
+    filled += width;
+    if (height > 1) {
+      carry += width;
+    }
+
+    // This row is complete, we can reset and keep looking.
+    if (filled >= rowWidth) {
+      currentRow = [];
+      filled = carry; // next row starts seeded by tall cards from above
+      carry = 0;
+      // The carry alone filled the whole next row (all-tall row), so reset it.
+      if (filled >= rowWidth) {
+        filled = 0;
+      }
+    }
+  });
+  return new Set(currentRow);
+}
 function getLayoutData(responsiveLayouts, index) {
   let layoutData = {
     classNames: [],
@@ -11465,8 +13896,12 @@ function getLayoutData(responsiveLayouts, index) {
     allowsWidget: false
   };
   responsiveLayouts.forEach(layout => {
+    const orphanTiles = getOrphanTileIndexes(layout.tiles, layout.columnCount);
     layout.tiles.forEach((tile, tileIndex) => {
       if (tile.position === index) {
+        if (orphanTiles.has(tileIndex)) {
+          layoutData.classNames.push(`col-${layout.columnCount}-hidden`);
+        }
         layoutData.classNames.push(`col-${layout.columnCount}-${tile.size}`);
         layoutData.classNames.push(`col-${layout.columnCount}-position-${tileIndex}`);
         layoutData.imageSizes[layout.columnCount] = tile.size;
@@ -12078,379 +14513,6 @@ function CardSections({
 
 
 const BaseContext = /*#__PURE__*/external_React_default().createContext({});
-;// CONCATENATED MODULE: ./common/WidgetsRegistry.mjs
-/* This Source Code Form is subject to the terms of the Mozilla Public
- * License, v. 2.0. If a copy of the MPL was not distributed with this file,
- * You can obtain one at http://mozilla.org/MPL/2.0/. */
-
-/**
- * WIDGET_REGISTRY — single source of truth for all New Tab widgets.
- *
- * WHY THIS EXISTS
- * Previously, every widget was hardcoded in three places: the render loop in
- * Widgets.jsx, the hideAllWidgets handler, and the toggleMaximize handler.
- * Adding or removing a widget required edits in all three spots and was easy
- * to get out of sync. This registry replaces those hardcoded lists so that
- * Widgets.jsx, WidgetsSidebar.jsx, and any future consumers share one
- * authoritative definition.
- *
- * HOW IT WORKS
- * Each entry describes one widget's static metadata:
- *
- *   id                — unique string key used in prefs and the order pref
- *   telemetryName     — the name sent in Glean events (snake_case; may differ from id)
- *   order             — default render position (0-indexed); used when widgets.order is empty
- *   enabledPref       — the user-facing pref that toggles this widget on/off
- *   sizePref          — the pref that stores the user's chosen size (empty string = not set)
- *   defaultSize       — size to use when sizePref is empty and no trainhop suggestion exists
- *   validSizes        — the sizes this widget supports (drives size picker options)
- *   hasSidebar        — when true, the widget renders in the sidebar instead of the
- *                       widget row when its effective size equals "small". Size alone is not
- *                       sufficient — this flag must be set explicitly so that future
- *                       widgets that support "small" but stay in the row are not
- *                       accidentally moved to the sidebar.
- *   systemEnabledPref — system/operator pref that gates this widget independent of the user pref
- *   trainhopEnabledKey — key in trainhopConfig.widgets.* for the enabled override
- *   trainhopSizeKey    — key in trainhopConfig.widgets.* for the size default suggestion
- *                        (only applies when the user has not explicitly set sizePref)
- *   trainhopSidebarKey — key in trainhopConfig.widgets.* for the hasSidebar override;
- *                        null means the sidebar placement is not overridable via trainhop
- *
- * SIZE PRIORITY
- * sizePref defaults to "" (empty string) in PREFS_CONFIG. An empty value
- * means the user has not explicitly chosen a size; resolveWidgetSize() falls
- * through to a trainhop suggestion and then to widget.defaultSize. Once the
- * user resizes a widget via the UI the pref is written with a real value and
- * trainhop can no longer override it. resolveWidgetSize() applies these in order:
- *   1. User-set pref (sizePref is non-empty) — always wins
- *   2. trainhopConfig suggestion (trainhopSizeKey) — acts as default, not override
- *   3. widget.defaultSize — final fallback
- *
- * Note: widgets.weather.size uses getValue: getWeatherWidgetSize in
- * ActivityStream.sys.mjs rather than value: "" because it has a Nova migration
- * path that infers the correct initial size from the user's previous weather
- * configuration. After migration the stored value is non-empty and the sentinel
- * logic above applies normally.
- *
- * ADDING A NEW WIDGET
- * 1. Add a new entry to WIDGET_REGISTRY below with the next `order` integer.
- *    Set telemetryName to the snake_case Glean name for this widget.
- * 2. Export its pref key constants from this file.
- * 3. Register both prefs (enabled + size) in lib/ActivityStream.sys.mjs.
- * 4. Add the component to WIDGET_ROW_COMPONENTS in WidgetsComponentRegistry.jsx.
- * 5. If it has a sidebar variant, set hasSidebar: true and add its component
- *    to WIDGET_SIDEBAR_COMPONENTS in WidgetsComponentRegistry.jsx.
- *
- * ADDING A NEW PER-WIDGET DIMENSION (e.g. "scale")
- * 1. Add scalePref and trainhopScaleKey fields to each registry entry.
- * 2. Export a resolveWidgetScale(widget, prefs) helper following the same
- *    user-pref-wins pattern as resolveWidgetSize().
- * 3. Update components to call the helper instead of reading the pref directly.
- *
- * The widgets.order pref (CSV of widget IDs) persists user-defined order.
- * It is only written when the user explicitly reorders widgets — never on
- * enable/disable. Disabled widgets keep their slot so they reappear in the
- * same position when re-enabled. See resolveWidgetOrder() below.
- */
-
-const PREF_WIDGETS_LISTS_ENABLED = "widgets.lists.enabled";
-const PREF_WIDGETS_TIMER_ENABLED = "widgets.focusTimer.enabled";
-const PREF_WIDGETS_WEATHER_ENABLED = "widgets.weather.enabled";
-const PREF_LISTS_SIZE = "widgets.lists.size";
-const PREF_FOCUS_TIMER_SIZE = "widgets.focusTimer.size";
-const PREF_WEATHER_SIZE = "widgets.weather.size";
-const PREF_WIDGETS_ORDER = "widgets.order";
-const PREF_WIDGETS_SYSTEM_LISTS_ENABLED = "widgets.system.lists.enabled";
-const PREF_WIDGETS_SYSTEM_TIMER_ENABLED =
-  "widgets.system.focusTimer.enabled";
-const PREF_WIDGETS_SYSTEM_WEATHER_ENABLED =
-  "widgets.system.weather.enabled";
-const PREF_WIDGETS_SPORTS_WIDGET_ENABLED =
-  "widgets.sportsWidget.enabled";
-const PREF_SPORTS_WIDGET_SIZE = "widgets.sportsWidget.size";
-const PREF_WIDGETS_SYSTEM_SPORTS_WIDGET_ENABLED =
-  "widgets.system.sportsWidget.enabled";
-const PREF_WIDGETS_CLOCKS_ENABLED = "widgets.clocks.enabled";
-const PREF_CLOCKS_SIZE = "widgets.clocks.size";
-const PREF_WIDGETS_SYSTEM_CLOCKS_ENABLED =
-  "widgets.system.clocks.enabled";
-
-/**
- * @typedef {object} WidgetRegistryEntry
- * @property {string} id - Unique key used in prefs and the order pref.
- * @property {string} telemetryName - Snake_case name sent in Glean events. May differ from id (e.g. "focus_timer" for id "focusTimer").
- * @property {number} order - Default render position (0-indexed).
- * @property {string} enabledPref - User-facing pref that toggles this widget on/off.
- * @property {string} sizePref - Pref that stores the user's chosen size ("" = not yet set).
- * @property {string} defaultSize - Fallback size when sizePref is empty and no trainhop suggestion exists.
- * @property {string[]} validSizes - Sizes this widget supports.
- * @property {boolean} hasSidebar - When true, the widget moves to the sidebar at size "small".
- * @property {string} systemEnabledPref - Operator pref that gates the widget independently of the user pref.
- * @property {string} trainhopEnabledKey - Key in trainhopConfig.widgets.* for the enabled override.
- * @property {string|null} trainhopSizeKey - Key in trainhopConfig.widgets.* for the size default suggestion.
- * @property {string|null} trainhopSidebarKey - Key in trainhopConfig.widgets.* for the hasSidebar override.
- * @property {string} widgetsSettingsVisibleKey - Key in trainhopConfig.widgetsSettings.* that additively reveals this widget's toggle in the settings UIs (does not enable the widget).
- * @property {string} widgetsSettingsEnabledKey - Key in trainhopConfig.widgetsSettings.* that overrides this widget's default enabled value (written to the pref default branch; an explicit user toggle still wins).
- */
-
-/** @type {WidgetRegistryEntry[]} */
-const WIDGET_REGISTRY = [
-  {
-    id: "sportsWidget",
-    telemetryName: "sports",
-    order: 0,
-    enabledPref: PREF_WIDGETS_SPORTS_WIDGET_ENABLED,
-    sizePref: PREF_SPORTS_WIDGET_SIZE,
-    defaultSize: "medium",
-    validSizes: ["medium", "large"],
-    hasSidebar: false,
-    systemEnabledPref: PREF_WIDGETS_SYSTEM_SPORTS_WIDGET_ENABLED,
-    trainhopEnabledKey: "sportsWidgetEnabled",
-    trainhopSizeKey: "sportsWidgetSize",
-    trainhopSidebarKey: null,
-    widgetsSettingsVisibleKey: "sportsWidgetVisible",
-    widgetsSettingsEnabledKey: "sportsWidgetEnabled",
-  },
-  {
-    id: "clocks",
-    telemetryName: "clocks",
-    order: 1,
-    enabledPref: PREF_WIDGETS_CLOCKS_ENABLED,
-    sizePref: PREF_CLOCKS_SIZE,
-    defaultSize: "medium",
-    validSizes: ["small", "medium", "large"],
-    hasSidebar: false,
-    systemEnabledPref: PREF_WIDGETS_SYSTEM_CLOCKS_ENABLED,
-    trainhopEnabledKey: "clocksEnabled",
-    trainhopSizeKey: "clocksSize",
-    trainhopSidebarKey: null,
-    widgetsSettingsVisibleKey: "clocksVisible",
-    widgetsSettingsEnabledKey: "clocksEnabled",
-  },
-  {
-    id: "lists",
-    telemetryName: "lists",
-    order: 2,
-    enabledPref: PREF_WIDGETS_LISTS_ENABLED,
-    sizePref: PREF_LISTS_SIZE,
-    defaultSize: "medium",
-    validSizes: ["small", "medium", "large"],
-    hasSidebar: false,
-    systemEnabledPref: PREF_WIDGETS_SYSTEM_LISTS_ENABLED,
-    trainhopEnabledKey: "listsEnabled",
-    trainhopSizeKey: "listsSize",
-    trainhopSidebarKey: null,
-    widgetsSettingsVisibleKey: "listsVisible",
-    widgetsSettingsEnabledKey: "listsEnabled",
-  },
-  {
-    id: "focusTimer",
-    telemetryName: "focus_timer",
-    order: 3,
-    enabledPref: PREF_WIDGETS_TIMER_ENABLED,
-    sizePref: PREF_FOCUS_TIMER_SIZE,
-    defaultSize: "medium",
-    validSizes: ["small", "medium", "large"],
-    hasSidebar: false,
-    systemEnabledPref: PREF_WIDGETS_SYSTEM_TIMER_ENABLED,
-    trainhopEnabledKey: "timerEnabled",
-    trainhopSizeKey: "timerSize",
-    trainhopSidebarKey: null,
-    widgetsSettingsVisibleKey: "focusTimerVisible",
-    widgetsSettingsEnabledKey: "focusTimerEnabled",
-  },
-  {
-    id: "weather",
-    telemetryName: "weather",
-    order: 4,
-    enabledPref: PREF_WIDGETS_WEATHER_ENABLED,
-    sizePref: PREF_WEATHER_SIZE,
-    defaultSize: "small",
-    validSizes: ["small", "medium", "large"],
-    hasSidebar: true,
-    systemEnabledPref: PREF_WIDGETS_SYSTEM_WEATHER_ENABLED,
-    trainhopEnabledKey: "weatherEnabled",
-    trainhopSizeKey: "weatherSize",
-    trainhopSidebarKey: "weatherSidebar",
-    widgetsSettingsVisibleKey: "weatherVisible",
-    widgetsSettingsEnabledKey: "weatherEnabled",
-  },
-];
-
-/**
- * Returns an ordered list of all widget IDs (including disabled ones).
- * Saved order is respected; any widget IDs not in the saved pref are appended
- * in registry-default order. Unknown IDs in the saved pref are dropped.
- *
- * @param {string} orderPref - value of the widgets.order pref (CSV string)
- */
-function getWidgetOrder(orderPref) {
-  const registryIds = WIDGET_REGISTRY.map(w => w.id);
-  if (!orderPref) {
-    return registryIds;
-  }
-  const seen = new Set();
-  const saved = orderPref
-    .split(",")
-    .filter(id => registryIds.includes(id) && !seen.has(id) && seen.add(id));
-  const appended = registryIds.filter(id => !seen.has(id));
-  return [...saved, ...appended];
-}
-
-/**
- * Returns the effective widget render order. The user's saved order wins;
- * a trainhop suggestion applies only when no user order is saved.
- *
- * @param {object} prefs - current pref values from the Redux store
- * @returns {string[]} ordered array of widget IDs
- */
-function resolveWidgetOrder(prefs) {
-  const userOrder = prefs[PREF_WIDGETS_ORDER];
-  if (userOrder) {
-    return getWidgetOrder(userOrder);
-  }
-  const trainhopOrder = prefs.trainhopConfig?.widgets?.order;
-  if (trainhopOrder) {
-    return getWidgetOrder(trainhopOrder);
-  }
-  return getWidgetOrder(null);
-}
-
-/**
- * Returns true if the widget is available to the user, based on the
- * system pref, the trainhopConfig.widgets addable key, or a
- * widgetsSettings.*Visible override (revealing a toggle also makes the widget
- * addable so the toggle is functional). Does not consider whether the user has
- * turned the widget on, or whether the widgets container is enabled.
- *
- * @param {object} widget - a WIDGET_REGISTRY entry
- * @param {object} prefs - current pref values from the Redux store
- * @returns {boolean}
- */
-function isWidgetAddable(widget, prefs) {
-  return Boolean(
-    prefs.trainhopConfig?.widgets?.[widget.trainhopEnabledKey] ||
-    prefs.trainhopConfig?.widgetsSettings?.[widget.widgetsSettingsVisibleKey] ||
-    prefs[widget.systemEnabledPref]
-  );
-}
-
-/**
- * Returns true if this widget's toggle should be shown in the settings UIs
- * (about:preferences#home and the Customize menu). A widget is shown when it is
- * addable (system pref, trainhopConfig.widgets, or widgetsSettings.*Visible) or
- * when the legacy `widgetsConfig` Nimbus variable enables it. Showing a toggle
- * does NOT enable the widget — enablement is the widget's own enabled pref,
- * whose default can be overridden via widgetsSettings.*Enabled.
- *
- * @param {object} widget - a WIDGET_REGISTRY entry
- * @param {object} prefs - current pref values from the Redux store
- * @returns {boolean}
- */
-function isWidgetToggleVisible(widget, prefs) {
-  return Boolean(
-    isWidgetAddable(widget, prefs) ||
-    prefs.widgetsConfig?.[widget.trainhopEnabledKey]
-  );
-}
-
-/**
- * Returns true if the Widgets container/section toggle should be shown.
- * Additive across the system pref, the legacy `widgetsConfig` variable, the
- * `trainhopConfig.widgets.enabled` addable key, and the new
- * `trainhopConfig.widgetsSettings.enabled` override.
- *
- * @param {object} prefs - current pref values from the Redux store
- * @returns {boolean}
- */
-function isWidgetsContainerVisible(prefs) {
-  return Boolean(
-    prefs["widgets.system.enabled"] ||
-    prefs.widgetsConfig?.enabled ||
-    prefs.trainhopConfig?.widgets?.enabled ||
-    prefs.trainhopConfig?.widgetsSettings?.enabled
-  );
-}
-
-/**
- * Returns true if the widget is currently enabled: the widgets container is
- * on, the widget is addable, and the user's enabled pref is set.
- *
- * @param {object} widget - a WIDGET_REGISTRY entry
- * @param {object} prefs - current pref values from the Redux store
- * @param {boolean} widgetsEnabled - value of the widgets.enabled container pref
- * @returns {boolean}
- */
-function isWidgetEnabled(widget, prefs, widgetsEnabled) {
-  return Boolean(
-    widgetsEnabled &&
-    isWidgetAddable(widget, prefs) &&
-    prefs[widget.enabledPref]
-  );
-}
-
-/**
- * Returns the effective size for a widget, applying priority:
- *   user-set pref > trainhop suggestion > registry defaultSize
- *
- * A sizePref value of "" means the user has not explicitly chosen a size,
- * so trainhop and defaultSize are consulted. Any non-empty value was written
- * by a user action (size picker, maximize/minimize button) and always wins.
- *
- * @param {object} widget - a WIDGET_REGISTRY entry
- * @param {object} prefs - current pref values from the Redux store
- * @returns {string}
- */
-function resolveWidgetSize(widget, prefs) {
-  const userPref = prefs[widget.sizePref];
-  if (userPref) {
-    return userPref;
-  }
-  const trainhopSize = widget.trainhopSizeKey
-    ? prefs.trainhopConfig?.widgets?.[widget.trainhopSizeKey]
-    : null;
-  return trainhopSize || widget.defaultSize;
-}
-
-/**
- * Returns whether the widget should be placed in the sidebar.
- * A trainhop override (trainhopSidebarKey) takes precedence over the
- * static registry hasSidebar flag when present.
- *
- * @param {object} widget - a WIDGET_REGISTRY entry
- * @param {object} prefs - current pref values from the Redux store
- * @returns {boolean}
- */
-function resolveWidgetHasSidebar(widget, prefs) {
-  if (widget.trainhopSidebarKey) {
-    const override = prefs.trainhopConfig?.widgets?.[widget.trainhopSidebarKey];
-    if (override !== undefined) {
-      return override;
-    }
-  }
-  return widget.hasSidebar;
-}
-
-/**
- * Returns the list of widgets to disable when "hide all" is triggered.
- * A widget is included if it has no sidebar variant OR if it is currently
- * in the row (not the sidebar). Each entry carries the pref to disable,
- * the telemetry name, and whether it was active (for telemetry filtering).
- *
- * @param {object} prefs - current pref values from the Redux store
- * @param {object} widgetEnabledMap - map of widget id → boolean (currently active in row)
- * @returns {{ enabledPref: string, telemetryName: string, active: boolean }[]}
- */
-function getHideAllTargets(prefs, widgetEnabledMap) {
-  return WIDGET_REGISTRY.filter(
-    w => !resolveWidgetHasSidebar(w, prefs) || widgetEnabledMap[w.id]
-  ).map(w => ({
-    enabledPref: w.enabledPref,
-    telemetryName: w.telemetryName,
-    active: !!widgetEnabledMap[w.id],
-  }));
-}
-
 ;// CONCATENATED MODULE: ./content-src/components/Widgets/WidgetCelebration.jsx
 /* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
@@ -12471,9 +14533,6 @@ const DEFAULT_GRADIENT_STOPS = [{
   color: "var(--color-pink-40)"
 }];
 const DEFAULT_CONFETTI_COUNT = 42;
-
-// Flat confetti shapes (border-radius + clip-path) used by the default "mixed"
-// confetti.
 const CONFETTI_SHAPES = [{
   radius: "1px",
   clip: "none"
@@ -12494,10 +14553,6 @@ const CONFETTI_SHAPES = [{
   clip: "polygon(50% 0%, 0% 100%, 100% 100%)"
 } // triangle
 ];
-
-// The "soccer" shape mode mixes team-colored soccer balls (the `ball` entries)
-// with the smaller flat shapes. Duplicate `{ ball: true }` to weight balls more
-// heavily relative to the flat confetti.
 const SOCCER_POOL = [{
   ball: true
 }, {
@@ -12508,24 +14563,13 @@ const SOCCER_POOL = [{
   ball: true
 }, ...CONFETTI_SHAPES];
 
-// Deterministic [0, 1) pseudo-random so confetti pieces stay stable across the
-// re-renders within a single celebration run (keyed by celebrationId) but vary
-// from one run to the next.
+// Stable within a celebration run, varied between runs.
 const celebrationRandom = seed => {
   const value = Math.sin(seed) * 10000;
   return value - Math.floor(value);
 };
-
-// Builds the confetti pieces for one run from the supplied colors, randomizing
-// position/size/fall/spin per piece via CSS custom props. "soccer" draws from
-// SOCCER_POOL (team-colored balls mixed with flat shapes); otherwise from the
-// flat-only CONFETTI_SHAPES.
 const buildConfettiPieces = (run, colors, count, shapeMode) => {
   const pool = shapeMode === "soccer" ? SOCCER_POOL : CONFETTI_SHAPES;
-  // Sports spreads its confetti into a continuous shower: pieces sit in even
-  // columns (no clumping) and enter staggered over ~1.1s rather than bursting
-  // together. delay + duration stays under the celebration lifecycle (hold +
-  // exit) so every piece still finishes before the overlay unmounts.
   const spread = shapeMode === "soccer";
   return Array.from({
     length: count
@@ -12534,20 +14578,11 @@ const buildConfettiPieces = (run, colors, count, shapeMode) => {
     const color = colors[i % colors.length];
     const shape = pool[Math.floor(celebrationRandom(base + 6) * pool.length)];
     const isBall = !!shape.ball;
-    // Soccer balls are larger and square so the panel pattern reads; flat
-    // shapes are smaller thin slivers.
     const width = isBall ? Math.round(12 + celebrationRandom(base + 0.5) * 5) : Math.round(6 + celebrationRandom(base + 0.5) * 4);
     const height = isBall ? width : Math.round(width * (1.4 + celebrationRandom(base + 5) * 0.8));
-    // Even column placement (with sub-column jitter) for the shower; pure
-    // random otherwise. Capped at 98% so wide pieces don't overflow the edge.
     const left = spread ? `${Math.min((i + celebrationRandom(base + 7)) / count * 100, 98).toFixed(2)}%` : `${(celebrationRandom(base) * 100).toFixed(2)}%`;
-    // Staggered entry (random across the run, so no left-to-right wipe) vs the
-    // tight 0-350ms burst the other widgets use.
     const delay = spread ? `${Math.round(celebrationRandom(base + 1) * 1100)}ms` : `${Math.round(celebrationRandom(base + 1) * 350)}ms`;
-    // Slow fall, but delay + duration stays under the celebration lifecycle
-    // (hold + exit) so pieces finish before the overlay unmounts.
     const duration = spread ? `${Math.round(2600 + celebrationRandom(base + 2) * 800)}ms` : `${Math.round(3000 + celebrationRandom(base + 2) * 1200)}ms`;
-    // Moderate sway + spin for the shower; wider tumble otherwise.
     const rotate = spread ? `${Math.round(celebrationRandom(base + 3) * 400 - 200)}deg` : `${Math.round(celebrationRandom(base + 3) * 720 - 360)}deg`;
     const drift = spread ? `${Math.round(celebrationRandom(base + 4) * 90 - 45)}px` : `${Math.round(celebrationRandom(base + 4) * 80 - 40)}px`;
     return {
@@ -12566,8 +14601,88 @@ const buildConfettiPieces = (run, colors, count, shapeMode) => {
     };
   });
 };
+const FIREWORK_SPARKS = 16;
+const buildFireworks = (run, colors, count) => Array.from({
+  length: count
+}, (_burst, b) => {
+  const base = (run + 1) * 1000 + b * 37;
+  const color = colors[b % colors.length];
+  const left = `${(10 + celebrationRandom(base) * 80).toFixed(1)}%`;
+  const topPct = `${(8 + celebrationRandom(base + 1) * 38).toFixed(1)}%`;
+  const burstDelay = Math.round(celebrationRandom(base + 2) * 2200);
+  const sizeScale = 0.7 + celebrationRandom(base + 4);
+  const radius = (24 + celebrationRandom(base + 3) * 14) * sizeScale;
+  const sparks = Array.from({
+    length: FIREWORK_SPARKS
+  }, (_spark, s) => {
+    const angle = s / FIREWORK_SPARKS * 2 * Math.PI + celebrationRandom(base + s) * 0.5;
+    const dist = radius * (0.7 + celebrationRandom(base + s + 0.5) * 0.6);
+    return {
+      id: s,
+      dx: `${Math.round(Math.cos(angle) * dist)}px`,
+      dy: `${Math.round(Math.sin(angle) * dist)}px`,
+      delay: `${burstDelay + Math.round(celebrationRandom(base + s + 0.7) * 40)}ms`
+    };
+  });
+  return {
+    id: b,
+    left,
+    top: topPct,
+    color,
+    scale: sizeScale,
+    sparks
+  };
+});
+const SPARKLE_SIZES = ["lg", "md", "sm"];
+const buildSparkles = (run, count, staggerMs) => Array.from({
+  length: count
+}, (_, i) => {
+  const base = (run + 1) * 500 + i * 13;
+  // Fan across the anchor by index (with jitter) rather than clustering at
+  // its edges, so they read as sparkling ON the number, not beside it. The
+  // slight overhang lets some sit just outside the glyphs.
+  const left = -8 + (i + celebrationRandom(base + 7)) / count * 116;
+  return {
+    id: i,
+    size: SPARKLE_SIZES[i % SPARKLE_SIZES.length],
+    left: `${left.toFixed(1)}%`,
+    top: `${(-28 + celebrationRandom(base + 1) * 112).toFixed(1)}%`,
+    delay: `${i * staggerMs}ms`
+  };
+});
 
-// Maps a piece's values onto the CSS custom props its rule reads.
+/**
+ * Sparkle burst, rendered *inside* the element it should decorate (give that
+ * element `position: relative`). Positioning is pure CSS inset, so it tracks
+ * the element through icon swaps, count-up digit changes and font loads — a
+ * measured rect captured once at trigger time does not.
+ */
+const CelebrationSparkles = ({
+  classNamePrefix = "widget-celebration",
+  celebrationId,
+  count,
+  staggerMs = 50
+}) => {
+  if (!count) {
+    return null;
+  }
+  return /*#__PURE__*/external_React_default().createElement("div", {
+    className: `${classNamePrefix}-sparkles`,
+    "aria-hidden": "true"
+  }, buildSparkles(celebrationId, count, staggerMs).map(sparkle => /*#__PURE__*/external_React_default().createElement("span", {
+    key: sparkle.id,
+    className: `${classNamePrefix}-sparkle ${classNamePrefix}-sparkle--${sparkle.size}`,
+    style: {
+      "--sparkle-delay": sparkle.delay,
+      left: sparkle.left,
+      top: sparkle.top
+    }
+  }, /*#__PURE__*/external_React_default().createElement("svg", {
+    viewBox: "0 0 16 16"
+  }, /*#__PURE__*/external_React_default().createElement("path", {
+    d: "M7 0h2v5.2h5.2v1.6H9v5.2H7v-5.2H1.8V5.2H7V0z"
+  })))));
+};
 const confettiPieceStyle = piece => ({
   "--confetti-x": piece.left,
   "--confetti-w": piece.width,
@@ -12587,18 +14702,20 @@ const WidgetCelebration = ({
   confettiColors,
   confettiCount = DEFAULT_CONFETTI_COUNT,
   confettiShape = "mixed",
+  fireworkBursts = 0,
   gradientStops = DEFAULT_GRADIENT_STOPS,
   headlineL10nId,
   illustrationSrc,
   onComplete,
+  showBorder = true,
+  showRing = false,
   subheadL10nId
 }) => {
   const className = suffix => suffix ? `${classNamePrefix}-${suffix}` : classNamePrefix;
-  // Only expose the live region when there's copy to announce; a copy-less
-  // celebration (e.g. sports) is purely decorative.
+  // Copy-less celebrations are purely decorative.
   const hasCopy = !!(headlineL10nId || subheadL10nId);
-  // Deterministic, so it's safe to compute on every render without reshuffling.
   const confettiPieces = confettiColors?.length ? buildConfettiPieces(celebrationId, confettiColors, confettiCount, confettiShape) : [];
+  const fireworks = fireworkBursts && confettiColors?.length ? buildFireworks(celebrationId, confettiColors, fireworkBursts) : [];
   const ballSymbolId = `${classNamePrefix}-ball-${celebrationId}`;
   const resolvedIllustrationSrc = illustrationSrc?.endsWith(".svg") ? `${illustrationSrc}?run=${celebrationId}` : illustrationSrc;
   const strokeSize = celebrationFrame.strokeInset * 2;
@@ -12614,7 +14731,10 @@ const WidgetCelebration = ({
         onComplete?.();
       }
     }
-  }, /*#__PURE__*/external_React_default().createElement("div", {
+  }, showRing ? /*#__PURE__*/external_React_default().createElement("div", {
+    className: className("ring"),
+    "aria-hidden": "true"
+  }) : null, showBorder ? /*#__PURE__*/external_React_default().createElement("div", {
     className: className("effects"),
     "aria-hidden": "true"
   }, /*#__PURE__*/external_React_default().createElement("svg", {
@@ -12661,7 +14781,7 @@ const WidgetCelebration = ({
     rx: celebrationFrame.radius,
     ry: celebrationFrame.radius,
     pathLength: "100"
-  }))), confettiPieces.length ? /*#__PURE__*/external_React_default().createElement("div", {
+  }))) : null, confettiPieces.length ? /*#__PURE__*/external_React_default().createElement("div", {
     className: className("confetti"),
     "aria-hidden": "true"
   }, /*#__PURE__*/external_React_default().createElement("svg", {
@@ -12705,7 +14825,27 @@ const WidgetCelebration = ({
     key: piece.id,
     className: className("confetti-piece"),
     style: confettiPieceStyle(piece)
-  }))) : null, hasCopy ? /*#__PURE__*/external_React_default().createElement("div", {
+  }))) : null, fireworks.length ? /*#__PURE__*/external_React_default().createElement("div", {
+    className: className("fireworks"),
+    "aria-hidden": "true"
+  }, fireworks.map(burst => /*#__PURE__*/external_React_default().createElement("div", {
+    key: burst.id,
+    className: className("firework"),
+    style: {
+      "--fw-left": burst.left,
+      "--fw-top": burst.top,
+      "--fw-scale": burst.scale,
+      color: burst.color
+    }
+  }, burst.sparks.map(spark => /*#__PURE__*/external_React_default().createElement("i", {
+    key: spark.id,
+    className: className("firework-spark"),
+    style: {
+      "--fw-dx": spark.dx,
+      "--fw-dy": spark.dy,
+      "--fw-delay": spark.delay
+    }
+  }))))) : null, hasCopy ? /*#__PURE__*/external_React_default().createElement("div", {
     className: className("copy")
   }, /*#__PURE__*/external_React_default().createElement("span", {
     className: className("headline"),
@@ -12738,6 +14878,10 @@ const WidgetCelebration = ({
  * 3. Call `triggerCelebration()` when the widget reaches its completion state.
  *    Returns `false` if the animation was skipped (reduced motion or no
  *    widget ref) so the caller can run its completion handler inline.
+ *
+ * For effects that decorate one element rather than the whole card (e.g. the
+ * Privacy count-up sparkles), render <CelebrationSparkles> inside that element
+ * instead — it positions itself in CSS, with no measured rect to go stale.
  *
  * Example:
  * const widgetRef = useRef(null);
@@ -12799,6 +14943,39 @@ const useWidgetCelebration = widgetRef => {
     isCelebrating,
     triggerCelebration
   };
+};
+;// CONCATENATED MODULE: ./content-src/components/Widgets/SizeSubmenu.jsx
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+
+
+
+// Shared "Change size" submenu (sibling to MoveSubmenu). Each widget passes the
+// sizes it supports and its current size; gating stays at the call site.
+const SizeSubmenu = ({
+  submenuId,
+  sizes,
+  checkedSize,
+  onChangeSize
+}) => {
+  const sizeSubmenuRef = useSizeSubmenu(onChangeSize);
+  return /*#__PURE__*/external_React_default().createElement("panel-item", {
+    submenu: submenuId
+  }, /*#__PURE__*/external_React_default().createElement("span", {
+    "data-l10n-id": "newtab-widget-menu-change-size"
+  }), /*#__PURE__*/external_React_default().createElement("panel-list", {
+    ref: sizeSubmenuRef,
+    slot: "submenu",
+    id: submenuId
+  }, sizes.map(size => /*#__PURE__*/external_React_default().createElement("panel-item", {
+    key: size,
+    type: "checkbox",
+    checked: checkedSize === size || undefined,
+    "data-size": size,
+    "data-l10n-id": `newtab-widget-size-${size}`
+  }))));
 };
 ;// CONCATENATED MODULE: ./content-src/components/Widgets/MoveSubmenu.jsx
 function MoveSubmenu_extends() { return MoveSubmenu_extends = Object.assign ? Object.assign.bind() : function (n) { for (var e = 1; e < arguments.length; e++) { var t = arguments[e]; for (var r in t) ({}).hasOwnProperty.call(t, r) && (n[r] = t[r]); } return n; }, MoveSubmenu_extends.apply(null, arguments); }
@@ -12903,6 +15080,80 @@ function MoveSubmenu({
     disabled: true
   }))));
 }
+;// CONCATENATED MODULE: ./content-src/components/Widgets/WidgetMenuFooter.jsx
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+
+
+
+
+const LEARN_MORE_URL = "https://support.mozilla.org/kb/firefox-new-tab-widgets";
+
+// Shared trailing block for the widget menus that use it, in a fixed order:
+// divider, Change size, Move, Hide widget, Learn more. Size submenu is passed in.
+const WidgetMenuFooter = ({
+  dispatch,
+  // widgetId is the registry id used by Move (e.g. "focusTimer"); widgetName is
+  // the telemetry name (e.g. "focus_timer").
+  widgetId,
+  widgetEnabledMap,
+  widgetName,
+  enabledPref,
+  widgetSize,
+  learnMoreL10nId,
+  sizeSubmenu,
+  onAfterHide,
+  onLearnMore,
+  // Suppress the divider when the widget has no items above the footer, so it
+  // doesn't render as a stray leading separator.
+  showDivider = true
+}) => {
+  const handleHide = () => {
+    (0,external_ReactRedux_namespaceObject.batch)(() => {
+      dispatch(actionCreators.OnlyToMain({
+        type: actionTypes.SET_PREF,
+        data: {
+          name: enabledPref,
+          value: false
+        }
+      }));
+      dispatch(actionCreators.OnlyToMain({
+        type: actionTypes.WIDGETS_ENABLED,
+        data: {
+          widget_name: widgetName,
+          widget_source: "context_menu",
+          enabled: false,
+          widget_size: widgetSize
+        }
+      }));
+      onAfterHide?.();
+    });
+  };
+  const handleLearnMore = () => {
+    (0,external_ReactRedux_namespaceObject.batch)(() => {
+      dispatch(actionCreators.OnlyToMain({
+        type: actionTypes.OPEN_LINK,
+        data: {
+          url: LEARN_MORE_URL,
+          where: "tab"
+        }
+      }));
+      onLearnMore?.();
+    });
+  };
+  return /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, showDivider && /*#__PURE__*/external_React_default().createElement("hr", null), sizeSubmenu, /*#__PURE__*/external_React_default().createElement(MoveSubmenu, {
+    widgetId: widgetId,
+    widgetEnabledMap: widgetEnabledMap
+  }), /*#__PURE__*/external_React_default().createElement("panel-item", {
+    "data-l10n-id": "newtab-widget-menu-hide",
+    onClick: handleHide
+  }), /*#__PURE__*/external_React_default().createElement("panel-item", {
+    "data-l10n-id": learnMoreL10nId,
+    onClick: handleLearnMore
+  }));
+};
 ;// CONCATENATED MODULE: ./content-src/components/Widgets/useWidgetTelemetry.jsx
 /* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
@@ -12943,13 +15194,19 @@ const IMPRESSION_THRESHOLD = 0.3;
  * legacy events still exist alongside the unified events, FocusTimer and
  * Lists pass the matching legacy action types so the hook emits both. Both
  * co-dispatches fire legacy first, unified second.
+ *
+ * `onImpression` (optional) runs once, right after the widget impression fires
+ * (from the IntersectionObserver, or a manual recordImpression). Use it to hang
+ * extra, view-gated telemetry off the same trigger so it lines up with the
+ * impression and never fires on a preloaded tab that was never seen.
  */
 const useWidgetTelemetry = ({
   dispatch,
   widget,
   widgetSize,
   legacyImpressionTypes,
-  legacyUserEventType
+  legacyUserEventType,
+  onImpression
 }) => {
   const {
     telemetryName
@@ -12963,6 +15220,13 @@ const useWidgetTelemetry = ({
   // refs keep them out of the recorder callbacks' dependency arrays.
   const legacyImpressionTypesRef = (0,external_React_namespaceObject.useRef)(legacyImpressionTypes);
   const legacyUserEventTypeRef = (0,external_React_namespaceObject.useRef)(legacyUserEventType);
+
+  // Kept in a ref so an inline callback from the caller doesn't rebuild
+  // fireImpression (and re-run the observer effect) every render.
+  const onImpressionRef = (0,external_React_namespaceObject.useRef)(onImpression);
+  (0,external_React_namespaceObject.useEffect)(() => {
+    onImpressionRef.current = onImpression;
+  }, [onImpression]);
   const buildPayload = (0,external_React_namespaceObject.useCallback)(({
     size,
     rest
@@ -13001,6 +15265,9 @@ const useWidgetTelemetry = ({
         data
       }));
     }
+    // View-gated hook for extra telemetry that must line up with the
+    // impression (see the doc comment). Fires once, with the impression.
+    onImpressionRef.current?.();
   }, [dispatch, buildPayload]);
 
   // The observer owns observation directly so the callback ref can attach to
@@ -13163,6 +15430,7 @@ const PREF_WIDGETS_LISTS_MAX_LISTITEMS = "widgets.lists.maxListItems";
 const PREF_WIDGETS_LISTS_BADGE_ENABLED = "widgets.lists.badge.enabled";
 const PREF_WIDGETS_LISTS_BADGE_LABEL = "widgets.lists.badge.label";
 const PREF_WIDGETS_LISTS_SIZE = "widgets.lists.size";
+// @nova-cleanup(remove-pref): Delete this const; see getListsWidgetSize below.
 const Lists_PREF_NOVA_ENABLED = "nova.enabled";
 const LISTS_EMPTY_STATE_ILLUSTRATION = "chrome://newtab/content/data/content/assets/lists-empty-state-comet.svg";
 const LISTS_CELEBRATION = {
@@ -13255,6 +15523,11 @@ function Lists({
   const [isCreatingNewList, setIsCreatingNewList] = (0,external_React_namespaceObject.useState)(false);
   const [showCompactCompleted, setShowCompactCompleted] = (0,external_React_namespaceObject.useState)(false);
   const selectedList = (0,external_React_namespaceObject.useMemo)(() => lists[selected], [lists, selected]);
+
+  // @nova-cleanup(remove-pref): Delete novaEnabled and collapse
+  // getListsWidgetSize to just the Nova branch, deleting everything after it
+  // (the PREF_WIDGETS_LISTS_SIZE fallback chain) and the now-unused
+  // PREF_WIDGETS_LISTS_SIZE const.
   const novaEnabled = prefs[Lists_PREF_NOVA_ENABLED];
   const listsWidget = WIDGET_REGISTRY.find(w => w.id === "lists");
   const getListsWidgetSize = () => {
@@ -13292,8 +15565,7 @@ function Lists({
   const telemetrySize = widgetsMayBeMaximized ? widgetSize : "medium";
   const {
     impressionRef,
-    recordUserAction,
-    recordEnabled
+    recordUserAction
   } = useWidgetTelemetry({
     dispatch,
     widget: listsWidget,
@@ -13633,20 +15905,6 @@ function Lists({
     }
     handleListInteraction();
   }
-  function handleHideLists() {
-    (0,external_ReactRedux_namespaceObject.batch)(() => {
-      dispatch(actionCreators.OnlyToMain({
-        type: actionTypes.SET_PREF,
-        data: {
-          name: "widgets.lists.enabled",
-          value: false
-        }
-      }));
-      recordEnabled(false, {
-        source: "context_menu"
-      });
-    });
-  }
   function handleCopyListToClipboard() {
     const currentList = lists[selected];
     if (!currentList) {
@@ -13673,16 +15931,6 @@ function Lists({
     });
     handleListInteraction();
   }
-  function handleLearnMore() {
-    dispatch(actionCreators.OnlyToMain({
-      type: actionTypes.OPEN_LINK,
-      data: {
-        url: "https://support.mozilla.org/kb/firefox-new-tab-widgets",
-        where: "tab"
-      }
-    }));
-    handleListInteraction();
-  }
   const handleChangeSize = (0,external_React_namespaceObject.useCallback)(size => {
     (0,external_ReactRedux_namespaceObject.batch)(() => {
       dispatch(actionCreators.OnlyToMain({
@@ -13699,7 +15947,6 @@ function Lists({
       });
     });
   }, [dispatch, recordUserAction]);
-  const sizeSubmenuRef = useSizeSubmenu(handleChangeSize);
   (0,external_React_namespaceObject.useEffect)(() => {
     setIsAddingTask(false);
   }, [selected]);
@@ -13766,6 +16013,7 @@ function Lists({
     }));
   }
   return /*#__PURE__*/external_React_default().createElement("article", {
+    // @nova-cleanup(remove-conditional): Always apply col-4.
     className: `lists widget ${novaEnabled ? "col-4" : ""} ${listsSizeClass} ${isMaximized ? "is-maximized" : ""}${showEmptyState ? " is-empty" : ""}${hasVisibleTasks ? " has-visible-tasks" : ""}${isAddingTask ? " is-adding-task" : ""}${isCelebrating ? " is-celebrating" : ""}`,
     ref: el => {
       widgetRef.current = el;
@@ -13825,7 +16073,7 @@ function Lists({
     })
   })), /*#__PURE__*/external_React_default().createElement("moz-button", {
     className: "lists-panel-button",
-    "data-l10n-id": "newtab-menu-section-tooltip",
+    "data-l10n-id": "newtab-widget-lists-menu-button",
     iconSrc: "chrome://global/skin/icons/more.svg",
     menuId: "lists-panel",
     type: "ghost"
@@ -13843,33 +16091,27 @@ function Lists({
   })), /*#__PURE__*/external_React_default().createElement("panel-item", {
     "data-l10n-id": "newtab-widget-lists-menu-delete",
     onClick: () => handleDeleteList()
-  }), /*#__PURE__*/external_React_default().createElement("hr", null), /*#__PURE__*/external_React_default().createElement("panel-item", {
+  }), /*#__PURE__*/external_React_default().createElement("panel-item", {
     "data-l10n-id": "newtab-widget-lists-menu-copy",
     onClick: () => handleCopyListToClipboard()
-  }), novaEnabled && widgetsMayBeMaximized && /*#__PURE__*/external_React_default().createElement("panel-item", {
-    submenu: "lists-size-submenu"
-  }, /*#__PURE__*/external_React_default().createElement("span", {
-    "data-l10n-id": "newtab-widget-menu-change-size"
-  }), /*#__PURE__*/external_React_default().createElement("panel-list", {
-    ref: sizeSubmenuRef,
-    slot: "submenu",
-    id: "lists-size-submenu"
-  }, ["medium", "large"].map(size => /*#__PURE__*/external_React_default().createElement("panel-item", {
-    key: size,
-    type: "checkbox",
-    checked: widgetSize === size || undefined,
-    "data-size": size,
-    "data-l10n-id": `newtab-widget-size-${size}`
-  })))), /*#__PURE__*/external_React_default().createElement(MoveSubmenu, {
+  }), /*#__PURE__*/external_React_default().createElement(WidgetMenuFooter, {
+    dispatch: dispatch,
     widgetId: "lists",
-    widgetEnabledMap: widgetEnabledMap
-  }), /*#__PURE__*/external_React_default().createElement("panel-item", {
-    "data-l10n-id": "newtab-widget-menu-hide",
-    onClick: () => handleHideLists()
-  }), /*#__PURE__*/external_React_default().createElement("panel-item", {
-    className: "learn-more",
-    "data-l10n-id": "newtab-widget-lists-menu-learn-more",
-    onClick: handleLearnMore
+    widgetEnabledMap: widgetEnabledMap,
+    widgetName: "lists",
+    enabledPref: "widgets.lists.enabled",
+    widgetSize: widgetsMayBeMaximized ? widgetSize : "medium",
+    learnMoreL10nId: "newtab-widget-lists-menu-learn-more",
+    onLearnMore: handleListInteraction,
+    sizeSubmenu:
+    // @nova-cleanup(remove-conditional): Drop the novaEnabled check,
+    // keep widgetsMayBeMaximized.
+    novaEnabled && widgetsMayBeMaximized && /*#__PURE__*/external_React_default().createElement(SizeSubmenu, {
+      submenuId: "lists-size-submenu",
+      sizes: ["medium", "large"],
+      checkedSize: widgetSize,
+      onChangeSize: handleChangeSize
+    })
   }))), (showInlineAddButton || isAddingTask) && /*#__PURE__*/external_React_default().createElement("div", {
     className: "lists-add-action"
   }, showInlineAddButton && renderAddTaskButton(), /*#__PURE__*/external_React_default().createElement("div", {
@@ -14184,6 +16426,7 @@ function FocusTimer_extends() { return FocusTimer_extends = Object.assign ? Obje
 
 
 
+
 const FOCUS_TIMER_CELEBRATION_GRADIENT_STOPS = [{
   offset: "0%",
   color: "var(--timer-celebration-leading)"
@@ -14251,7 +16494,7 @@ const isAtMaxLength = currentValue => {
   return currentValue.length >= 2;
 };
 
-// @nova-cleanup(remove): Drop after Nova ships
+// Drop this if the spinbutton is ever replaced with a native control.
 /**
  * Validates whether the next state of the Nova spinbutton is acceptable.
  * Allows up to 2 digits, an optional single colon, and up to 2 more digits.
@@ -14382,6 +16625,10 @@ const FocusTimer = ({
   } = useWidgetCelebration(widgetCelebrationRef);
   // Guards against a double-fire that would re-toggle SET_TYPE.
   const celebrationCompletedRef = (0,external_React_namespaceObject.useRef)(false);
+  // The timer is shared across open newtab/home pages, but each page fires its
+  // own end-of-session switch. Set the next type directly rather than toggling
+  // the shared value, so two pages don't toggle it and cancel out.
+  const completingTypeRef = (0,external_React_namespaceObject.useRef)(timerType);
   (0,external_React_namespaceObject.useEffect)(() => {
     if (isCelebrating) {
       celebrationCompletedRef.current = false;
@@ -14401,14 +16648,16 @@ const FocusTimer = ({
     }
     celebrationCompletedRef.current = true;
     resetProgressCircle();
+    const completedType = completingTypeRef.current;
+    const nextType = completedType === "focus" ? "break" : "focus";
+    const userAction = completedType === "focus" ? FocusTimer_USER_ACTION_TYPES.TIMER_TOGGLE_BREAK : FocusTimer_USER_ACTION_TYPES.TIMER_TOGGLE_FOCUS;
     (0,external_ReactRedux_namespaceObject.batch)(() => {
       dispatch(actionCreators.AlsoToMain({
         type: actionTypes.WIDGETS_TIMER_SET_TYPE,
         data: {
-          timerType: timerType === "focus" ? "break" : "focus"
+          timerType: nextType
         }
       }));
-      const userAction = timerType === "focus" ? FocusTimer_USER_ACTION_TYPES.TIMER_TOGGLE_BREAK : FocusTimer_USER_ACTION_TYPES.TIMER_TOGGLE_FOCUS;
       dispatch(actionCreators.OnlyToMain({
         type: actionTypes.WIDGETS_TIMER_USER_EVENT,
         data: {
@@ -14426,7 +16675,7 @@ const FocusTimer = ({
       }));
     });
     completeCelebration();
-  }, [completeCelebration, dispatch, resetProgressCircle, timerType, widgetSize]);
+  }, [completeCelebration, dispatch, resetProgressCircle, widgetSize]);
   const showSystemNotifications = prefs["widgets.focusTimer.showSystemNotifications"];
 
   // Held in a ref so the ticker effect below doesn't re-arm whenever
@@ -14459,6 +16708,7 @@ const FocusTimer = ({
         }
       }));
     });
+    completingTypeRef.current = timerType;
     celebrationCompletedRef.current = false;
 
     // animate the progress circle to turn solid green
@@ -14810,15 +17060,6 @@ const FocusTimer = ({
       sel.addRange(range);
     }
   };
-  function handleLearnMore() {
-    dispatch(actionCreators.OnlyToMain({
-      type: actionTypes.OPEN_LINK,
-      data: {
-        url: "https://support.mozilla.org/kb/firefox-new-tab-widgets"
-      }
-    }));
-    handleTimerInteraction();
-  }
   function handlePrefUpdate(prefName, prefValue) {
     dispatch(actionCreators.OnlyToMain({
       type: actionTypes.SET_PREF,
@@ -14851,7 +17092,8 @@ const FocusTimer = ({
     });
   }, [dispatch]);
 
-  // @nova-cleanup(remove-conditional): Drop the legacy callers and inline this for Nova
+  // @nova-cleanup(remove-conditional): Keep this function. Its only classic
+  // caller is the legacy body removed below; no change needed here.
   const setTimerMinutes = (0,external_React_namespaceObject.useCallback)(nextMinutes => {
     const clamped = Math.max(1, Math.min(99, nextMinutes));
     const totalSeconds = clamped * 60;
@@ -14885,7 +17127,8 @@ const FocusTimer = ({
     handleTimerInteraction();
   }, [dispatch, duration, timerType, widgetSize, handleTimerInteraction]);
 
-  // @nova-cleanup(remove-conditional): Inline this once the Nova spinbutton is the only path
+  // @nova-cleanup(remove-conditional): Keep this function; it drives the Nova
+  // spinbutton. No change needed here.
   const commitSpinbuttonDuration = (0,external_React_namespaceObject.useCallback)(() => {
     const el = activeMinutesRef.current;
     if (!el) {
@@ -14935,7 +17178,7 @@ const FocusTimer = ({
     handleTimerInteraction();
   }, [dispatch, duration, timerType, widgetSize, handleTimerInteraction, timeLeft]);
 
-  // @nova-cleanup(remove-conditional): Remove if the Nova spinbutton is replaced
+  // Drop this if the spinbutton is ever replaced with a native control.
   const handleSpinBeforeInput = e => {
     const input = e.data;
     if (input === null || input === undefined) {
@@ -14950,7 +17193,7 @@ const FocusTimer = ({
     }
   };
 
-  // @nova-cleanup(remove-conditional): Remove if the Nova spinbutton is replaced
+  // Drop this if the spinbutton is ever replaced with a native control.
   const handleSpinKeyDown = e => {
     let next = minutesValue;
     switch (e.key) {
@@ -14984,7 +17227,7 @@ const FocusTimer = ({
     setTimerMinutes(next);
   };
 
-  // @nova-cleanup(remove-conditional): Remove with the Nova radiogroup
+  // Drop this if the Focus/Break radiogroup is ever replaced.
   const handleRadiogroupKeyDown = e => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") {
       return;
@@ -14992,11 +17235,19 @@ const FocusTimer = ({
     e.preventDefault();
     toggleType(timerType === "focus" ? "break" : "focus");
   };
-  const sizeSubmenuRef = useSizeSubmenu(handleChangeSize);
 
   // Keep the running-state body layout through the celebration so the ring
   // doesn't shift to a third position during the animation.
   const bodyShowsRunningLayout = hasProgressed || isCelebrating || isComplete;
+
+  // Small has no manual Focus/Break toggle; medium and large show it when idle.
+  const showModeGroup = !bodyShowsRunningLayout && (widgetSize === "medium" || widgetSize === "large");
+
+  // Small shows the celebration headline only; other sizes add a subhead.
+  let celebrationSubheadL10nId;
+  if (widgetSize !== "small") {
+    celebrationSubheadL10nId = timerType === "focus" ? "newtab-widget-timer-celebration-message-focus" : "newtab-widget-timer-celebration-message-break";
+  }
   return timerData ? /*#__PURE__*/external_React_default().createElement("article", {
     // @nova-cleanup(remove-conditional): Remove novaEnabled check; always apply col-4 and size class after Nova ships
     className: `focus-timer widget ${novaEnabled ? `col-4 ${widgetSize}-widget` : ""} ${isSmallSize ? "is-small" : ""} ${isMaximized ? "is-maximized" : ""}${isComplete ? " is-complete" : ""}${isCelebrating ? " is-celebrating" : ""}${hasProgressed && !isComplete ? " is-active" : ""}`,
@@ -15014,7 +17265,7 @@ const FocusTimer = ({
     headlineL10nId: timerType === "focus" ? "newtab-widget-timer-celebration-heading-focus" : "newtab-widget-timer-celebration-heading-break",
     illustrationSrc: null,
     onComplete: handleCelebrationComplete,
-    subheadL10nId: timerType === "focus" ? "newtab-widget-timer-celebration-message-focus" : "newtab-widget-timer-celebration-message-break"
+    subheadL10nId: celebrationSubheadL10nId
   }) : null, /*#__PURE__*/external_React_default().createElement("div", {
     className: "newtab-widget-timer-notification-title-wrapper"
   }, /*#__PURE__*/external_React_default().createElement("h2", {
@@ -15025,7 +17276,8 @@ const FocusTimer = ({
     className: "focus-timer-context-menu-button",
     iconSrc: "chrome://global/skin/icons/more.svg",
     menuId: "focus-timer-context-menu",
-    type: "ghost"
+    type: "ghost",
+    "data-l10n-id": "newtab-widget-timer-menu-button"
   }), /*#__PURE__*/external_React_default().createElement("panel-list", {
     id: "focus-timer-context-menu"
   }, /*#__PURE__*/external_React_default().createElement("panel-item", {
@@ -15033,57 +17285,23 @@ const FocusTimer = ({
     onClick: () => {
       handlePrefUpdate("widgets.focusTimer.showSystemNotifications", !showSystemNotifications);
     }
-  }), /*#__PURE__*/external_React_default().createElement("panel-item", {
-    // @nova-cleanup(remove-conditional): Drop the ternary and keep
-    // newtab-widget-timer-menu-hide once Nova ships.
-    "data-l10n-id": novaEnabled ? "newtab-widget-timer-menu-hide" : "newtab-widget-menu-hide",
-    onClick: () => {
-      (0,external_ReactRedux_namespaceObject.batch)(() => {
-        dispatch(actionCreators.OnlyToMain({
-          type: actionTypes.SET_PREF,
-          data: {
-            name: "widgets.focusTimer.enabled",
-            value: false
-          }
-        }));
-        const telemetryData = {
-          widget_name: "focus_timer",
-          widget_source: "context_menu",
-          enabled: false,
-          widget_size: widgetSize
-        };
-        dispatch(actionCreators.OnlyToMain({
-          type: actionTypes.WIDGETS_ENABLED,
-          data: telemetryData
-        }));
-      });
-    }
-  }),
-  // @nova-cleanup(remove-conditional): Remove the `novaEnabled &&` check; keep widgetsMayBeMaximized
-  novaEnabled && widgetsMayBeMaximized && /*#__PURE__*/external_React_default().createElement("panel-item", {
-    submenu: "focus-timer-size-submenu"
-  }, /*#__PURE__*/external_React_default().createElement("span", {
-    "data-l10n-id": "newtab-widget-menu-change-size"
-  }), /*#__PURE__*/external_React_default().createElement("panel-list", {
-    ref: sizeSubmenuRef,
-    slot: "submenu",
-    id: "focus-timer-size-submenu"
-  }, ["small", "medium", "large"].map(size => /*#__PURE__*/external_React_default().createElement("panel-item", FocusTimer_extends({
-    key: size,
-    type: "checkbox",
-    checked: widgetSize === size || undefined,
-    "data-size": size,
-    "data-l10n-id": `newtab-widget-size-${size}`
-  }, size === "small" ? {
-    disabled: true
-  } : {}))))), /*#__PURE__*/external_React_default().createElement(MoveSubmenu, {
+  }), /*#__PURE__*/external_React_default().createElement(WidgetMenuFooter, {
+    dispatch: dispatch,
     widgetId: "focusTimer",
-    widgetEnabledMap: widgetEnabledMap
-  }),
-  // @nova-cleanup(remove-conditional): Remove the `novaEnabled &&` check; always render the divider.
-  novaEnabled && /*#__PURE__*/external_React_default().createElement("hr", null), /*#__PURE__*/external_React_default().createElement("panel-item", {
-    "data-l10n-id": "newtab-widget-timer-menu-learn-more",
-    onClick: handleLearnMore
+    widgetEnabledMap: widgetEnabledMap,
+    widgetName: "focus_timer",
+    enabledPref: "widgets.focusTimer.enabled",
+    widgetSize: widgetSize,
+    learnMoreL10nId: "newtab-widget-timer-menu-learn-more",
+    onLearnMore: handleTimerInteraction,
+    sizeSubmenu:
+    // @nova-cleanup(remove-conditional): Remove the `novaEnabled &&` check; keep widgetsMayBeMaximized
+    novaEnabled && widgetsMayBeMaximized && /*#__PURE__*/external_React_default().createElement(SizeSubmenu, {
+      submenuId: "focus-timer-size-submenu",
+      sizes: ["small", "medium", "large"],
+      checkedSize: widgetSize,
+      onChangeSize: handleChangeSize
+    })
   })))),
   // @nova-cleanup(remove-conditional): Remove this branch and the legacy block below; keep only the Nova body
   novaEnabled ? /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, /*#__PURE__*/external_React_default().createElement("div", {
@@ -15176,7 +17394,7 @@ const FocusTimer = ({
     iconsrc: "chrome://newtab/content/data/content/assets/arrow-clockwise-16.svg",
     "data-l10n-id": "newtab-widget-timer-reset",
     onClick: resetTimer
-  }), !bodyShowsRunningLayout && /*#__PURE__*/external_React_default().createElement("div", {
+  }), showModeGroup && /*#__PURE__*/external_React_default().createElement("div", {
     className: "focus-timer-mode-group",
     role: "radiogroup",
     "data-l10n-id": "newtab-widget-timer-mode-group",
@@ -15299,6 +17517,8 @@ function LocationSearch({
   const [selectedLocation, setSelectedLocation] = (0,external_React_namespaceObject.useState)("");
   const suggestedLocations = (0,external_ReactRedux_namespaceObject.useSelector)(state => state.Weather.suggestedLocations);
   const locationSearchString = (0,external_ReactRedux_namespaceObject.useSelector)(state => state.Weather.locationSearchString);
+  // @nova-cleanup(remove-pref): Delete this read and the novaEnabled guard on
+  // the use-current-location button below; keep showCurrentLocation.
   const novaEnabled = (0,external_ReactRedux_namespaceObject.useSelector)(state => state.Prefs.values["nova.enabled"]);
   const weatherOptIn = (0,external_ReactRedux_namespaceObject.useSelector)(state => state.Prefs.values["system.showWeatherOptIn"]);
   const optInAccepted = (0,external_ReactRedux_namespaceObject.useSelector)(state => state.Prefs.values["weather.optInAccepted"]);
@@ -15847,6 +18067,7 @@ function WeatherForecast({
 
 
 
+
 const Weather_USER_ACTION_TYPES = {
   CHANGE_LOCATION: "change_location",
   DETECT_LOCATION: "detect_location",
@@ -15856,6 +18077,25 @@ const Weather_USER_ACTION_TYPES = {
   OPT_IN_ACCEPTED: "opt_in_accepted",
   PROVIDER_LINK_CLICK: "provider_link_click"
 };
+const WEATHER_PROVIDER = "AccuWeather®";
+function SponsoredText({
+  size
+}) {
+  if (size === "small") {
+    return /*#__PURE__*/external_React_default().createElement("span", {
+      className: "sponsored-text",
+      "aria-hidden": "true"
+    }, WEATHER_PROVIDER);
+  }
+  return /*#__PURE__*/external_React_default().createElement("span", {
+    className: "sponsored-text",
+    "aria-hidden": "true",
+    "data-l10n-id": "newtab-weather-sponsored",
+    "data-l10n-args": JSON.stringify({
+      provider: WEATHER_PROVIDER
+    })
+  });
+}
 function Weather_Weather({
   dispatch,
   size,
@@ -15892,7 +18132,6 @@ function Weather_Weather({
       }));
     });
   }, [dispatch]);
-  const sizeSubmenuRef = useSizeSubmenu(handleChangeSize);
   const handleIntersection = (0,external_React_namespaceObject.useCallback)(() => {
     if (impressionFired.current) {
       return;
@@ -15948,9 +18187,13 @@ function Weather_Weather({
   const weatherOptIn = prefs["system.showWeatherOptIn"];
   const nimbusWeatherOptInEnabled = prefs.trainhopConfig?.weather?.weatherOptInEnabled;
   const isOptInEnabled = weatherOptIn || nimbusWeatherOptInEnabled;
-  const optInDisplayed = prefs["weather.optInDisplayed"];
   const optInUserChoice = prefs["weather.optInAccepted"];
-  const showOptInState = isOptInEnabled && optInDisplayed && !optInUserChoice;
+  // Show the opt-in prompt whenever opt-in is required and the user has not yet
+  // accepted, independent of weather.optInDisplayed. The Nova widget has no
+  // reject button, so the only path to optInDisplayed=false is acceptance (which
+  // sets optInAccepted=true); gating on optInDisplayed previously let real
+  // location weather render for users migrated from a legacy reject (Bug 2046143).
+  const showOptInState = isOptInEnabled && !optInUserChoice;
   const {
     searchActive
   } = weatherData;
@@ -16008,44 +18251,16 @@ function Weather_Weather({
       }));
     });
   }
-  function handleHideWeather() {
-    (0,external_ReactRedux_namespaceObject.batch)(() => {
-      dispatch(actionCreators.OnlyToMain({
-        type: actionTypes.SET_PREF,
-        data: {
-          name: "widgets.weather.enabled",
-          value: false
-        }
-      }));
-      dispatch(actionCreators.OnlyToMain({
-        type: actionTypes.WIDGETS_ENABLED,
-        data: {
-          widget_name: "weather",
-          widget_source: "context_menu",
-          enabled: false,
-          widget_size: size
-        }
-      }));
-    });
-  }
   function handleLearnMore() {
-    (0,external_ReactRedux_namespaceObject.batch)(() => {
-      dispatch(actionCreators.OnlyToMain({
-        type: actionTypes.OPEN_LINK,
-        data: {
-          url: "https://support.mozilla.org/kb/firefox-new-tab-widgets"
-        }
-      }));
-      dispatch(actionCreators.OnlyToMain({
-        type: actionTypes.WIDGETS_USER_EVENT,
-        data: {
-          widget_name: "weather",
-          widget_source: "context_menu",
-          user_action: Weather_USER_ACTION_TYPES.LEARN_MORE,
-          widget_size: size
-        }
-      }));
-    });
+    dispatch(actionCreators.OnlyToMain({
+      type: actionTypes.WIDGETS_USER_EVENT,
+      data: {
+        widget_name: "weather",
+        widget_source: "context_menu",
+        user_action: Weather_USER_ACTION_TYPES.LEARN_MORE,
+        widget_size: size
+      }
+    }));
   }
   function handleProviderLinkClick() {
     dispatch(actionCreators.OnlyToMain({
@@ -16113,7 +18328,7 @@ function Weather_Weather({
       size: "small"
     }), /*#__PURE__*/external_React_default().createElement("panel-list", {
       id: "weather-widget-context-menu"
-    }, !showOptInState && !isOptInEnabled && (prefs["weather.temperatureUnits"] === "f" ? /*#__PURE__*/external_React_default().createElement("panel-item", {
+    }, !showOptInState && (prefs["weather.temperatureUnits"] === "f" ? /*#__PURE__*/external_React_default().createElement("panel-item", {
       "data-l10n-id": "newtab-weather-menu-change-temperature-units-celsius",
       onClick: () => handleChangeTempUnit("c")
     }) : /*#__PURE__*/external_React_default().createElement("panel-item", {
@@ -16125,29 +18340,27 @@ function Weather_Weather({
     }), !showOptInState && isOptInEnabled && /*#__PURE__*/external_React_default().createElement("panel-item", {
       "data-l10n-id": "newtab-weather-menu-detect-my-location",
       onClick: handleDetectLocation
-    }), widgetsSystemEnabled && widgetsEnabled && widgetsMayBeMaximized && /*#__PURE__*/external_React_default().createElement("panel-item", {
-      submenu: "weather-size-submenu"
-    }, /*#__PURE__*/external_React_default().createElement("span", {
-      "data-l10n-id": "newtab-widget-menu-change-size"
-    }), /*#__PURE__*/external_React_default().createElement("panel-list", {
-      ref: sizeSubmenuRef,
-      slot: "submenu",
-      id: "weather-size-submenu"
-    }, ["small", "medium", "large"].map(s => /*#__PURE__*/external_React_default().createElement("panel-item", {
-      key: s,
-      type: "checkbox",
-      checked: currentWeatherSize === s || undefined,
-      "data-size": s,
-      "data-l10n-id": `newtab-widget-size-${s}`
-    })))), /*#__PURE__*/external_React_default().createElement(MoveSubmenu, {
+    }), /*#__PURE__*/external_React_default().createElement(WidgetMenuFooter, {
+      dispatch: dispatch,
       widgetId: "weather",
-      widgetEnabledMap: widgetEnabledMap
-    }), /*#__PURE__*/external_React_default().createElement("panel-item", {
-      "data-l10n-id": "newtab-widget-menu-hide",
-      onClick: handleHideWeather
-    }), /*#__PURE__*/external_React_default().createElement("panel-item", {
-      "data-l10n-id": "newtab-weather-menu-learn-more",
-      onClick: handleLearnMore
+      widgetEnabledMap: widgetEnabledMap,
+      widgetName: "weather",
+      enabledPref: "widgets.weather.enabled",
+      widgetSize: size,
+      learnMoreL10nId: "newtab-weather-menu-learn-more",
+      onLearnMore: handleLearnMore,
+      showDivider: !showOptInState,
+      sizeSubmenu:
+      /* Only show size options when both system and user prefs are enabled;
+         medium/large sizes require the widgets row, which only renders when both are true.
+         trainhopConfig.widgets.enabled overrides either system or user pref so
+         an experiment payload can drive the submenu without flipping local prefs. */
+      widgetsSystemEnabled && widgetsEnabled && widgetsMayBeMaximized && /*#__PURE__*/external_React_default().createElement(SizeSubmenu, {
+        submenuId: "weather-size-submenu",
+        sizes: ["small", "medium", "large"],
+        checkedSize: currentWeatherSize,
+        onChangeSize: handleChangeSize
+      })
     })));
   }
   function getArticleClassNames() {
@@ -16215,7 +18428,9 @@ function Weather_Weather({
     className: "weather-conditions-view"
   }, /*#__PURE__*/external_React_default().createElement("a", {
     "data-l10n-id": "newtab-weather-see-forecast-description",
-    "data-l10n-args": "{\"provider\": \"AccuWeather\xAE\"}",
+    "data-l10n-args": JSON.stringify({
+      provider: WEATHER_PROVIDER
+    }),
     "data-l10n-attrs": "aria-description",
     href: WEATHER_SUGGESTION.forecast.url,
     className: "weather-info-link",
@@ -16244,7 +18459,9 @@ function Weather_Weather({
     "data-l10n-id": "newtab-weather-low"
   }), WEATHER_SUGGESTION.forecast.low[prefs["weather.temperatureUnits"]], "\xB0"))), /*#__PURE__*/external_React_default().createElement("div", {
     className: "weather-info-description"
-  }, WEATHER_SUGGESTION.current_conditions.summary)))), !hasError && showForecast && /*#__PURE__*/external_React_default().createElement("div", {
+  }, WEATHER_SUGGESTION.current_conditions.summary))), size === "medium" && /*#__PURE__*/external_React_default().createElement(SponsoredText, {
+    size: size
+  })), !hasError && showForecast && /*#__PURE__*/external_React_default().createElement("div", {
     className: "forecast-row"
   }, /*#__PURE__*/external_React_default().createElement("p", {
     className: "today-forecast",
@@ -16261,13 +18478,10 @@ function Weather_Weather({
     const date = new Date(slot.date_time);
     const hours = date.getHours() % 12 || 12;
     return `${hours}:${String(date.getMinutes()).padStart(2, "0")}`;
-  })())))))), !hasError && /*#__PURE__*/external_React_default().createElement("div", {
+  })())))))), !hasError && size !== "medium" && /*#__PURE__*/external_React_default().createElement("div", {
     className: "forecast-footer"
-  }, /*#__PURE__*/external_React_default().createElement("span", {
-    className: "sponsored-text",
-    "aria-hidden": "true",
-    "data-l10n-id": "newtab-weather-sponsored",
-    "data-l10n-args": "{\"provider\": \"AccuWeather\xAE\"}"
+  }, /*#__PURE__*/external_React_default().createElement(SponsoredText, {
+    size: size
   }), showForecast && /*#__PURE__*/external_React_default().createElement("a", {
     className: "full-forecast",
     href: HOURLY_FORECASTS[0]?.url || "#",
@@ -16511,6 +18725,41 @@ const OMC_HIGHLIGHT_REGISTRY = Object.freeze({
     },
     dismiss: DISMISS_MODES.BLOCK,
   },
+  // Survey callouts; the CTA opens content.surveyUrl set by the OMC message.
+  WorldCupSurveyCallout: {
+    slot: SLOTS.WIDGETS_ROW,
+    shell: SHELLS.POPOVER,
+    chrome: {
+      position: "inset-block-start inset-inline-center",
+      modalClassName: "widgets-callout widgets-survey-callout",
+    },
+    body: {
+      image: {
+        src: "chrome://newtab/content/data/content/assets/highlights/widget-survey.webp",
+      },
+      title: { l10nId: "newtab-sports-widget-message-survey-title" },
+      subtitle: { l10nId: "newtab-sports-widget-message-survey-body" },
+      cta: { l10nId: "newtab-sports-widget-message-survey-cta" },
+    },
+    dismiss: DISMISS_MODES.BLOCK,
+  },
+  WorldCupWidgetSurveyCallout: {
+    slot: SLOTS.WIDGETS_ROW,
+    shell: SHELLS.POPOVER,
+    chrome: {
+      position: "inset-block-start inset-inline-center",
+      modalClassName: "widgets-callout widgets-survey-callout",
+    },
+    body: {
+      image: {
+        src: "chrome://newtab/content/data/content/assets/highlights/widget-survey.webp",
+      },
+      title: { l10nId: "newtab-sports-widget-message-survey-widget-title" },
+      subtitle: { l10nId: "newtab-sports-widget-message-survey-widget-body" },
+      cta: { l10nId: "newtab-sports-widget-message-survey-cta" },
+    },
+    dismiss: DISMISS_MODES.BLOCK,
+  },
 });
 
 const getRegistryEntry = messageType => {
@@ -16557,7 +18806,8 @@ const resolveImage = ({ content, defaults }) => {
 
 const HighlightPopoverBody = ({
   body,
-  content
+  content,
+  onCtaClick
 }) => {
   const image = resolveImage({
     content,
@@ -16575,6 +18825,12 @@ const HighlightPopoverBody = ({
     l10nKey: "subtitle",
     defaultL10nId: body?.subtitle?.l10nId
   });
+  const cta = resolveText({
+    content,
+    rawKey: "cardCta",
+    l10nKey: "cta",
+    defaultL10nId: body?.cta?.l10nId
+  });
   return /*#__PURE__*/external_React_default().createElement("div", {
     className: "highlight-popover-body"
   }, /*#__PURE__*/external_React_default().createElement(HighlightImage, {
@@ -16588,7 +18844,17 @@ const HighlightPopoverBody = ({
     as: "p",
     className: "subtitle",
     value: subtitle
-  }));
+  }), cta && onCtaClick && /*#__PURE__*/external_React_default().createElement("span", {
+    className: "button-wrapper"
+  }, cta.raw ? /*#__PURE__*/external_React_default().createElement("moz-button", {
+    type: "primary",
+    label: cta.raw,
+    onClick: onCtaClick
+  }) : /*#__PURE__*/external_React_default().createElement("moz-button", {
+    type: "primary",
+    "data-l10n-id": cta.l10nId,
+    onClick: onCtaClick
+  })));
 };
 ;// CONCATENATED MODULE: ./content-src/components/DiscoveryStreamComponents/FeatureHighlight/OMCHighlightSlot.jsx
 /* This Source Code Form is subject to the terms of the Mozilla Public
@@ -16601,11 +18867,18 @@ const HighlightPopoverBody = ({
 
 
 
+
+
+// MESSAGE_CLICK telemetry source label for the callout's CTA button.
+const CTA_CLICK_SOURCE = "cta";
 const PopoverShell = ({
   entry,
   content,
   handleDismiss,
-  handleBlock
+  handleBlock,
+  handleClick,
+  handleClose,
+  dispatch
 }) => {
   const dismissCallback = (0,external_React_namespaceObject.useCallback)(() => {
     handleDismiss?.();
@@ -16613,6 +18886,27 @@ const PopoverShell = ({
       handleBlock?.();
     }
   }, [entry.dismiss, handleDismiss, handleBlock]);
+
+  // The CTA opens content.surveyUrl in a new tab and records the click. Taking
+  // the survey is a conversion, not a dismissal, so we block (to keep the
+  // callout from reappearing) and close the popover, but leave MESSAGE_DISMISS
+  // to the X button and outside clicks. Only wired up when a surveyUrl is
+  // present so we never render a "Take survey" button that just closes.
+  const surveyUrl = content?.surveyUrl;
+  const onCtaClick = (0,external_React_namespaceObject.useCallback)(() => {
+    dispatch(actionCreators.OnlyToMain({
+      type: actionTypes.OPEN_LINK,
+      data: {
+        url: surveyUrl,
+        where: "tab"
+      }
+    }));
+    handleClick?.(CTA_CLICK_SOURCE);
+    if (entry.dismiss === DISMISS_MODES.BLOCK) {
+      handleBlock?.();
+    }
+    handleClose?.();
+  }, [surveyUrl, entry.dismiss, dispatch, handleClick, handleBlock, handleClose]);
   return /*#__PURE__*/external_React_default().createElement(FeatureHighlight, {
     position: entry.chrome.position,
     arrowPosition: entry.chrome.arrowPosition,
@@ -16621,7 +18915,8 @@ const PopoverShell = ({
     showButtonIcon: false,
     message: /*#__PURE__*/external_React_default().createElement(HighlightPopoverBody, {
       body: entry.body,
-      content: content
+      content: content,
+      onCtaClick: surveyUrl ? onCtaClick : undefined
     }),
     dismissCallback: dismissCallback,
     outsideClickCallback: handleDismiss
@@ -16679,14 +18974,6 @@ const UPCOMING_STATUS_L10N_MAP = {
   cancelled: "newtab-sports-widget-cancelled",
   canceled: "newtab-sports-widget-cancelled"
 };
-
-// Keep the keys in sync with LIVE_STATUS_TYPES in SportsFeed.sys.mjs so any
-// new in-progress status either gets a localized footer here or is filtered
-// out at the feed before reaching the row.
-const LIVE_STATUS_L10N_MAP = {
-  halftime: "newtab-sports-widget-match-halftime",
-  "extra time": "newtab-sports-widget-match-extra-time"
-};
 const RESULTS_STATUS_L10N_MAP = {
   final: "newtab-sports-widget-match-full-time"
 };
@@ -16697,6 +18984,31 @@ const UPCOMING_STATUS_ARIA_L10N_MAP = {
   cancelled: "newtab-sports-widget-match-aria-label-upcoming-cancelled",
   canceled: "newtab-sports-widget-match-aria-label-upcoming-cancelled"
 };
+
+// status_type is always "live" on the /wcs/live endpoint, so the actual
+// sub-state has to be read from `period` and `status`. Matching rules mirror
+// Fenix's MatchesResponseMapper.kt. Returns null when no rule matches.
+function liveStatusL10nId({
+  period,
+  status: matchStatus,
+  home_penalty,
+  away_penalty
+}) {
+  const normalisedPeriod = (period || "").toLowerCase().replace(/\s+/g, "");
+  const inShootout = normalisedPeriod === "pen" || normalisedPeriod === "penaltyshootout" || home_penalty !== null && home_penalty !== undefined || away_penalty !== null && away_penalty !== undefined;
+  const isExtraTime = /et/i.test(period || "") || /extra/i.test(period || "");
+  const isHalftime = matchStatus?.toLowerCase() === "break";
+  if (inShootout) {
+    return "newtab-sports-widget-match-penalties";
+  }
+  if (isExtraTime) {
+    return "newtab-sports-widget-match-extra-time";
+  }
+  if (isHalftime) {
+    return "newtab-sports-widget-match-halftime";
+  }
+  return null;
+}
 function ScorePill({
   homeScore,
   awayScore,
@@ -16723,7 +19035,8 @@ function ScorePill({
 // when the team is not yet decided.
 function MatchTeam({
   team,
-  isFollowed
+  isFollowed,
+  localizedName
 }) {
   if (!team) {
     return /*#__PURE__*/external_React_default().createElement("div", {
@@ -16737,6 +19050,10 @@ function MatchTeam({
       className: "sports-match-code"
     }, TBD_PLACEHOLDER));
   }
+  const displayName = localizedName ?? team.name;
+  // Display the ISO region to match other platforms; team.key stays the
+  // internal identity key. Fall back to key when region is absent.
+  const displayCode = team.region ?? team.key;
   return /*#__PURE__*/external_React_default().createElement("div", {
     className: "sports-match-team"
   }, /*#__PURE__*/external_React_default().createElement("span", {
@@ -16744,14 +19061,14 @@ function MatchTeam({
   }, /*#__PURE__*/external_React_default().createElement("img", {
     className: "sports-match-flag",
     src: team.icon_url,
-    alt: team.name,
-    title: team.name
+    alt: displayName,
+    title: displayName
   }), isFollowed && /*#__PURE__*/external_React_default().createElement("span", {
     className: "sports-match-flag-check",
     "aria-hidden": "true"
   })), /*#__PURE__*/external_React_default().createElement("span", {
     className: "sports-match-code"
-  }, isFollowed ? /*#__PURE__*/external_React_default().createElement("strong", null, team.key) : team.key));
+  }, isFollowed ? /*#__PURE__*/external_React_default().createElement("strong", null, displayCode) : displayCode));
 }
 
 // Fallback shown in the Upcoming tab if the backend returns no matches.
@@ -16785,7 +19102,8 @@ function SportsMatchRow({
   size = "large",
   handleInteraction,
   followedTeams,
-  tbdTeamName = ""
+  tbdTeamName = "",
+  localizedNames
 }) {
   const dispatch = (0,external_ReactRedux_namespaceObject.useDispatch)();
   // Read the widget size pref (not `size`, which can be "list" when the
@@ -16797,22 +19115,21 @@ function SportsMatchRow({
     away_team,
     date,
     status_type,
+    period,
+    status: matchStatus,
     home_score,
     away_score,
-    home_extra,
-    away_extra,
     home_penalty,
     away_penalty,
     query
   } = match;
   const isHomeFollowed = !!(home_team && followedTeams?.has(home_team.key));
   const isAwayFollowed = !!(away_team && followedTeams?.has(away_team.key));
-  const homeTeamName = home_team ? home_team.name : tbdTeamName;
-  const awayTeamName = away_team ? away_team.name : tbdTeamName;
+  const homeTeamName = home_team ? localizedNames?.[home_team.key] ?? home_team.name : tbdTeamName;
+  const awayTeamName = away_team ? localizedNames?.[away_team.key] ?? away_team.name : tbdTeamName;
   const dateTimestamp = new Date(date).getTime();
-  // (developer note): Assumes home_score/away_score exclude extra time goals
-  const displayHomeScore = home_score + (home_extra || 0);
-  const displayAwayScore = away_score + (away_extra || 0);
+  const displayHomeScore = home_score || 0;
+  const displayAwayScore = away_score || 0;
   // A match went to a shootout only when both penalty scores are present.
   // Checking both guards against asymmetric/corrupt data where one side is
   // null — which would otherwise pass a `null` into the aria-label args.
@@ -16876,11 +19193,19 @@ function SportsMatchRow({
     switch (variant) {
       case "now":
         {
-          const liveStatusL10nId = LIVE_STATUS_L10N_MAP[status_type?.toLowerCase()];
-          if (!liveStatusL10nId) {
+          const liveL10nId = liveStatusL10nId({
+            period,
+            status: matchStatus,
+            home_penalty,
+            away_penalty
+          });
+          // The Now tab's live status footer is only shown in the large widget.
+          if (!liveL10nId || size !== "large") {
             return /*#__PURE__*/external_React_default().createElement(ScorePill, {
               homeScore: displayHomeScore,
               awayScore: displayAwayScore,
+              homePenalty: home_penalty,
+              awayPenalty: away_penalty,
               variant: "now"
             });
           }
@@ -16889,11 +19214,13 @@ function SportsMatchRow({
           }, /*#__PURE__*/external_React_default().createElement(ScorePill, {
             homeScore: displayHomeScore,
             awayScore: displayAwayScore,
+            homePenalty: home_penalty,
+            awayPenalty: away_penalty,
             variant: "now"
           }), /*#__PURE__*/external_React_default().createElement("div", {
             className: "sports-match-live-footer"
           }, /*#__PURE__*/external_React_default().createElement("span", {
-            "data-l10n-id": liveStatusL10nId
+            "data-l10n-id": liveL10nId
           })));
         }
       case "results":
@@ -16903,6 +19230,10 @@ function SportsMatchRow({
           // stale live-state value that leaks into this bucket doesn't render
           // raw API text in the UI.
           const resultsStatusL10nId = RESULTS_STATUS_L10N_MAP[status_type?.toLowerCase()] || "newtab-sports-widget-match-full-time";
+          // The medium widget lacks room for "Full time • Penalties", so for a
+          // penalty shootout it shows "Penalties" alone instead. Large keeps
+          // both; list shows only the status (as in the "view all" view).
+          const mediumPenaltiesOnly = hasPenalties && size === "medium";
           return /*#__PURE__*/external_React_default().createElement("div", {
             className: "sports-match-result"
           }, /*#__PURE__*/external_React_default().createElement(ScorePill, {
@@ -16914,8 +19245,8 @@ function SportsMatchRow({
           }), /*#__PURE__*/external_React_default().createElement("div", {
             className: "sports-match-result-footer"
           }, /*#__PURE__*/external_React_default().createElement("span", {
-            "data-l10n-id": resultsStatusL10nId
-          }), hasPenalties && size !== "list" && /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, /*#__PURE__*/external_React_default().createElement("span", {
+            "data-l10n-id": mediumPenaltiesOnly ? "newtab-sports-widget-match-penalties" : resultsStatusL10nId
+          }), hasPenalties && size === "large" && /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, /*#__PURE__*/external_React_default().createElement("span", {
             "aria-hidden": "true"
           }, "\u2022"), /*#__PURE__*/external_React_default().createElement("span", {
             "data-l10n-id": "newtab-sports-widget-match-penalties"
@@ -17000,10 +19331,12 @@ function SportsMatchRow({
     onKeyDown
   }), /*#__PURE__*/external_React_default().createElement(MatchTeam, {
     team: home_team,
-    isFollowed: isHomeFollowed
+    isFollowed: isHomeFollowed,
+    localizedName: localizedNames?.[home_team?.key]
   }), renderMiddle(), /*#__PURE__*/external_React_default().createElement(MatchTeam, {
     team: away_team,
-    isFollowed: isAwayFollowed
+    isFollowed: isAwayFollowed,
+    localizedName: localizedNames?.[away_team?.key]
   }));
 }
 
@@ -17287,10 +19620,15 @@ function WatchLiveModal({
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-// FIFA team code to ISO 3166-1 alpha-2 region code accepted by
+// Team code to ISO 3166-1 alpha-2 region code accepted by
 // Intl.DisplayNames. Covers the 43 qualified 2026 World Cup teams not
 // in FLUENT_OVERRIDE_KEYS (see useLocalizedTeamNames.jsx). Teams Merino
 // sends that are in neither map fall back to team.name.
+//
+// Production Merino sends a mix of FIFA codes and ISO 3166-1 alpha-3
+// codes (and a couple of non-standard ones like CVI for Cabo Verde),
+// so for teams where the two differ we list both keys mapping to the
+// same alpha-2 — that way the lookup hits whichever the API delivers.
 const TEAM_REGION_CODES = {
   ALG: "DZ",
   ARG: "AR",
@@ -17299,10 +19637,12 @@ const TEAM_REGION_CODES = {
   BEL: "BE",
   BRA: "BR",
   CAN: "CA",
+  CHE: "CH",
   COL: "CO",
   CPV: "CV",
   CRO: "HR",
   CUW: "CW",
+  CVI: "CV",
   CZE: "CZ",
   ECU: "EC",
   EGY: "EG",
@@ -17311,6 +19651,7 @@ const TEAM_REGION_CODES = {
   GER: "DE",
   GHA: "GH",
   HAI: "HT",
+  HRV: "HR",
   IRN: "IR",
   IRQ: "IQ",
   JOR: "JO",
@@ -17320,11 +19661,13 @@ const TEAM_REGION_CODES = {
   MAR: "MA",
   MEX: "MX",
   NED: "NL",
+  NLD: "NL",
   NOR: "NO",
   NZL: "NZ",
   PAN: "PA",
   PAR: "PY",
   POR: "PT",
+  PRT: "PT",
   QAT: "QA",
   RSA: "ZA",
   SEN: "SN",
@@ -17333,6 +19676,7 @@ const TEAM_REGION_CODES = {
   TUN: "TN",
   TUR: "TR",
   URU: "UY",
+  URY: "UY",
   USA: "US",
   UZB: "UZ",
 };
@@ -17345,11 +19689,18 @@ const TEAM_REGION_CODES = {
 
 
 
-// FIFA team codes whose localized names must come from Fluent because
+// Team codes whose localized names must come from Fluent because
 // Intl.DisplayNames cannot produce a usable result: England and Scotland
 // have no ISO 3166-1 code, and Bosnia and Herzegovina / Ivory Coast /
 // DR Congo differ in wording from what UX wants to show.
-const FLUENT_OVERRIDE_KEYS = new Set(["BIH", "CIV", "COD", "ENG", "SCO"]);
+//
+// CDR is the non-standard key the production Merino API uses for
+// DR Congo; it aliases to COD's Fluent string via FLUENT_OVERRIDE_ALIASES
+// so we don't ship a duplicate string.
+const FLUENT_OVERRIDE_KEYS = new Set(["BIH", "CDR", "CIV", "COD", "ENG", "SCO"]);
+const FLUENT_OVERRIDE_ALIASES = {
+  CDR: "COD"
+};
 
 /**
  * Resolves localized country names for `teams`. Returns `null` until
@@ -17370,9 +19721,9 @@ function useLocalizedTeamNames(teams) {
       // The override strings ship as attribute-only Fluent messages
       // (`.label = ...`), so we use formatMessages and read the label
       // attribute rather than formatValues (which would return null).
-      const messages = overrideKeys.length ? await document.l10n.formatMessages(overrideKeys.map(key => ({
-        id: `newtab-sports-widget-team-name-label-${key.toLowerCase()}`
-      }))) : [];
+      const messages = overrideKeys.length && (await document.l10n?.formatMessages?.(overrideKeys.map(key => ({
+        id: `newtab-sports-widget-team-name-label-${(FLUENT_OVERRIDE_ALIASES[key] || key).toLowerCase()}`
+      })))) || [];
       if (cancelled) {
         return;
       }
@@ -17427,15 +19778,16 @@ function useTbdTeamName() {
 // group phase; any other value signals a knockout stage.
 const GROUP_STAGE_LABEL = "Group Stage";
 
-// Map from the literal `match.stage` string Merino sends for each
-// knockout phase to the corresponding Fluent message ID. Expected
-// spellings, not yet observed in production (tournament hasn't reached
-// knockouts at time of writing).
+// Map from the literal `match.stage` string Merino sends for each knockout
+// phase to the corresponding Fluent message ID. The third-place match is sent
+// as "3rd Place"; "Bronze Final" is kept as a defensive alias for the same
+// label.
 const KNOCKOUT_STAGE_L10N_IDS = {
   "Round of 32": "newtab-sports-widget-round-32",
   "Round of 16": "newtab-sports-widget-round-16",
   "Quarter-finals": "newtab-sports-widget-quarter-finals",
   "Semi-finals": "newtab-sports-widget-semi-finals",
+  "3rd Place": "newtab-sports-widget-bronze-finals",
   "Bronze Final": "newtab-sports-widget-bronze-finals",
   Final: "newtab-sports-widget-final",
 };
@@ -17511,14 +19863,14 @@ function groupMatchesBySection(matches) {
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 // Resolves the winning team's `key` for a finished match, or null for a draw.
-// Mirrors the score resolution used in SportsMatchRow: regular + extra time,
-// then a penalty shootout when the aggregate is level.
+// home_score/away_score already include extra-time goals; a penalty shootout
+// decides it when the score is level.
 const getMatchWinnerKey = match => {
   if (!match) {
     return null;
   }
-  const homeScore = (match.home_score || 0) + (match.home_extra || 0);
-  const awayScore = (match.away_score || 0) + (match.away_extra || 0);
+  const homeScore = match.home_score || 0;
+  const awayScore = match.away_score || 0;
   if (homeScore > awayScore) {
     return match.home_team.key;
   }
@@ -17540,6 +19892,194 @@ const getMatchWinnerKey = match => {
   return null;
 };
 
+// Accept both observed names for the third-place match.
+const FINAL_STAGES = new Set(["final"]);
+const BRONZE_FINAL_STAGES = new Set(["3rd place", "bronze final"]);
+
+const isFinalStage = stage => FINAL_STAGES.has(stage?.toLowerCase());
+
+const isBronzeFinalStage = stage =>
+  BRONZE_FINAL_STAGES.has(stage?.toLowerCase());
+
+// "past" is expected; the aliases keep just-ended current-bucket matches safe.
+const FINISHED_STATUS_TYPES = new Set(["past", "final", "ended"]);
+
+const resolveWinnerLoser = match => {
+  const winnerKey = getMatchWinnerKey(match);
+  if (!winnerKey) {
+    return null;
+  }
+  const homeWon = winnerKey === match.home_team.key;
+  return {
+    winner: homeWon ? match.home_team : match.away_team,
+    loser: homeWon ? match.away_team : match.home_team,
+  };
+};
+
+const getTournamentPlacements = matches => {
+  const placements = { champion: null, runnerUp: null, third: null };
+  if (!matches?.length) {
+    return placements;
+  }
+  const finalMatch = matches.find(match => isFinalStage(match?.stage));
+  const finalResult = resolveWinnerLoser(finalMatch);
+  if (finalResult) {
+    placements.champion = { team: finalResult.winner, match: finalMatch };
+    placements.runnerUp = { team: finalResult.loser, match: finalMatch };
+  }
+  const bronzeMatch = matches.find(match => isBronzeFinalStage(match?.stage));
+  const bronzeResult = resolveWinnerLoser(bronzeMatch);
+  if (bronzeResult) {
+    placements.third = { team: bronzeResult.winner, match: bronzeMatch };
+  }
+  return placements;
+};
+
+// Include finished current-bucket matches; the backend may not resync them to
+// `previous` immediately.
+const getFinishedTournamentMatches = (rawMatches = {}) => {
+  const previous = rawMatches?.previous ?? [];
+  const current = rawMatches?.current ?? [];
+  return [
+    ...previous,
+    ...current.filter(match =>
+      FINISHED_STATUS_TYPES.has(match?.status_type?.toLowerCase())
+    ),
+  ];
+};
+
+;// CONCATENATED MODULE: ./content-src/components/Widgets/SportsWidget/SportsResultCelebration.jsx
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+
+
+
+// Alpha-channel WebM mascots (full-widget-frame, fox pre-composited) with a
+// static first-frame poster so kit is in place before playback starts.
+const CHAMPION_MASCOT = "chrome://newtab/content/data/content/assets/kit-champion.webm";
+const CHAMPION_MASCOT_POSTER = "chrome://newtab/content/data/content/assets/kit-champion.png";
+const DEFAULT_MASCOT = "chrome://newtab/content/data/content/assets/kit-default.webm";
+const DEFAULT_MASCOT_POSTER = "chrome://newtab/content/data/content/assets/kit-default.png";
+const SINGLE_PLACEMENT_LABELS = {
+  champion: {
+    large: "newtab-sports-widget-world-cup-champions",
+    medium: "newtab-sports-widget-world-cup-champions-short"
+  },
+  runnerUp: {
+    large: "newtab-sports-widget-runner-up",
+    medium: "newtab-sports-widget-runner-up"
+  },
+  third: {
+    large: "newtab-sports-widget-third-place",
+    medium: "newtab-sports-widget-third-place"
+  }
+};
+const PODIUM_LABELS = {
+  champion: "newtab-sports-widget-champions",
+  runnerUp: "newtab-sports-widget-runner-up",
+  third: "newtab-sports-widget-third-place"
+};
+const ResultTeam = ({
+  team,
+  teamName,
+  labelL10nId,
+  variant
+}) => /*#__PURE__*/external_React_default().createElement("div", {
+  className: `sports-result-team sports-result-team-${variant}`
+}, /*#__PURE__*/external_React_default().createElement("span", {
+  className: "sports-result-flag-wrapper"
+}, /*#__PURE__*/external_React_default().createElement("img", {
+  className: "sports-result-flag",
+  src: team.icon_url,
+  alt: teamName,
+  title: teamName
+})), /*#__PURE__*/external_React_default().createElement("span", {
+  className: "sports-result-text"
+}, /*#__PURE__*/external_React_default().createElement("span", {
+  className: "sports-result-name"
+}, teamName), /*#__PURE__*/external_React_default().createElement("span", {
+  className: "sports-result-placement",
+  "data-l10n-id": labelL10nId
+})));
+const displayName = (team, localizedNames) => localizedNames?.[team.key] ?? team.name;
+const SportsResultCard = ({
+  team,
+  type = "champion",
+  size = "large",
+  finalMatch = null,
+  finalMatchVariant = "upcoming",
+  tbdTeamName = "",
+  localizedNames = null
+}) => {
+  const labels = SINGLE_PLACEMENT_LABELS[type] ?? SINGLE_PLACEMENT_LABELS.champion;
+  return /*#__PURE__*/external_React_default().createElement("div", {
+    className: `sports-result-card sports-result-card-${type} sports-result-card-${size}`
+  }, /*#__PURE__*/external_React_default().createElement("div", {
+    className: "sports-result-surface"
+  }, /*#__PURE__*/external_React_default().createElement(ResultTeam, {
+    team: team,
+    teamName: displayName(team, localizedNames),
+    variant: type,
+    labelL10nId: labels[size] ?? labels.large
+  }), finalMatch ? /*#__PURE__*/external_React_default().createElement("div", {
+    className: "sports-result-final"
+  }, /*#__PURE__*/external_React_default().createElement("p", {
+    className: "sports-result-final-label",
+    "data-l10n-id": "newtab-sports-widget-final"
+  }), /*#__PURE__*/external_React_default().createElement(SportsMatchRow, {
+    match: finalMatch,
+    variant: finalMatchVariant,
+    size: size,
+    tbdTeamName: tbdTeamName
+  })) : null));
+};
+const SportsPodium = ({
+  placements,
+  localizedNames = null
+}) => /*#__PURE__*/external_React_default().createElement("div", {
+  className: "sports-podium"
+}, /*#__PURE__*/external_React_default().createElement("div", {
+  className: "sports-result-surface sports-podium-surface"
+}, /*#__PURE__*/external_React_default().createElement(ResultTeam, {
+  team: placements.champion.team,
+  teamName: displayName(placements.champion.team, localizedNames),
+  variant: "podium-champion",
+  labelL10nId: PODIUM_LABELS.champion
+}), /*#__PURE__*/external_React_default().createElement(ResultTeam, {
+  team: placements.runnerUp.team,
+  teamName: displayName(placements.runnerUp.team, localizedNames),
+  variant: "podium-runner-up",
+  labelL10nId: PODIUM_LABELS.runnerUp
+}), /*#__PURE__*/external_React_default().createElement(ResultTeam, {
+  team: placements.third.team,
+  teamName: displayName(placements.third.team, localizedNames),
+  variant: "podium-third",
+  labelL10nId: PODIUM_LABELS.third
+})));
+const SportsResultMascot = ({
+  animationId = 0,
+  view
+}) => {
+  const isChampion = view === "champion";
+  const src = isChampion ? CHAMPION_MASCOT : DEFAULT_MASCOT;
+  const poster = isChampion ? CHAMPION_MASCOT_POSTER : DEFAULT_MASCOT_POSTER;
+  // Remount per celebration (key) so playback restarts from the first frame.
+  return /*#__PURE__*/external_React_default().createElement("video", {
+    key: animationId,
+    className: `sports-result-mascot sports-result-mascot-${view}`,
+    src: src,
+    poster: poster,
+    autoPlay: true,
+    loop: true,
+    muted: true,
+    playsInline: true,
+    preload: "auto",
+    "aria-hidden": "true",
+    tabIndex: -1
+  });
+};
 ;// CONCATENATED MODULE: ./content-src/components/Widgets/SportsWidget/SportsWidget.jsx
 function SportsWidget_extends() { return SportsWidget_extends = Object.assign ? Object.assign.bind() : function (n) { for (var e = 1; e < arguments.length; e++) { var t = arguments[e]; for (var r in t) ({}).hasOwnProperty.call(t, r) && (n[r] = t[r]); } return n; }, SportsWidget_extends.apply(null, arguments); }
 /* This Source Code Form is subject to the terms of the Mozilla Public
@@ -17547,6 +20087,8 @@ function SportsWidget_extends() { return SportsWidget_extends = Object.assign ? 
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 // eslint-disable-next-line no-unused-vars
+
+
 
 
 
@@ -17573,6 +20115,7 @@ const MATCHES_TABS = {
   UPCOMING: "upcoming"
 };
 const SPORTS_CELEBRATION_ILLUSTRATION = "chrome://newtab/content/data/content/assets/firefox-motion-head-pop-up-no-bg.svg";
+const SPORTS_RESULT_CONFETTI_COLORS = ["var(--color-orange-30)", "var(--color-pink-30)", "var(--color-purple-30)", "var(--color-yellow-30)", "var(--color-green-30)", "var(--color-cyan-30)"];
 function getVisibleMatchesTabs(hasLiveGames, hasPreviousResults) {
   return Object.values(MATCHES_TABS)
   // Only show the Now tab when there are live games.
@@ -17664,6 +20207,18 @@ function findCelebrationMatch(matches, celebrations, windowMs) {
     }
   }
   return best;
+}
+
+// Live matches keep priority because the result view hides the tab bar.
+function shouldShowResultView({
+  celebrationsEnabled,
+  resultViewReady,
+  hasLiveGames,
+  isMatchesState,
+  isResultsTab,
+  showResultsList
+}) {
+  return celebrationsEnabled && resultViewReady && !hasLiveGames && isMatchesState && isResultsTab && !showResultsList;
 }
 
 // Moves the match with `id` to the front of `matches` (used to surface the
@@ -17759,11 +20314,18 @@ function SportsWidget_SportsWidget({
   // WIDGETS_SPORTS_LIVE_VISIBLE.
   const liveEnabled = prefs[PREF_SPORTS_WIDGET_LIVE_ENABLED] || prefs.trainhopConfig?.widgets?.sportsWidgetLiveEnabled || prefs.trainhopConfig?.sports?.liveEnabled;
   const widgetsMayBeMaximized = prefs["widgets.system.maximized"];
+  const widgetsMaximized = prefs["widgets.maximized"];
   // /live currently serves mock data pre-kickoff, so ignore its contents
   // until the kickoff timestamp. Drop this guard once the backend returns
   // empty pre-kickoff.
   const liveDataTrustable = Date.now() >= WORLD_CUP_KICKOFF_MS || prefs[PREF_FORCE_LIVE_DATA_TRUSTABLE];
   const hasLiveGames = liveDataTrustable && sportsWidgetData?.data?.live?.length > 0;
+  // The watch-links endpoint only lists broadcasters for supported countries.
+  // The backend hoists the user's own country into `your_region`, so a
+  // non-empty `your_region` means the user's region is supported and the
+  // "Watch live" entry point should be shown; an empty one (e.g. Turkey) hides
+  // it.
+  const canWatchLive = sportsWidgetData?.watchLive?.data?.your_region?.length > 0;
   const hasPreviousResults = sportsWidgetData?.data?.matches?.previous?.length > 0;
   // Upcoming matches alone don't mean the tournament has started — the backend
   // surfaces them within a +/-21 day window around kickoff, so they appear
@@ -17780,11 +20342,17 @@ function SportsWidget_SportsWidget({
   const rawLive = liveDataTrustable ? sportsWidgetData?.data?.live : null;
   const selectedTeams = (0,external_React_namespaceObject.useMemo)(() => rawSelectedTeams || [], [rawSelectedTeams]);
   const teams = (0,external_React_namespaceObject.useMemo)(() => rawTeams ?? [], [rawTeams]);
+  const localizedNames = useLocalizedTeamNames(teams);
   const {
     matchesTab
   } = sportsWidgetData;
   const hasUserSelectedTab = (0,external_React_namespaceObject.useRef)(false);
-  const activeTab = hasLiveGames && !hasUserSelectedTab.current ? MATCHES_TABS.NOW : matchesTab;
+  // When the Now tab disappears (live games ended), the persisted `matchesTab`
+  // may still be "now". That would hide every panel and leave the widget
+  // blank with no tab visibly selected. Fall back to "Upcoming" so the next
+  // matches show by default.
+  const resolvedMatchesTab = matchesTab === MATCHES_TABS.NOW && !hasLiveGames ? MATCHES_TABS.UPCOMING : matchesTab;
+  const activeTab = hasLiveGames && !hasUserSelectedTab.current ? MATCHES_TABS.NOW : resolvedMatchesTab;
 
   // Defensive clamp on the persisted live-pager index. The feed re-clamps
   // after every fetch, but the restored cached index may briefly exceed the
@@ -17830,6 +20398,12 @@ function SportsWidget_SportsWidget({
   } = sportsWidgetData;
   const celebrationWindowMs = prefs.trainhopConfig?.sportsCelebrations?.windowMs ?? prefs.trainhopConfig?.widgets?.sportsWidgetCelebrationsWindowMs ?? prefs.trainhopConfig?.sports?.celebrationsWindowMs ?? prefs[PREF_SPORTS_CELEBRATIONS_WINDOW_MS] ?? DEFAULT_CELEBRATION_WINDOW_MS;
   const celebrationMatch = (0,external_React_namespaceObject.useMemo)(() => findCelebrationMatch([...(rawMatches?.previous ?? []), ...(rawMatches?.current ?? [])], celebrations, celebrationWindowMs), [rawMatches, celebrations, celebrationWindowMs]);
+  const placements = (0,external_React_namespaceObject.useMemo)(() => getTournamentPlacements(getFinishedTournamentMatches(rawMatches)), [rawMatches]);
+  const tournamentDecided = !!placements.champion;
+  const finalMatch = (0,external_React_namespaceObject.useMemo)(() => {
+    const all = [...(rawMatches?.next ?? []), ...(rawMatches?.current ?? []), ...(rawMatches?.previous ?? [])];
+    return all.find(match => isFinalStage(match?.stage)) ?? null;
+  }, [rawMatches]);
 
   // Bubble followed teams to the front for the highlight view and list view
   // when the followed-only toggle is on; with it off, matches stay chronological.
@@ -17857,6 +20431,16 @@ function SportsWidget_SportsWidget({
   // can force the widget into the large size while the list view is open.
   const [showResultsList, setShowResultsList] = (0,external_React_namespaceObject.useState)(false);
   const [showUpcomingList, setShowUpcomingList] = (0,external_React_namespaceObject.useState)(false);
+
+  // Close any open "View All" when the user minimizes the widgets section,
+  // so the Sports widget size also changes from Large to Medium. The Follow
+  // teams flow stays open — closing it would discard in-progress selections.
+  (0,external_React_namespaceObject.useEffect)(() => {
+    if (!widgetsMaximized) {
+      setShowResultsList(false);
+      setShowUpcomingList(false);
+    }
+  }, [widgetsMaximized]);
 
   // Expand the widget to the large size when the user opens the match list
   // view ("View all") on either the Results or Upcoming tab, and restore the
@@ -17934,6 +20518,13 @@ function SportsWidget_SportsWidget({
     triggerCelebration
   } = useWidgetCelebration(celebrationRef);
   const [celebrationColors, setCelebrationColors] = (0,external_React_namespaceObject.useState)(null);
+  const {
+    celebrationFrame: resultFrame,
+    celebrationId: resultCelebrationId,
+    completeCelebration: completeResultCelebration,
+    isCelebrating: isResultCelebrating,
+    triggerCelebration: triggerResultCelebration
+  } = useWidgetCelebration(celebrationRef);
   // Seam consumed by the detection layer (Patch 2): a followed-team win passes
   // that team's colors; any other ended match passes none (generic). Celebrations
   // are off by default and opt-in via the pref OR trainhopConfig, so they ship
@@ -17978,8 +20569,6 @@ function SportsWidget_SportsWidget({
   // the element as intersecting.)
   const [isWidgetVisible, setIsWidgetVisible] = (0,external_React_namespaceObject.useState)(false);
   (0,external_React_namespaceObject.useEffect)(() => {
-    // Only observe when celebrations are enabled — there's nothing to gate
-    // otherwise, and it avoids an idle observer on every sports widget.
     if (!celebrationsEnabled || !liveEl) {
       return undefined;
     }
@@ -17995,6 +20584,10 @@ function SportsWidget_SportsWidget({
     }
     const match = celebrationMatch;
     if (!match || celebratedRef.current.has(match.global_event_id)) {
+      return;
+    }
+    // The result view handles Final and Bronze Final celebrations.
+    if (isFinalStage(match.stage) || isBronzeFinalStage(match.stage)) {
       return;
     }
     const id = match.global_event_id;
@@ -18033,6 +20626,42 @@ function SportsWidget_SportsWidget({
       celebrate("generic");
     }
   }, [celebrationsEnabled, isPageVisible, isWidgetVisible, widgetState, activeTab, showResultsList, celebrationMatch, selectedTeams, teamColorsByKey, celebrate, dispatch]);
+  const resultViewReady = tournamentDecided || !!placements.third;
+  let resultTriggerId = null;
+  if (tournamentDecided) {
+    const {
+      match,
+      team
+    } = placements.champion;
+    resultTriggerId = `final:${match.global_event_id}:${team.key}`;
+  } else if (placements.third) {
+    const {
+      match,
+      team
+    } = placements.third;
+    resultTriggerId = `third:${match.global_event_id}:${team.key}`;
+  }
+  const showResultView = shouldShowResultView({
+    celebrationsEnabled,
+    resultViewReady,
+    hasLiveGames,
+    isMatchesState: widgetState === WIDGET_STATES.MATCHES,
+    isResultsTab: activeTab === MATCHES_TABS.RESULTS,
+    showResultsList
+  });
+  // The result mascot is an animated WebP that can't be paused, so don't render
+  // it for reduced-motion users (the confetti/fireworks overlay is suppressed
+  // the same way in useWidgetCelebration). The static result card still shows.
+  const prefersReducedMotion = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+  // Visibility-gated so an off-screen widget can't spend the one-shot animation.
+  const resultCelebratedRef = (0,external_React_namespaceObject.useRef)(null);
+  (0,external_React_namespaceObject.useEffect)(() => {
+    if (!showResultView || !resultTriggerId || !isPageVisible || !isWidgetVisible || resultCelebratedRef.current === resultTriggerId) {
+      return;
+    }
+    resultCelebratedRef.current = resultTriggerId;
+    triggerResultCelebration();
+  }, [showResultView, resultTriggerId, isPageVisible, isWidgetVisible, triggerResultCelebration]);
 
   // Live polling visibility gate. Separate from the one-shot impression
   // observer above (which unobserves after the first intersect) — this one
@@ -18170,26 +20799,6 @@ function SportsWidget_SportsWidget({
     });
     handleInteraction();
   }
-  function handleSportsWidgetHide() {
-    (0,external_ReactRedux_namespaceObject.batch)(() => {
-      dispatch(actionCreators.OnlyToMain({
-        type: actionTypes.SET_PREF,
-        data: {
-          name: "widgets.sportsWidget.enabled",
-          value: false
-        }
-      }));
-      dispatch(actionCreators.OnlyToMain({
-        type: actionTypes.WIDGETS_ENABLED,
-        data: {
-          widget_name: "sports",
-          widget_source: "context_menu",
-          enabled: false,
-          widget_size: widgetSize
-        }
-      }));
-    });
-  }
   const handleChangeSize = (0,external_React_namespaceObject.useCallback)(size => {
     (0,external_ReactRedux_namespaceObject.batch)(() => {
       dispatch(actionCreators.OnlyToMain({
@@ -18211,7 +20820,6 @@ function SportsWidget_SportsWidget({
       }));
     });
   }, [dispatch]);
-  const sizeSubmenuRef = useSizeSubmenu(handleChangeSize);
   function handleViewMatches(widgetSource) {
     (0,external_ReactRedux_namespaceObject.batch)(() => {
       dispatch(actionCreators.OnlyToMain({
@@ -18231,24 +20839,15 @@ function SportsWidget_SportsWidget({
     handleInteraction();
   }
   function handleLearnMore() {
-    (0,external_ReactRedux_namespaceObject.batch)(() => {
-      dispatch(actionCreators.OnlyToMain({
-        type: actionTypes.OPEN_LINK,
-        data: {
-          url: "https://support.mozilla.org/kb/firefox-new-tab-widgets"
-        }
-      }));
-      const telemetryData = {
+    dispatch(actionCreators.OnlyToMain({
+      type: actionTypes.WIDGETS_USER_EVENT,
+      data: {
         widget_name: "sports",
         widget_source: "context_menu",
         user_action: SportsWidget_USER_ACTION_TYPES.LEARN_MORE,
         widget_size: widgetSize
-      };
-      dispatch(actionCreators.OnlyToMain({
-        type: actionTypes.WIDGETS_USER_EVENT,
-        data: telemetryData
-      }));
-    });
+      }
+    }));
     handleInteraction();
   }
 
@@ -18301,7 +20900,8 @@ function SportsWidget_SportsWidget({
         data: tab
       }));
     });
-  }, [dispatch, widgetSize, activeTab]);
+    handleInteraction();
+  }, [dispatch, widgetSize, activeTab, handleInteraction]);
 
   // @nova-cleanup(remove-gate): Remove this guard and PREF_NOVA_ENABLED after Nova ships
   if (!prefs[SportsWidget_PREF_NOVA_ENABLED]) {
@@ -18323,8 +20923,61 @@ function SportsWidget_SportsWidget({
       "--sports-celebration-border-gradient": celebrationBorderGradient
     })
   };
+
+  // Result-view selection:
+  //  - Interim (3rd Place decided, Final not yet played): the third-place card,
+  //    shown to everyone.
+  //  - Final decided: a follower of the runner-up team gets the full podium
+  //    (their team's moment); everyone else gets the champion card. The podium
+  //    only fits the large widget, so it falls back to the champion card at
+  //    medium. `selectedTeams` (not the eliminated-filtered set) is used so the
+  //    runner-up — eliminated by losing the Final — still counts as followed.
+  const pickResultView = () => {
+    if (!placements.champion) {
+      return placements.third ? "third" : null;
+    }
+    const followsRunnerUp = !!placements.runnerUp && selectedTeams.includes(placements.runnerUp.team.key);
+    if (followsRunnerUp && placements.third && displaySize === "large") {
+      return "podium";
+    }
+    return "champion";
+  };
+  const resultView = showResultView ? pickResultView() : null;
+  // Confetti/fireworks take the celebrated team's colors: the third-place team
+  // (interim), the runner-up (their podium), otherwise the champion.
+  let resultHeroTeam = placements.champion?.team;
+  if (resultView === "third") {
+    resultHeroTeam = placements.third?.team;
+  } else if (resultView === "podium") {
+    resultHeroTeam = placements.runnerUp?.team;
+  }
+  const resultConfettiColors = resultHeroTeam && teamColorsByKey.get(resultHeroTeam.key) || SPORTS_RESULT_CONFETTI_COLORS;
+  let resultBody = null;
+  if (resultView === "podium") {
+    resultBody = /*#__PURE__*/external_React_default().createElement(SportsPodium, {
+      placements: placements,
+      localizedNames: localizedNames
+    });
+  } else if (resultView === "champion" && placements.champion) {
+    resultBody = /*#__PURE__*/external_React_default().createElement(SportsResultCard, {
+      team: placements.champion.team,
+      type: "champion",
+      size: displaySize,
+      localizedNames: localizedNames
+    });
+  } else if (resultView === "third" && placements.third) {
+    resultBody = /*#__PURE__*/external_React_default().createElement(SportsResultCard, {
+      team: placements.third.team,
+      type: "third",
+      size: displaySize,
+      finalMatch: displaySize === "large" ? finalMatch : null,
+      finalMatchVariant: "upcoming",
+      tbdTeamName: tbdTeamName,
+      localizedNames: localizedNames
+    });
+  }
   return /*#__PURE__*/external_React_default().createElement("article", SportsWidget_extends({
-    className: `sports widget col-4 ${displaySize}-widget ${widgetState}${followedGradient ? " is-followed-highlight" : ""}${isCelebrating ? " is-celebrating" : ""}${isFollowedCelebration ? " is-followed-celebration" : ""}`,
+    className: `sports widget col-4 ${displaySize}-widget ${widgetState}${followedGradient ? " is-followed-highlight" : ""}${isCelebrating ? " is-celebrating" : ""}${isFollowedCelebration ? " is-followed-celebration" : ""}${resultBody ? " is-result-view" : ""}`,
     style: widgetStyle,
     ref: el => {
       widgetRef.current = [el];
@@ -18349,6 +21002,18 @@ function SportsWidget_SportsWidget({
     confettiShape: "soccer",
     illustrationSrc: SPORTS_CELEBRATION_ILLUSTRATION,
     onComplete: completeCelebration
+  }) : null, isResultCelebrating && resultFrame ? /*#__PURE__*/external_React_default().createElement(WidgetCelebration, {
+    classNamePrefix: "sports-celebration",
+    celebrationFrame: resultFrame,
+    celebrationId: resultCelebrationId,
+    confettiColors: resultConfettiColors,
+    confettiShape: "soccer",
+    confettiCount: 84,
+    fireworkBursts: 10,
+    onComplete: completeResultCelebration
+  }) : null, resultBody && resultView && !prefersReducedMotion ? /*#__PURE__*/external_React_default().createElement(SportsResultMascot, {
+    view: resultView,
+    animationId: resultCelebrationId
   }) : null, widgetState === WIDGET_STATES.INTRO && /*#__PURE__*/external_React_default().createElement("video", {
     ref: introVideoRef,
     className: "sports-intro-video",
@@ -18379,7 +21044,7 @@ function SportsWidget_SportsWidget({
       visibility: tournamentStarted ? "hidden" : "visible"
     },
     "aria-hidden": tournamentStarted
-  }), widgetState === WIDGET_STATES.MATCHES && /*#__PURE__*/external_React_default().createElement("div", {
+  }), widgetState === WIDGET_STATES.MATCHES && !resultBody && /*#__PURE__*/external_React_default().createElement("div", {
     className: "sports-matches-tabs",
     role: "tablist"
   }, getVisibleMatchesTabs(hasLiveGames, hasPreviousResults).map(({
@@ -18436,36 +21101,29 @@ function SportsWidget_SportsWidget({
     "data-l10n-id": "newtab-sports-widget-menu-view-results",
     onClick: handleViewResults,
     disabled: !hasPreviousResults
-  }), widgetsMayBeMaximized && /*#__PURE__*/external_React_default().createElement("panel-item", {
-    submenu: "sports-size-submenu"
-  }, /*#__PURE__*/external_React_default().createElement("span", {
-    "data-l10n-id": "newtab-widget-menu-change-size"
-  }), /*#__PURE__*/external_React_default().createElement("panel-list", {
-    ref: sizeSubmenuRef,
-    slot: "submenu",
-    id: "sports-size-submenu"
-  }, ["medium", "large"].map(size => /*#__PURE__*/external_React_default().createElement("panel-item", {
-    key: size,
-    type: "checkbox",
-    checked: widgetSize === size || undefined,
-    "data-size": size,
-    "data-l10n-id": `newtab-widget-size-${size}`
-  })))), /*#__PURE__*/external_React_default().createElement(MoveSubmenu, {
+  }), /*#__PURE__*/external_React_default().createElement(WidgetMenuFooter, {
+    dispatch: dispatch,
     widgetId: "sportsWidget",
-    widgetEnabledMap: widgetEnabledMap
-  }), /*#__PURE__*/external_React_default().createElement("panel-item", {
-    "data-l10n-id": "newtab-widget-menu-hide",
-    onClick: handleSportsWidgetHide
-  }), /*#__PURE__*/external_React_default().createElement("panel-item", {
-    "data-l10n-id": "newtab-sports-widget-menu-learn-more",
-    onClick: handleLearnMore
+    widgetEnabledMap: widgetEnabledMap,
+    widgetName: "sports",
+    enabledPref: "widgets.sportsWidget.enabled",
+    widgetSize: widgetSize,
+    learnMoreL10nId: "newtab-sports-widget-menu-learn-more",
+    onLearnMore: handleLearnMore,
+    sizeSubmenu: widgetsMayBeMaximized ? /*#__PURE__*/external_React_default().createElement(SizeSubmenu, {
+      submenuId: "sports-size-submenu",
+      sizes: ["medium", "large"],
+      checkedSize: widgetSize,
+      onChangeSize: handleChangeSize
+    }) : null
   })))), /*#__PURE__*/external_React_default().createElement("div", {
     className: "sports-body"
   }, widgetState === WIDGET_STATES.FOLLOW_TEAMS && /*#__PURE__*/external_React_default().createElement(SportsWidgetFollowTeams, {
     teams: teams,
     initialSelectedTeams: selectedTeams,
-    onSave: handleSaveSelection
-  }), widgetState === WIDGET_STATES.MATCHES && /*#__PURE__*/external_React_default().createElement(SportsMatchesView, {
+    onSave: handleSaveSelection,
+    localizedNames: localizedNames
+  }), widgetState === WIDGET_STATES.MATCHES && resultBody, widgetState === WIDGET_STATES.MATCHES && !resultBody && /*#__PURE__*/external_React_default().createElement(SportsMatchesView, {
     dispatch: dispatch,
     matchesTab: activeTab,
     hasLiveGames: hasLiveGames,
@@ -18480,11 +21138,14 @@ function SportsWidget_SportsWidget({
     handleInteraction: handleInteraction,
     selectedTeamsSet: selectedTeamsSet,
     tbdTeamName: tbdTeamName,
+    localizedNames: localizedNames,
     followedOnly: sportsWidgetData.followedOnly,
     showResultsList: showResultsList,
     setShowResultsList: setShowResultsList,
     showUpcomingList: showUpcomingList,
     setShowUpcomingList: setShowUpcomingList,
+    loadMore: sportsWidgetData.loadMore,
+    canWatchLive: canWatchLive,
     onWatchClick: () => setWatchLiveOpen(true)
   }), widgetState === WIDGET_STATES.KEY_DATES && /*#__PURE__*/external_React_default().createElement(SportsWidgetKeyDates, {
     handleViewMatches: handleViewMatches
@@ -18513,11 +21174,11 @@ function SportsWidget_SportsWidget({
 function SportsWidgetFollowTeams({
   teams,
   initialSelectedTeams,
-  onSave
+  onSave,
+  localizedNames
 }) {
   const [selectedTeams, setSelectedTeams] = (0,external_React_namespaceObject.useState)(initialSelectedTeams);
   const [searchQuery, setSearchQuery] = (0,external_React_namespaceObject.useState)("");
-  const localizedNames = useLocalizedTeamNames(teams);
   // Eliminated teams stay in the list (shown disabled with an "(eliminated)"
   // badge) but don't count toward the 3-team cap and aren't persisted on save
   // — otherwise the user could be stuck following a team they can no longer
@@ -18625,6 +21286,49 @@ function SportsSectionLabel({
     "data-l10n-id": "newtab-sports-widget-live"
   })));
 }
+
+// Mounts an IntersectionObserver on a bottom-of-list sentinel element.
+// When the sentinel scrolls into the scrollable `.sports-body` ancestor
+// (or within 200px of doing so), the hook dispatches
+// WIDGETS_SPORTS_FETCH_MORE_MATCHES with the given `direction`. The
+// observer is torn down when the list collapses, when load-more is
+// exhausted, or when the sentinel element unmounts.
+//
+// - `active`: whether the list this sentinel belongs to is expanded
+// - `loading`: current in-flight flag for this direction
+// - `exhausted`: end-of-data flag for this direction
+function useLoadMoreSentinel({
+  direction,
+  sentinelRef,
+  active,
+  loading,
+  exhausted,
+  dispatch
+}) {
+  (0,external_React_namespaceObject.useEffect)(() => {
+    if (!active || exhausted || !sentinelRef.current) {
+      return undefined;
+    }
+    const sentinel = sentinelRef.current;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting && !loading && !exhausted) {
+        dispatch(actionCreators.OnlyToMain({
+          type: actionTypes.WIDGETS_SPORTS_FETCH_MORE_MATCHES,
+          data: {
+            direction
+          }
+        }));
+      }
+    }, {
+      root: sentinel.closest(".sports-body"),
+      // Fire the fetch when the sentinel is within 200px of being
+      // visible, not only once it's actually on screen.
+      rootMargin: "200px 0px"
+    });
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [dispatch, direction, sentinelRef, active, loading, exhausted]);
+}
 function SportsMatchesView({
   dispatch,
   matchesTab,
@@ -18646,15 +21350,30 @@ function SportsMatchesView({
   handleInteraction,
   selectedTeamsSet,
   tbdTeamName,
+  localizedNames,
   followedOnly,
   showResultsList,
   setShowResultsList,
   showUpcomingList,
   setShowUpcomingList,
+  loadMore,
+  canWatchLive,
   onWatchClick
 }) {
   const resultsPanelRef = (0,external_React_namespaceObject.useRef)(null);
   const upcomingPanelRef = (0,external_React_namespaceObject.useRef)(null);
+  // Refs to 1px-tall invisible divs rendered at the end of the upcoming /
+  // results lists. IntersectionObserver can only watch real DOM elements,
+  // so we need a concrete element at the bottom of each list to detect
+  // "user scrolled to the end". When a sentinel scrolls into view, the
+  // observer below dispatches WIDGETS_SPORTS_FETCH_MORE_MATCHES for the
+  // corresponding direction.
+  const upcomingSentinelRef = (0,external_React_namespaceObject.useRef)(null);
+  const resultsSentinelRef = (0,external_React_namespaceObject.useRef)(null);
+  const upcomingLoadMoreLoading = !!loadMore?.upcoming?.loading;
+  const upcomingLoadMoreExhausted = !!loadMore?.upcoming?.exhausted;
+  const resultsLoadMoreLoading = !!loadMore?.results?.loading;
+  const resultsLoadMoreExhausted = !!loadMore?.results?.exhausted;
   const hasFollowedTeams = selectedTeamsSet.size > 0;
   // Read the persisted per-tab toggle state from redux. Defaults to true so
   // users with followed teams see the filtered list right away.
@@ -18705,6 +21424,27 @@ function SportsMatchesView({
       upcomingPanelRef.current?.querySelector(".sports-match-row")?.focus();
     }
   }, [showUpcomingList]);
+
+  // Hook up the IntersectionObserver-driven load-more for each list. The
+  // hook dispatches WIDGETS_SPORTS_FETCH_MORE_MATCHES with the matching
+  // direction when its sentinel scrolls into view; it only runs while the
+  // list is expanded and not yet exhausted.
+  useLoadMoreSentinel({
+    direction: "upcoming",
+    sentinelRef: upcomingSentinelRef,
+    active: showUpcomingList,
+    loading: upcomingLoadMoreLoading,
+    exhausted: upcomingLoadMoreExhausted,
+    dispatch
+  });
+  useLoadMoreSentinel({
+    direction: "results",
+    sentinelRef: resultsSentinelRef,
+    active: showResultsList,
+    loading: resultsLoadMoreLoading,
+    exhausted: resultsLoadMoreExhausted,
+    dispatch
+  });
 
   // Tracks whether the live-refresh button is in its post-click cooldown
   // window.
@@ -18808,8 +21548,18 @@ function SportsMatchesView({
     size: "list",
     handleInteraction: handleInteraction,
     followedTeams: selectedTeamsSet,
-    tbdTeamName: tbdTeamName
-  })))))))) : previous[0] && /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, size === "large" && /*#__PURE__*/external_React_default().createElement(SportsSectionLabel, {
+    tbdTeamName: tbdTeamName,
+    localizedNames: localizedNames
+  })))))), resultsLoadMoreLoading && /*#__PURE__*/external_React_default().createElement("div", {
+    className: "sports-results-loading-more",
+    role: "status",
+    "aria-live": "polite",
+    "data-l10n-id": "newtab-sports-widget-loading-more"
+  }), !resultsLoadMoreExhausted && /*#__PURE__*/external_React_default().createElement("div", {
+    ref: resultsSentinelRef,
+    className: "sports-results-load-more-sentinel",
+    "aria-hidden": "true"
+  }))) : previous[0] && /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, size === "large" && /*#__PURE__*/external_React_default().createElement(SportsSectionLabel, {
     match: previous[0]
   }), /*#__PURE__*/external_React_default().createElement("div", {
     className: "match-highlight-view"
@@ -18819,7 +21569,8 @@ function SportsMatchesView({
     size: size,
     handleInteraction: handleInteraction,
     followedTeams: selectedTeamsSet,
-    tbdTeamName: tbdTeamName
+    tbdTeamName: tbdTeamName,
+    localizedNames: localizedNames
   }))), !!previous.length && /*#__PURE__*/external_React_default().createElement("moz-button", {
     className: "sports-view-all",
     type: "secondary",
@@ -18849,8 +21600,9 @@ function SportsMatchesView({
     size: size,
     handleInteraction: handleInteraction,
     followedTeams: selectedTeamsSet,
-    tbdTeamName: tbdTeamName
-  })), /*#__PURE__*/external_React_default().createElement("moz-button", {
+    tbdTeamName: tbdTeamName,
+    localizedNames: localizedNames
+  })), canWatchLive && /*#__PURE__*/external_React_default().createElement("moz-button", {
     className: "sports-watch-live-button",
     type: size === "medium" ? "icon" : "default",
     size: size === "medium" ? "small" : undefined,
@@ -18893,8 +21645,18 @@ function SportsMatchesView({
     size: "list",
     handleInteraction: handleInteraction,
     followedTeams: selectedTeamsSet,
-    tbdTeamName: tbdTeamName
-  })))))))) : /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, next[0] && /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, size === "large" && /*#__PURE__*/external_React_default().createElement(SportsSectionLabel, {
+    tbdTeamName: tbdTeamName,
+    localizedNames: localizedNames
+  })))))), upcomingLoadMoreLoading && /*#__PURE__*/external_React_default().createElement("div", {
+    className: "sports-upcoming-loading-more",
+    role: "status",
+    "aria-live": "polite",
+    "data-l10n-id": "newtab-sports-widget-loading-more"
+  }), !upcomingLoadMoreExhausted && /*#__PURE__*/external_React_default().createElement("div", {
+    ref: upcomingSentinelRef,
+    className: "sports-upcoming-load-more-sentinel",
+    "aria-hidden": "true"
+  }))) : /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, next[0] && /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, size === "large" && /*#__PURE__*/external_React_default().createElement(SportsSectionLabel, {
     match: next[0]
   }), /*#__PURE__*/external_React_default().createElement("div", {
     className: "match-highlight-view"
@@ -18904,7 +21666,8 @@ function SportsMatchesView({
     size: size,
     handleInteraction: handleInteraction,
     followedTeams: selectedTeamsSet,
-    tbdTeamName: tbdTeamName
+    tbdTeamName: tbdTeamName,
+    localizedNames: localizedNames
   }))), !next[0] && /*#__PURE__*/external_React_default().createElement("div", {
     className: "match-highlight-view"
   }, /*#__PURE__*/external_React_default().createElement(UpcomingMatchPlaceholder, {
@@ -18917,32 +21680,36 @@ function SportsMatchesView({
     onClick: () => setShowUpcomingList(v => !v)
   })));
 }
+
+// Full ISO timestamps with the host (ET) offset so DATETIME projects each
+// kickoff onto the viewer's local calendar day. Bounds are the first and
+// last match kickoffs of each stage, sourced from FIFA's 2026 fixtures.
 const keyDatesList = [{
   stageL10nId: "newtab-sports-widget-group-stage",
-  start: "2026-06-11",
-  end: "2026-06-27"
+  start: "2026-06-11T15:00:00-04:00",
+  end: "2026-06-27T22:00:00-04:00"
 }, {
   stageL10nId: "newtab-sports-widget-round-32",
-  start: "2026-06-28",
-  end: "2026-07-03"
+  start: "2026-06-28T15:00:00-04:00",
+  end: "2026-07-03T21:30:00-04:00"
 }, {
   stageL10nId: "newtab-sports-widget-round-16",
-  start: "2026-07-04",
-  end: "2026-07-07"
+  start: "2026-07-04T13:00:00-04:00",
+  end: "2026-07-07T16:00:00-04:00"
 }, {
   stageL10nId: "newtab-sports-widget-quarter-finals",
-  start: "2026-07-09",
-  end: "2026-07-11"
+  start: "2026-07-09T16:00:00-04:00",
+  end: "2026-07-11T21:00:00-04:00"
 }, {
   stageL10nId: "newtab-sports-widget-semi-finals",
-  start: "2026-07-14",
-  end: "2026-07-15"
+  start: "2026-07-14T15:00:00-04:00",
+  end: "2026-07-15T15:00:00-04:00"
 }, {
   stageL10nId: "newtab-sports-widget-bronze-finals",
-  date: "2026-07-18"
+  date: "2026-07-18T17:00:00-04:00"
 }, {
   stageL10nId: "newtab-sports-widget-final",
-  date: "2026-07-19"
+  date: "2026-07-19T15:00:00-04:00"
 }];
 function SportsWidgetKeyDates({
   handleViewMatches
@@ -19774,43 +22541,54 @@ function EditClocksPanel({
     onClick: onShowAddClock
   })), /*#__PURE__*/external_React_default().createElement("ul", {
     className: "clocks-edit-list"
-  }, clockZones.map((clock, i) => /*#__PURE__*/external_React_default().createElement("li", {
-    className: "clocks-edit-item",
-    key: `${clock.timeZone}-${i}`,
-    tabIndex: 0
-  }, /*#__PURE__*/external_React_default().createElement("div", {
-    className: "clocks-edit-top-row"
-  }, /*#__PURE__*/external_React_default().createElement("span", {
-    className: "clocks-edit-city"
-  }, clock.city || getCityFromTimeZone(clock.timeZone)), /*#__PURE__*/external_React_default().createElement("div", {
-    className: "clocks-edit-item-actions"
-  }, /*#__PURE__*/external_React_default().createElement("moz-button", {
-    className: "clocks-edit-item-button clocks-edit-item-edit-button",
-    type: "icon ghost",
-    size: "small",
-    iconSrc: "chrome://global/skin/icons/edit-outline.svg",
-    "data-l10n-id": "newtab-clock-widget-button-edit-clock",
-    onClick: () => onEditClock(i)
-  }), clockZones.length > 1 && /*#__PURE__*/external_React_default().createElement("moz-button", {
-    className: "clocks-edit-item-button clocks-edit-item-remove-button",
-    type: "icon ghost",
-    size: "small",
-    iconSrc: "chrome://global/skin/icons/delete.svg",
-    "data-l10n-id": "newtab-clock-widget-button-remove-clock",
-    onClick: () => onRemoveClock(i)
-  }))), /*#__PURE__*/external_React_default().createElement("span", {
-    "aria-hidden": !clock.label,
-    className: "clocks-edit-subtitle",
-    "data-l10n-id": clock.label ? "newtab-clock-widget-label-nickname-with-value" : undefined,
-    "data-l10n-args": clock.label ? JSON.stringify({
-      nickname: clock.label
-    }) : undefined
-  }, clock.label ? null : " ")))));
+  }, clockZones.map((clock, i) => {
+    const city = clock.city || getCityFromTimeZone(clock.timeZone);
+    return /*#__PURE__*/external_React_default().createElement("li", {
+      className: "clocks-edit-item",
+      key: `${clock.timeZone}-${i}`,
+      tabIndex: 0,
+      "data-l10n-id": clock.label ? "newtab-clock-widget-edit-item-with-nickname" : "newtab-clock-widget-edit-item",
+      "data-l10n-args": JSON.stringify(clock.label ? {
+        city,
+        nickname: clock.label
+      } : {
+        city
+      })
+    }, /*#__PURE__*/external_React_default().createElement("div", {
+      className: "clocks-edit-top-row"
+    }, /*#__PURE__*/external_React_default().createElement("span", {
+      className: "clocks-edit-city"
+    }, city), /*#__PURE__*/external_React_default().createElement("div", {
+      className: "clocks-edit-item-actions"
+    }, /*#__PURE__*/external_React_default().createElement("moz-button", {
+      className: "clocks-edit-item-button clocks-edit-item-edit-button",
+      type: "icon ghost",
+      size: "small",
+      iconSrc: "chrome://global/skin/icons/edit-outline.svg",
+      "data-l10n-id": "newtab-clock-widget-button-edit-clock",
+      onClick: () => onEditClock(i)
+    }), clockZones.length > 1 && /*#__PURE__*/external_React_default().createElement("moz-button", {
+      className: "clocks-edit-item-button clocks-edit-item-remove-button",
+      type: "icon ghost",
+      size: "small",
+      iconSrc: "chrome://global/skin/icons/delete.svg",
+      "data-l10n-id": "newtab-clock-widget-button-remove-clock",
+      onClick: () => onRemoveClock(i)
+    }))), /*#__PURE__*/external_React_default().createElement("span", {
+      "aria-hidden": "true",
+      className: "clocks-edit-subtitle",
+      "data-l10n-id": clock.label ? "newtab-clock-widget-label-nickname-with-value" : undefined,
+      "data-l10n-args": clock.label ? JSON.stringify({
+        nickname: clock.label
+      }) : undefined
+    }, clock.label ? null : " "));
+  })));
 }
 ;// CONCATENATED MODULE: ./content-src/components/Widgets/Clocks/Clocks.jsx
 /* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
 
 
 
@@ -19845,6 +22623,7 @@ const CLOCK_WIDGET_SOURCE = {
   ROW: "row",
   TOOLBAR: "toolbar"
 };
+const CLOCKS_WIDGET = WIDGET_REGISTRY.find(widget => widget.id === "clocks");
 function getClockWidgetDisplayState({
   activePanel,
   hourFormatPref,
@@ -19869,17 +22648,17 @@ function getClockWidgetDisplayState({
  *
  * @param {object} props
  * @param {Function} props.dispatch
- * @param {"small"|"medium"|"large"} [props.size] Defaults to "medium".
+ * @param {Function} props.handleUserInteraction
  */
 function Clocks({
   dispatch,
-  size,
+  handleUserInteraction,
   widgetEnabledMap
 }) {
+  const size = (0,external_ReactRedux_namespaceObject.useSelector)(state => resolveWidgetSize(CLOCKS_WIDGET, state.Prefs.values));
   const clocksZonesPref = (0,external_ReactRedux_namespaceObject.useSelector)(state => state.Prefs.values[PREF_CLOCKS_ZONES]);
   const hourFormatPref = (0,external_ReactRedux_namespaceObject.useSelector)(state => state.Prefs.values[PREF_CLOCKS_HOUR_FORMAT]);
   const [now, setNow] = (0,external_React_namespaceObject.useState)(null);
-  const impressionFired = (0,external_React_namespaceObject.useRef)(false);
   const contextMenuRef = (0,external_React_namespaceObject.useRef)(null);
   const contextMenuButtonRef = (0,external_React_namespaceObject.useRef)(null);
   // Suppress hover-reveal after a menu action; cleared on mouseleave.
@@ -19912,10 +22691,14 @@ function Clocks({
     hourFormatPref,
     size
   });
-  const currentSizeRef = (0,external_React_namespaceObject.useRef)(currentSize);
-  (0,external_React_namespaceObject.useEffect)(() => {
-    currentSizeRef.current = currentSize;
-  }, [currentSize]);
+  const {
+    impressionRef,
+    recordUserAction
+  } = useWidgetTelemetry({
+    dispatch,
+    widget: CLOCKS_WIDGET,
+    widgetSize: currentSize
+  });
 
   // Each tick realigns to the next minute, so paused tabs or device sleep
   // can't compound drift. `now` starts null so the first render stays
@@ -19929,20 +22712,7 @@ function Clocks({
     tick();
     return () => clearTimeout(timeoutId);
   }, []);
-  const handleIntersection = (0,external_React_namespaceObject.useCallback)(() => {
-    if (impressionFired.current) {
-      return;
-    }
-    impressionFired.current = true;
-    dispatch(actionCreators.AlsoToMain({
-      type: actionTypes.WIDGETS_IMPRESSION,
-      data: {
-        widget_name: "clocks",
-        widget_size: currentSizeRef.current
-      }
-    }));
-  }, [dispatch]);
-  const clocksRef = useIntersectionObserver(handleIntersection);
+  const handleClocksInteraction = (0,external_React_namespaceObject.useCallback)(() => handleUserInteraction("clocks"), [handleUserInteraction]);
   const handleChangeSize = (0,external_React_namespaceObject.useCallback)(newSize => {
     (0,external_ReactRedux_namespaceObject.batch)(() => {
       dispatch(actionCreators.OnlyToMain({
@@ -19952,20 +22722,15 @@ function Clocks({
           value: newSize
         }
       }));
-      dispatch(actionCreators.OnlyToMain({
-        type: actionTypes.WIDGETS_USER_EVENT,
-        data: {
-          widget_name: "clocks",
-          widget_source: CLOCK_WIDGET_SOURCE.CONTEXT_MENU,
-          user_action: Clocks_USER_ACTION_TYPES.CHANGE_SIZE,
-          action_value: newSize,
-          widget_size: newSize
-        }
-      }));
+      recordUserAction(Clocks_USER_ACTION_TYPES.CHANGE_SIZE, {
+        source: CLOCK_WIDGET_SOURCE.CONTEXT_MENU,
+        value: newSize,
+        size: newSize
+      });
     });
+    handleClocksInteraction();
     closeContextMenu();
-  }, [dispatch, closeContextMenu]);
-  const sizeSubmenuRef = useSizeSubmenu(handleChangeSize);
+  }, [dispatch, recordUserAction, handleClocksInteraction, closeContextMenu]);
   const handleToggleHourFormat = (0,external_React_namespaceObject.useCallback)(() => {
     const nextFormat = use12HourFormat ? "24" : "12";
     (0,external_ReactRedux_namespaceObject.batch)(() => {
@@ -19976,60 +22741,21 @@ function Clocks({
           value: nextFormat
         }
       }));
-      dispatch(actionCreators.OnlyToMain({
-        type: actionTypes.WIDGETS_USER_EVENT,
-        data: {
-          widget_name: "clocks",
-          widget_source: CLOCK_WIDGET_SOURCE.CONTEXT_MENU,
-          user_action: Clocks_USER_ACTION_TYPES.CHANGE_HOUR_FORMAT,
-          action_value: nextFormat,
-          widget_size: currentSize
-        }
-      }));
+      recordUserAction(Clocks_USER_ACTION_TYPES.CHANGE_HOUR_FORMAT, {
+        source: CLOCK_WIDGET_SOURCE.CONTEXT_MENU,
+        value: nextFormat
+      });
     });
+    handleClocksInteraction();
     closeContextMenu();
-  }, [use12HourFormat, dispatch, currentSize, closeContextMenu]);
-  const handleHide = (0,external_React_namespaceObject.useCallback)(() => {
-    (0,external_ReactRedux_namespaceObject.batch)(() => {
-      dispatch(actionCreators.OnlyToMain({
-        type: actionTypes.SET_PREF,
-        data: {
-          name: PREF_WIDGETS_CLOCKS_ENABLED,
-          value: false
-        }
-      }));
-      dispatch(actionCreators.OnlyToMain({
-        type: actionTypes.WIDGETS_ENABLED,
-        data: {
-          widget_name: "clocks",
-          widget_source: CLOCK_WIDGET_SOURCE.CONTEXT_MENU,
-          enabled: false,
-          widget_size: currentSize
-        }
-      }));
-    });
-    closeContextMenu();
-  }, [dispatch, currentSize, closeContextMenu]);
+  }, [use12HourFormat, dispatch, recordUserAction, closeContextMenu, handleClocksInteraction]);
   const handleLearnMore = (0,external_React_namespaceObject.useCallback)(() => {
-    (0,external_ReactRedux_namespaceObject.batch)(() => {
-      dispatch(actionCreators.OnlyToMain({
-        type: actionTypes.OPEN_LINK,
-        data: {
-          url: "https://support.mozilla.org/kb/firefox-new-tab-widgets"
-        }
-      }));
-      dispatch(actionCreators.OnlyToMain({
-        type: actionTypes.WIDGETS_USER_EVENT,
-        data: {
-          widget_name: "clocks",
-          widget_source: CLOCK_WIDGET_SOURCE.CONTEXT_MENU,
-          user_action: Clocks_USER_ACTION_TYPES.LEARN_MORE,
-          widget_size: currentSize
-        }
-      }));
+    recordUserAction(Clocks_USER_ACTION_TYPES.LEARN_MORE, {
+      source: CLOCK_WIDGET_SOURCE.CONTEXT_MENU
     });
+    handleClocksInteraction();
     closeContextMenu();
-  }, [dispatch, currentSize, closeContextMenu]);
+  }, [recordUserAction, closeContextMenu, handleClocksInteraction]);
   const clockZones = (0,external_React_namespaceObject.useMemo)(() => parseClockZonesPref(clocksZonesPref) || buildDefaultZones(), [clocksZonesPref]);
   (0,external_React_namespaceObject.useEffect)(() => {
     if (!clockZones.some(clock => clock.label && !clock.labelColor)) {
@@ -20053,39 +22779,29 @@ function Clocks({
     setFormSource(source);
     setEditingClockIndex(null);
     setIsDismissed(false);
-  }, []);
+    handleClocksInteraction();
+  }, [handleClocksInteraction]);
   const handleShowEditClocks = (0,external_React_namespaceObject.useCallback)(source => {
     setActivePanel(CLOCKS_PANEL.EDIT);
     setPanelOpenSource(source);
     setIsDismissed(false);
-    dispatch(actionCreators.OnlyToMain({
-      type: actionTypes.WIDGETS_USER_EVENT,
-      data: {
-        widget_name: "clocks",
-        widget_source: source,
-        user_action: Clocks_USER_ACTION_TYPES.EXPAND,
-        widget_size: currentSize
-      }
-    }));
-  }, [currentSize, dispatch]);
+    recordUserAction(Clocks_USER_ACTION_TYPES.EXPAND, {
+      source
+    });
+    handleClocksInteraction();
+  }, [recordUserAction, handleClocksInteraction]);
   const handleCloseDisplayPanel = (0,external_React_namespaceObject.useCallback)(() => {
     if (activePanel === CLOCKS_PANEL.EDIT) {
-      dispatch(actionCreators.OnlyToMain({
-        type: actionTypes.WIDGETS_USER_EVENT,
-        data: {
-          widget_name: "clocks",
-          widget_source: panelOpenSource,
-          user_action: Clocks_USER_ACTION_TYPES.COLLAPSE,
-          widget_size: currentSize
-        }
-      }));
+      recordUserAction(Clocks_USER_ACTION_TYPES.COLLAPSE, {
+        source: panelOpenSource
+      });
     }
     setActivePanel(null);
     resetAddClockForm();
     requestAnimationFrame(() => {
       (addButtonRef.current ?? contextMenuButtonRef.current)?.focus();
     });
-  }, [activePanel, panelOpenSource, currentSize, dispatch, resetAddClockForm]);
+  }, [activePanel, panelOpenSource, recordUserAction, resetAddClockForm]);
   const handleCloseClockForm = (0,external_React_namespaceObject.useCallback)(() => {
     if (formSource === CLOCK_WIDGET_SOURCE.MANAGE) {
       setActivePanel(CLOCKS_PANEL.EDIT);
@@ -20110,25 +22826,13 @@ function Clocks({
           value: JSON.stringify(buildNextClockZones(clockZones, editingClockIndex, zone))
         }
       }));
-      dispatch(actionCreators.OnlyToMain({
-        type: actionTypes.WIDGETS_USER_EVENT,
-        data: {
-          widget_name: "clocks",
-          widget_source: formSource,
-          user_action: editingClockIndex !== null ? Clocks_USER_ACTION_TYPES.EDIT_CLOCK : Clocks_USER_ACTION_TYPES.ADD_CLOCK,
-          widget_size: currentSize
-        }
-      }));
+      recordUserAction(editingClockIndex !== null ? Clocks_USER_ACTION_TYPES.EDIT_CLOCK : Clocks_USER_ACTION_TYPES.ADD_CLOCK, {
+        source: formSource
+      });
       if (zone.label && !existingClock?.label) {
-        dispatch(actionCreators.OnlyToMain({
-          type: actionTypes.WIDGETS_USER_EVENT,
-          data: {
-            widget_name: "clocks",
-            widget_source: formSource,
-            user_action: Clocks_USER_ACTION_TYPES.ADD_NICKNAME,
-            widget_size: currentSize
-          }
-        }));
+        recordUserAction(Clocks_USER_ACTION_TYPES.ADD_NICKNAME, {
+          source: formSource
+        });
       }
     });
     if (formSource === CLOCK_WIDGET_SOURCE.MANAGE) {
@@ -20136,8 +22840,9 @@ function Clocks({
       resetAddClockForm();
       return;
     }
+    handleClocksInteraction();
     handleCloseDisplayPanel();
-  }, [clockZones, formSource, currentSize, editingClockIndex, handleCloseDisplayPanel, resetAddClockForm, dispatch]);
+  }, [clockZones, formSource, editingClockIndex, handleCloseDisplayPanel, resetAddClockForm, dispatch, recordUserAction, handleClocksInteraction]);
   const handleRemoveClock = (0,external_React_namespaceObject.useCallback)((index, source = CLOCK_WIDGET_SOURCE.ROW) => {
     if (clockZones.length <= 1) {
       return;
@@ -20150,17 +22855,12 @@ function Clocks({
           value: JSON.stringify(removeClockZoneAtIndex(clockZones, index))
         }
       }));
-      dispatch(actionCreators.OnlyToMain({
-        type: actionTypes.WIDGETS_USER_EVENT,
-        data: {
-          widget_name: "clocks",
-          widget_source: source,
-          user_action: Clocks_USER_ACTION_TYPES.REMOVE_CLOCK,
-          widget_size: currentSize
-        }
-      }));
+      recordUserAction(Clocks_USER_ACTION_TYPES.REMOVE_CLOCK, {
+        source
+      });
     });
-  }, [clockZones, currentSize, dispatch]);
+    handleClocksInteraction();
+  }, [clockZones, dispatch, recordUserAction, handleClocksInteraction]);
   const isClockFormOpen = activePanel === CLOCKS_PANEL.FORM;
   const isEditingClocks = activePanel === CLOCKS_PANEL.EDIT;
   const hasAnyLabel = clockZones.some(c => !!c.label);
@@ -20168,10 +22868,7 @@ function Clocks({
     className: `clocks-widget col-4 ${panelDisplaySize}-widget${clockZones.length === 1 ? " is-hero" : ""}${isDismissed ? " is-dismissed" : ""}${isClockFormOpen ? " is-clock-form-open" : ""}${isEditingClocks ? " is-editing-clocks" : ""}${activePanel ? " is-panel-open" : ""}${hasAnyLabel ? "" : " has-no-labels"}`,
     "data-clock-count": clockZones.length,
     onMouseLeave: () => setIsDismissed(false),
-    ref: el => {
-      // useIntersectionObserver expects ref.current to be an array of targets.
-      clocksRef.current = [el];
-    }
+    ref: impressionRef
   }, /*#__PURE__*/external_React_default().createElement("div", {
     className: "widget-toolbar",
     inert: !!activePanel
@@ -20195,23 +22892,6 @@ function Clocks({
     ref: contextMenuRef,
     id: "clocks-widget-context-menu"
   }, /*#__PURE__*/external_React_default().createElement("panel-item", {
-    submenu: "clocks-size-submenu"
-  }, /*#__PURE__*/external_React_default().createElement("span", {
-    "data-l10n-id": "newtab-widget-menu-change-size"
-  }), /*#__PURE__*/external_React_default().createElement("panel-list", {
-    ref: sizeSubmenuRef,
-    slot: "submenu",
-    id: "clocks-size-submenu"
-  }, ["small", "medium", "large"].map(s => /*#__PURE__*/external_React_default().createElement("panel-item", {
-    key: s,
-    type: "checkbox",
-    checked: currentSize === s,
-    "data-size": s,
-    "data-l10n-id": `newtab-widget-size-${s}`
-  })))), /*#__PURE__*/external_React_default().createElement(MoveSubmenu, {
-    widgetId: "clocks",
-    widgetEnabledMap: widgetEnabledMap
-  }), /*#__PURE__*/external_React_default().createElement("panel-item", {
     "data-l10n-id": "newtab-clock-widget-menu-edit",
     onClick: () => {
       handleShowEditClocks(CLOCK_WIDGET_SOURCE.CONTEXT_MENU);
@@ -20220,12 +22900,22 @@ function Clocks({
   }), /*#__PURE__*/external_React_default().createElement("panel-item", {
     "data-l10n-id": use12HourFormat ? "newtab-clock-widget-menu-switch-to-24h" : "newtab-clock-widget-menu-switch-to-12h",
     onClick: handleToggleHourFormat
-  }), /*#__PURE__*/external_React_default().createElement("panel-item", {
-    "data-l10n-id": "newtab-clock-widget-menu-hide",
-    onClick: handleHide
-  }), /*#__PURE__*/external_React_default().createElement("panel-item", {
-    "data-l10n-id": "newtab-clock-widget-menu-learn-more",
-    onClick: handleLearnMore
+  }), /*#__PURE__*/external_React_default().createElement(WidgetMenuFooter, {
+    dispatch: dispatch,
+    widgetId: "clocks",
+    widgetEnabledMap: widgetEnabledMap,
+    widgetName: "clocks",
+    enabledPref: PREF_WIDGETS_CLOCKS_ENABLED,
+    widgetSize: currentSize,
+    learnMoreL10nId: "newtab-clock-widget-menu-learn-more",
+    onAfterHide: closeContextMenu,
+    onLearnMore: handleLearnMore,
+    sizeSubmenu: /*#__PURE__*/external_React_default().createElement(SizeSubmenu, {
+      submenuId: "clocks-size-submenu",
+      sizes: ["small", "medium", "large"],
+      checkedSize: currentSize,
+      onChangeSize: handleChangeSize
+    })
   }))), isClockFormOpen && /*#__PURE__*/external_React_default().createElement(AddClockForm, {
     key: editingClockIndex ?? "add",
     isEditing: editingClockIndex !== null,
@@ -20267,6 +22957,1771 @@ function Clocks({
   })));
 }
 
+;// CONCATENATED MODULE: ./content-src/components/Widgets/useCountUp.jsx
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+
+const DEFAULT_DURATION_MS = 750;
+const easeOutQuint = t => 1 - (1 - t) ** 5;
+
+/**
+ * Animates a number from one value to another on demand.
+ *
+ * Returns `displayValue` (the resting value unless an animation is running),
+ * `countUp(from, to)` to start one, `hold(at)` to pin the readout without
+ * animating, and `release()` to undo a hold. Callers keep rendering their own
+ * value; this only takes over for the duration of a run.
+ *
+ * @param {number} value Resting value shown when no animation is running.
+ * @param {number} durationMs Length of the count, in ms.
+ */
+const useCountUp = (value, durationMs = DEFAULT_DURATION_MS) => {
+  const [animatedValue, setAnimatedValue] = (0,external_React_namespaceObject.useState)(null);
+  const frameRef = (0,external_React_namespaceObject.useRef)(null);
+  // Read by the running animation so a feed update mid-flight can retarget it.
+  const valueRef = (0,external_React_namespaceObject.useRef)(value);
+  (0,external_React_namespaceObject.useEffect)(() => {
+    valueRef.current = value;
+  }, [value]);
+  const cancel = (0,external_React_namespaceObject.useCallback)(() => {
+    if (frameRef.current !== null) {
+      cancelAnimationFrame(frameRef.current);
+      frameRef.current = null;
+    }
+  }, []);
+  (0,external_React_namespaceObject.useEffect)(() => cancel, [cancel]);
+  const countUp = (0,external_React_namespaceObject.useCallback)((from, to) => {
+    if (from >= to) {
+      return;
+    }
+    cancel();
+    let startTime = null;
+    const tick = now => {
+      if (startTime === null) {
+        startTime = now;
+      }
+      const linearT = Math.min(1, (now - startTime) / durationMs);
+      // Track the live value: the readout drops back to it when the run
+      // ends, so a fixed target would land short and then snap.
+      const target = Math.max(to, valueRef.current);
+      if (linearT < 1) {
+        setAnimatedValue(Math.round(from + (target - from) * easeOutQuint(linearT)));
+        frameRef.current = requestAnimationFrame(tick);
+        return;
+      }
+      // Hand the number back to the caller's own value rather than pinning
+      // it at `to`, which would go stale on the next feed update.
+      frameRef.current = null;
+      setAnimatedValue(null);
+    };
+    setAnimatedValue(from);
+    frameRef.current = requestAnimationFrame(tick);
+  }, [cancel, durationMs]);
+
+  // Pins the readout at `at` with no animation, for a run that is deferred and
+  // must not show the resting value in the meantime.
+  const hold = (0,external_React_namespaceObject.useCallback)(at => {
+    cancel();
+    setAnimatedValue(at);
+  }, [cancel]);
+
+  // Drops a hold when the deferred run turns out never to happen. Leaves a
+  // running count alone, which would otherwise flicker to the resting value.
+  const release = (0,external_React_namespaceObject.useCallback)(() => {
+    if (frameRef.current === null) {
+      setAnimatedValue(null);
+    }
+  }, []);
+  return {
+    countUp,
+    displayValue: animatedValue ?? value,
+    hold,
+    release
+  };
+};
+;// CONCATENATED MODULE: ./content-src/components/Widgets/usePageVisible.jsx
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+
+
+// Tracks page visibility. New tabs are preloaded and render while hidden, so a
+// one-shot effect on mount would spend itself before the user could see it.
+const usePageVisible = () => {
+  const [isPageVisible, setIsPageVisible] = (0,external_React_namespaceObject.useState)(typeof document === "undefined" || document.visibilityState === "visible");
+  (0,external_React_namespaceObject.useEffect)(() => {
+    const onVisibility = () => setIsPageVisible(document.visibilityState === "visible");
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+  return isPageVisible;
+};
+;// CONCATENATED MODULE: ./content-src/components/Widgets/Privacy/Privacy.jsx
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+// eslint-disable-next-line no-unused-vars
+
+
+
+
+
+
+
+
+
+
+
+const Privacy_USER_ACTION_TYPES = {
+  CHANGE_SIZE: "change_size",
+  LEARN_MORE: "learn_more",
+  MESSAGE_CTA_CLICK: "message_cta_click",
+  MESSAGE_IMPRESSION: "message_impression",
+  TRACKERS_BLOCKED_IMPRESSION: "trackers_blocked_impression",
+  TRACKING_MESSAGE_CLICK: "tracking_message_click"
+};
+
+// action_value for the trackers-blocked impression: whether the widget was
+// shown with any tracking activity blocked today.
+const TRACKERS_BLOCKED_VALUE = {
+  BLOCKED: "blocked",
+  NONE: "none"
+};
+
+// Per design: the brief sparkle rides ordinary +10 count-ups and the smaller
+// earned moments; the longer, denser one is reserved for the count milestones
+// and the daily cap. Durations are tiered in _Privacy.scss.
+const CELEBRATION_TIERS = {
+  brief: {
+    sparkleCount: 5,
+    sparkleStaggerMs: 65
+  },
+  major: {
+    sparkleCount: 12,
+    sparkleStaggerMs: 60
+  }
+};
+
+// Count-up duration. Slower than the 750ms prototype so the number is
+// readable while it climbs.
+const COUNT_UP_DURATION_MS = 1100;
+const PRIVACY_ENTRY = WIDGET_REGISTRY.find(w => w.id === "privacy");
+const ICON_BASE_URL = "chrome://newtab/content/data/content/assets/";
+
+// Icon key (from the message decision / PrivacyMessages.sys.mjs) -> asset.
+const ICON_ASSETS = {
+  shield: "widget-privacy-shield.svg",
+  shieldCheck: "widget-privacy-shield-check.svg",
+  planet: "widget-privacy-planet.svg",
+  bolt: "widget-privacy-bolt.svg",
+  star: "widget-privacy-star.svg",
+  kit: "widget-privacy-kit.svg"
+};
+
+// The kit head-tilt loops on its own (CSS animation inside the SVG), so it is
+// swapped in only during an earned moment. Its reduced-motion guard lives in
+// the asset: loaded via <img>, the page's JS check can't reach it.
+const KIT_ANIMATED_ASSET = "kit-circle-animated.svg";
+
+// The longer, denser sparkle is reserved for the count milestones — the
+// "100+ type" moments.
+const MAJOR_CELEBRATION_CATEGORIES = new Set(["dailyCap", "milestoneWeek", "milestoneMonth", "milestoneYear", "milestoneTotal"]);
+
+// Every scheduler "earned moment" fires a celebration and tilts the kit. A
+// first block happens minutes into a new profile and a streak is a days count,
+// so those two get the brief sparkle rather than the loud one above.
+const CELEBRATION_CATEGORIES = new Set([...MAJOR_CELEBRATION_CATEGORIES, "firstProtection", "streak"]);
+
+// Renders a widget icon by icon key. The wrapper div is the alignment hook.
+// `animated` swaps the kit for its head-tilt variant during a celebration.
+const privacyImage = (iconKey, animated = false) => {
+  const asset = animated && iconKey === "kit" ? KIT_ANIMATED_ASSET : ICON_ASSETS[iconKey] || ICON_ASSETS.shieldCheck;
+  return /*#__PURE__*/external_React_default().createElement("div", {
+    className: "privacy-image"
+  }, /*#__PURE__*/external_React_default().createElement("img", {
+    className: "privacy-image-icon",
+    src: `${ICON_BASE_URL}${asset}`,
+    alt: ""
+  }));
+};
+
+// Destination for a CTA's SpecialMessageAction, used as the message_cta_click
+// action_value: the URL it opens (Monitor/Relay URLs carry UTM params from
+// Bug 2061524, whose utm_content identifies the message), an about: page, or
+// the action type when there's no navigable target.
+function ctaDestination(action) {
+  if (!action) {
+    return undefined;
+  }
+  switch (action.type) {
+    case "OPEN_URL":
+      return action.data?.args;
+    case "OPEN_ABOUT_PAGE":
+      return action.data?.args ? `about:${action.data.args}` : action.type;
+    default:
+      return action.type;
+  }
+}
+
+// eslint-disable-next-line max-statements
+function Privacy({
+  dispatch,
+  widgetsMayBeMaximized,
+  widgetEnabledMap
+}) {
+  const prefs = (0,external_ReactRedux_namespaceObject.useSelector)(state => state.Prefs.values);
+  const privacyData = (0,external_ReactRedux_namespaceObject.useSelector)(state => state.PrivacyWidget);
+
+  // Size comes from the registry helper: user-set pref > trainhop suggestion
+  // > registry defaultSize. Never read the size pref directly.
+  const widgetSize = resolveWidgetSize(PRIVACY_ENTRY, prefs);
+
+  // Flipped when the widget is actually scrolled into view (same trigger as
+  // widgets_impression), so the impression-time signals below line up with it
+  // and skip preloaded tabs that were never seen.
+  const [hasBeenSeen, setHasBeenSeen] = (0,external_React_namespaceObject.useState)(false);
+  const {
+    impressionRef,
+    recordUserAction,
+    recordEnabled
+  } = useWidgetTelemetry({
+    dispatch,
+    widget: PRIVACY_ENTRY,
+    widgetSize,
+    onImpression: () => setHasBeenSeen(true)
+  });
+  const trackersToday = privacyData?.trackersToday ?? 0;
+  const sitesToday = privacyData?.sitesToday ?? 0;
+  // Gate the metric UI on a real feed update. Before the first broadcast — or
+  // when it's skipped (e.g. the backward-compat guard in PrivacyFeed on older
+  // platforms) — show no metric state rather than a misleading empty/zero one.
+  const initialized = privacyData?.initialized ?? false;
+
+  // Message decision chosen by PrivacyFeed's selector (Bug 2050954).
+  const {
+    variant,
+    messageId,
+    category,
+    icon,
+    countArg,
+    cta,
+    countCeiling
+  } = privacyData ?? {};
+  const isLarge = widgetSize === "large";
+
+  // impressionRef (from useWidgetTelemetry) is a callback ref for the impression
+  // observer, so the celebration keeps its own element ref for measurements.
+  const celebrationRef = (0,external_React_namespaceObject.useRef)(null);
+  const {
+    celebrationFrame,
+    celebrationId,
+    completeCelebration,
+    isCelebrating,
+    triggerCelebration
+  } = useWidgetCelebration(celebrationRef);
+  // displayValue is the resting count except while a celebration counts up.
+  const {
+    countUp,
+    displayValue,
+    hold,
+    release
+  } = useCountUp(trackersToday, COUNT_UP_DURATION_MS);
+
+  // A celebration is one-shot, so playing it on a preloaded tab would spend it
+  // before the user could see it. Hold until the tab is actually shown.
+  const isPageVisible = usePageVisible();
+
+  // Normally show the real count, only ceiling the readout at "{cap}+"
+  // (default 999) so it stays a tidy few characters. On the daily-cap render
+  // the selector sets countCeiling (100), so that one load shows "100+"; the
+  // next load clears it and the real number returns.
+  const displayCap = resolvePrivacyDisplayCount(prefs);
+  const formatCount = value => {
+    if (typeof countCeiling === "number") {
+      return `${countCeiling}+`;
+    }
+    return value > displayCap ? `${displayCap}+` : `${value}`;
+  };
+  const displayCount = formatCount(displayValue);
+  // Same readout without the animation, for the screen-reader copy.
+  const stableCount = formatCount(trackersToday);
+
+  // trackersToday === 0 is the sole trigger for the empty layout. It must not
+  // also key off `variant === "empty"`: a SYSTEM_TICK refreshes the count
+  // without touching `variant`, so a tab opened at zero would stay empty even
+  // after its count climbs, until the next tab re-runs the selector.
+  const isEmptyState = trackersToday === 0;
+  // Streak and tip both use the count + divider + message layout; "blank"
+  // shows the count only (plus a CTA).
+  const isStreak = !isEmptyState && variant === "streak";
+  const isTip = !isEmptyState && variant === "tip";
+  const isBlank = !isEmptyState && variant === "blank";
+  const hasMessage = (isStreak || isTip) && messageId;
+  // Telemetry id for a CTA click. The blank state has no messageId, so give it
+  // a stable, distinguishable id — otherwise its clicks report null and the
+  // most-shown state can't be attributed (Dré).
+  const ctaMessageId = isBlank ? "newtab-privacy-blank" : messageId;
+  // The single icon sits beside the count, except in the large tip layout where
+  // it sits inside the tip.
+  const iconBesideCount = !isEmptyState && !(isTip && isLarge);
+  const iconInTip = isTip && isLarge;
+
+  // Count-up celebration (HNT-2845), awarded by PrivacyFeed once the count has
+  // climbed by the threshold. Independent of the message decision: it animates
+  // whatever number is on screen. The border ring is reserved for the
+  // daily-cap render, which is the one the design gives a gradient border.
+  const celebration = privacyData?.celebration ?? null;
+  const playedCelebrationRef = (0,external_React_namespaceObject.useRef)(null);
+  const playedMomentRef = (0,external_React_namespaceObject.useRef)(null);
+  // Debug override (widgets.privacy.forceCelebration) wins when set, so QA can
+  // see each tier without engineering the scheduler state that produces it.
+  const forcedTier = celebration?.forcedTier ?? null;
+  const isEarnedMoment = CELEBRATION_CATEGORIES.has(category);
+  // Count milestones get the longer sparkle; everything else the brief one.
+  const isMajorMoment = forcedTier ? forcedTier !== "brief" : MAJOR_CELEBRATION_CATEGORIES.has(category);
+  const celebrationTier = isMajorMoment ? CELEBRATION_TIERS.major : CELEBRATION_TIERS.brief;
+  // The gradient ring is narrower still: only the design's 100+ card has one.
+  const showRing = forcedTier ? forcedTier === "cap" : typeof countCeiling === "number";
+  // Every earned moment tilts the kit. A plain +10 lands on an info message,
+  // whose icon is never the kit, so `isCelebrating` alone can't swap it.
+  const tiltKit = isEarnedMoment;
+
+  // Snapshot taken when the animation starts: `category` and `countCeiling`
+  // can move under it and swap the tier or pull the ring mid-flight.
+  const [playingCelebration, setPlayingCelebration] = (0,external_React_namespaceObject.useState)(null);
+  const activeCelebration = playingCelebration ?? {
+    isMajor: isMajorMoment,
+    showRing,
+    tier: celebrationTier
+  };
+
+  // Two things can start a celebration, and either alone is enough:
+  //   1. a +10 count-up award from PrivacyFeed (HNT-2845), and
+  //   2. an earned moment from the scheduler, which the design celebrates in
+  //      its own right (streak, milestones, daily cap, first block).
+  // Each earned moment carries its own messageId, so that's the dedupe key.
+  // Layout effect, not a passive one: the resting value is the *final* count,
+  // so starting after paint shows one frame of it before the count-up resets
+  // to `fromCount` and climbs back — a visible backward jump.
+  (0,external_React_namespaceObject.useLayoutEffect)(() => {
+    const awardedAt = celebration?.awardedAt ?? null;
+    const isNewAward = awardedAt && playedCelebrationRef.current !== awardedAt;
+    const isNewMoment = isEarnedMoment && playedMomentRef.current !== messageId;
+    if (!isNewAward && !isNewMoment) {
+      return;
+    }
+
+    // Preloaded tab: leave the award and the moment unplayed, and hold the
+    // pre-award number so revealing the tab doesn't flash the final count.
+    if (!isPageVisible) {
+      if (isNewAward) {
+        hold(celebration.fromCount);
+      }
+      return;
+    }
+    if (isEarnedMoment) {
+      playedMomentRef.current = messageId;
+    }
+    if (isNewAward) {
+      playedCelebrationRef.current = awardedAt;
+      // Acknowledge even when the animation is skipped (reduced motion), so
+      // the award doesn't stay pending and replay on the next tab.
+      dispatch(actionCreators.AlsoToMain({
+        type: actionTypes.WIDGETS_PRIVACY_MARK_CELEBRATED,
+        data: awardedAt
+      }));
+    }
+    const isPlaying = triggerCelebration();
+    if (isPlaying) {
+      setPlayingCelebration({
+        isMajor: isMajorMoment,
+        showRing,
+        tier: celebrationTier
+      });
+    }
+    if (isPlaying && isNewAward) {
+      countUp(celebration.fromCount, celebration.toCount);
+    } else {
+      // Nothing will animate the readout — reduced motion, or a moment with no
+      // award — so drop any hold taken while the tab was hidden.
+      release();
+    }
+  }, [celebration, celebrationTier, countUp, dispatch, hold, isEarnedMoment, isMajorMoment, isPageVisible, messageId, release, showRing, triggerCelebration]);
+
+  // Drop the snapshot with the animation, so the next run can't paint a frame
+  // of the previous one's tier.
+  const handleCelebrationComplete = (0,external_React_namespaceObject.useCallback)(() => {
+    setPlayingCelebration(null);
+    completeCelebration();
+  }, [completeCelebration]);
+
+  // Impression-time signals, logged once per mount. Gated on two things:
+  //   - hasBeenSeen: the widget actually scrolled into view, so these line up
+  //     with widgets_impression and don't fire on never-seen preloaded tabs.
+  //   - variant != null: the feed has picked a message. A counts-only refresh
+  //     flips `initialized` before the decision is made, so gating on
+  //     `initialized` alone could burn the one-shot before the message renders,
+  //     losing its impression.
+  const impressionsLoggedRef = (0,external_React_namespaceObject.useRef)(false);
+  (0,external_React_namespaceObject.useEffect)(() => {
+    if (!hasBeenSeen || !variant || impressionsLoggedRef.current) {
+      return;
+    }
+    impressionsLoggedRef.current = true;
+    // A separate impression per view reporting whether the widget was shown
+    // with any tracking activity blocked today. The state rides action_value
+    // ("blocked" vs "none"). No count is recorded.
+    recordUserAction(Privacy_USER_ACTION_TYPES.TRACKERS_BLOCKED_IMPRESSION, {
+      source: "widget",
+      value: trackersToday > 0 ? TRACKERS_BLOCKED_VALUE.BLOCKED : TRACKERS_BLOCKED_VALUE.NONE
+    });
+    // Impression of the secondary message, keyed by ctaMessageId (blank ->
+    // "newtab-privacy-blank"). Gated on !isEmptyState: the selector sets
+    // messageId to "newtab-privacy-empty" in the empty state, so a bare
+    // ctaMessageId check would log a spurious impression for a state that shows
+    // no message/CTA. The blank state still logs, keeping its URL-valued CTA
+    // click attributable by joining to this impression on newtab_visit_id.
+    if (!isEmptyState && ctaMessageId) {
+      recordUserAction(Privacy_USER_ACTION_TYPES.MESSAGE_IMPRESSION, {
+        source: "message",
+        value: ctaMessageId
+      });
+    }
+  }, [hasBeenSeen, variant, trackersToday, isEmptyState, ctaMessageId, recordUserAction]);
+  function handlePrivacyHide() {
+    (0,external_ReactRedux_namespaceObject.batch)(() => {
+      dispatch(actionCreators.OnlyToMain({
+        type: actionTypes.SET_PREF,
+        data: {
+          name: PRIVACY_ENTRY.enabledPref,
+          value: false
+        }
+      }));
+      recordEnabled(false, {
+        source: "context_menu"
+      });
+    });
+  }
+  const handleChangeSize = (0,external_React_namespaceObject.useCallback)(size => {
+    (0,external_ReactRedux_namespaceObject.batch)(() => {
+      dispatch(actionCreators.OnlyToMain({
+        type: actionTypes.SET_PREF,
+        data: {
+          name: PRIVACY_ENTRY.sizePref,
+          value: size
+        }
+      }));
+      recordUserAction(Privacy_USER_ACTION_TYPES.CHANGE_SIZE, {
+        source: "context_menu",
+        value: size,
+        size
+      });
+    });
+  }, [dispatch, recordUserAction]);
+  const sizeSubmenuRef = useSizeSubmenu(handleChangeSize);
+  function handleLearnMore() {
+    (0,external_ReactRedux_namespaceObject.batch)(() => {
+      dispatch(actionCreators.OnlyToMain({
+        type: actionTypes.OPEN_LINK,
+        data: {
+          url: "https://support.mozilla.org/kb/firefox-new-tab-widgets"
+        }
+      }));
+      recordUserAction(Privacy_USER_ACTION_TYPES.LEARN_MORE, {
+        source: "context_menu"
+      });
+    });
+  }
+
+  // Runs the message's CTA. The SpecialMessageAction descriptor lives on the
+  // decision (`cta`); the parent (PrivacyFeed) executes it — content only
+  // forwards it and logs the interaction.
+  function handleCtaClick() {
+    (0,external_ReactRedux_namespaceObject.batch)(() => {
+      dispatch(actionCreators.OnlyToMain({
+        type: actionTypes.WIDGETS_PRIVACY_CTA,
+        data: {
+          action: cta,
+          message_id: ctaMessageId
+        }
+      }));
+      // action_value is the CTA destination (the click's endpoint, incl. the
+      // Bug 2061524 UTM params). Which message drove the click is recovered by
+      // joining to this visit's message_impression on newtab_visit_id.
+      recordUserAction(Privacy_USER_ACTION_TYPES.MESSAGE_CTA_CLICK, {
+        source: "message",
+        value: ctaDestination(cta)
+      });
+    });
+  }
+  function handleViewProtections(event) {
+    event.preventDefault();
+    (0,external_ReactRedux_namespaceObject.batch)(() => {
+      dispatch(actionCreators.OnlyToMain({
+        type: actionTypes.WIDGETS_PRIVACY_CTA,
+        data: {
+          action: {
+            type: "OPEN_ABOUT_PAGE",
+            data: {
+              args: "protections",
+              where: "tab"
+            }
+          }
+        }
+      }));
+      recordUserAction(Privacy_USER_ACTION_TYPES.TRACKING_MESSAGE_CLICK, {
+        source: "widget"
+      });
+    });
+  }
+
+  // The message resolves via its Fluent `messageId` (Bug 2048389); `countArg`
+  // feeds the plural/variable l10n args.
+  const messageEl = className => /*#__PURE__*/external_React_default().createElement("p", {
+    className: className,
+    "data-l10n-id": messageId,
+    "data-l10n-args": countArg ? JSON.stringify(countArg) : undefined
+  });
+
+  // CTA button for messages that carry one (`cta`); its label is the message's
+  // `-cta` companion Fluent id. Value-only messages render as moz-button text.
+  const ctaButton = cta && messageId ? /*#__PURE__*/external_React_default().createElement("moz-button", {
+    className: "privacy-cta",
+    "data-l10n-id": `${messageId}-cta`,
+    onClick: handleCtaClick,
+    size: "small",
+    type: "primary"
+  }) : null;
+
+  // The blank state has no tip copy (messageId is null) but still shows a
+  // "View protections" CTA, borrowing info-1's companion label for now.
+  const blankCta = isBlank && cta ? /*#__PURE__*/external_React_default().createElement("moz-button", {
+    className: "privacy-cta",
+    "data-l10n-id": "newtab-privacy-message-info-1-cta",
+    onClick: handleCtaClick,
+    size: "small",
+    type: "primary"
+  }) : null;
+  return /*#__PURE__*/external_React_default().createElement("article", {
+    className: `privacy widget col-4 ${widgetSize}-widget${initialized && isEmptyState ? " is-empty" : ""}${initialized && isTip ? " has-tip-msg" : ""}${initialized && isStreak ? " has-streak" : ""}${isCelebrating && activeCelebration.isMajor ? " is-major-celebration" : ""}`,
+    ref: el => {
+      impressionRef(el);
+      celebrationRef.current = el;
+    }
+  }, /*#__PURE__*/external_React_default().createElement("div", {
+    className: "privacy-title-wrapper"
+  }, /*#__PURE__*/external_React_default().createElement("div", {
+    className: "privacy-context-menu-wrapper"
+  }, /*#__PURE__*/external_React_default().createElement("moz-button", {
+    className: "privacy-context-menu-button",
+    iconSrc: "chrome://global/skin/icons/more.svg",
+    menuId: "privacy-context-menu",
+    type: "ghost"
+  }), /*#__PURE__*/external_React_default().createElement("panel-list", {
+    id: "privacy-context-menu"
+  }, widgetsMayBeMaximized && /*#__PURE__*/external_React_default().createElement("panel-item", {
+    submenu: "privacy-size-submenu"
+  }, /*#__PURE__*/external_React_default().createElement("span", {
+    "data-l10n-id": "newtab-widget-menu-change-size"
+  }), /*#__PURE__*/external_React_default().createElement("panel-list", {
+    ref: sizeSubmenuRef,
+    slot: "submenu",
+    id: "privacy-size-submenu"
+  }, ["medium", "large"].map(size => /*#__PURE__*/external_React_default().createElement("panel-item", {
+    key: size,
+    type: "checkbox",
+    checked: widgetSize === size || undefined,
+    "data-size": size,
+    "data-l10n-id": `newtab-widget-size-${size}`
+  })))), /*#__PURE__*/external_React_default().createElement(MoveSubmenu, {
+    widgetId: "privacy",
+    widgetEnabledMap: widgetEnabledMap
+  }), /*#__PURE__*/external_React_default().createElement("panel-item", {
+    "data-l10n-id": "newtab-widget-menu-hide",
+    onClick: handlePrivacyHide
+  }), /*#__PURE__*/external_React_default().createElement("panel-item", {
+    "data-l10n-id": "newtab-privacy-menu-learn-more",
+    onClick: handleLearnMore
+  })))), /*#__PURE__*/external_React_default().createElement("div", {
+    className: "privacy-body"
+  }, initialized && (isEmptyState ? /*#__PURE__*/external_React_default().createElement("div", {
+    className: "privacy-empty"
+  }, privacyImage("shield"), /*#__PURE__*/external_React_default().createElement("a", {
+    className: "privacy-empty-details",
+    href: "about:protections",
+    onClick: handleViewProtections
+  }, /*#__PURE__*/external_React_default().createElement("p", {
+    className: "privacy-empty-message",
+    "data-l10n-id": "newtab-privacy-empty"
+  }))) : /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, /*#__PURE__*/external_React_default().createElement("a", {
+    className: "privacy-count",
+    href: "about:protections",
+    onClick: handleViewProtections
+  }, /*#__PURE__*/external_React_default().createElement("div", {
+    className: "privacy-count-number-wrapper"
+  }, iconBesideCount && privacyImage(icon || "shieldCheck", tiltKit), /*#__PURE__*/external_React_default().createElement("span", {
+    className: "privacy-count-number",
+    "aria-hidden": "true"
+  }, displayCount), /*#__PURE__*/external_React_default().createElement("span", {
+    className: "privacy-count-number-a11y"
+  }, stableCount), isCelebrating ? /*#__PURE__*/external_React_default().createElement(CelebrationSparkles, {
+    classNamePrefix: "privacy-celebration",
+    celebrationId: celebrationId,
+    count: activeCelebration.tier.sparkleCount,
+    staggerMs: activeCelebration.tier.sparkleStaggerMs
+  }) : null), /*#__PURE__*/external_React_default().createElement("div", {
+    className: "privacy-count-text"
+  }, /*#__PURE__*/external_React_default().createElement("span", {
+    className: "privacy-count-label",
+    "data-l10n-id": "newtab-privacy-trackers-blocked-today",
+    "data-l10n-args": JSON.stringify({
+      count: trackersToday
+    })
+  }), /*#__PURE__*/external_React_default().createElement("span", {
+    className: "privacy-count-sites",
+    "data-l10n-id": "newtab-privacy-across-sites",
+    "data-l10n-args": JSON.stringify({
+      count: sitesToday
+    })
+  }))), isStreak && hasMessage && /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, /*#__PURE__*/external_React_default().createElement("hr", {
+    className: "privacy-divider"
+  }), /*#__PURE__*/external_React_default().createElement("div", {
+    className: "privacy-streak"
+  }, messageEl("privacy-tip-message"), ctaButton)), isTip && hasMessage && /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, /*#__PURE__*/external_React_default().createElement("hr", {
+    className: "privacy-divider"
+  }), /*#__PURE__*/external_React_default().createElement("div", {
+    className: "privacy-tip"
+  }, iconInTip && privacyImage(icon || "shieldCheck", tiltKit), /*#__PURE__*/external_React_default().createElement("div", {
+    className: "privacy-tip-content"
+  }, messageEl("privacy-tip-message"), ctaButton))), blankCta))), isCelebrating && celebrationFrame ? /*#__PURE__*/external_React_default().createElement(WidgetCelebration, {
+    classNamePrefix: "privacy-celebration",
+    celebrationFrame: celebrationFrame,
+    celebrationId: celebrationId,
+    onComplete: handleCelebrationComplete,
+    showBorder: false,
+    showRing: activeCelebration.showRing
+  }) : null);
+}
+
+;// CONCATENATED MODULE: ./content-src/components/Widgets/Crossword/Crossword.jsx
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+// eslint-disable-next-line no-unused-vars
+
+
+
+
+
+
+
+const Crossword_USER_ACTION_TYPES = {
+  CHANGE_SIZE: "change_size"
+};
+
+// postMessage contract with the Particle crossword bundle (per the widget's
+// postMessage API doc). Every message travels on a single channel; the widget
+// discards anything without it, and so do we.
+const CROSSWORD_CHANNEL = "crossword_widget";
+
+// Outbound: newtab -> widget host commands. Sent with an explicit targetOrigin
+// (never "*"). A menu_action carries a unique requestId so the widget can reply
+// with a matching command_ack.
+const COMMAND_TYPES = {
+  MENU_ACTION: "menu_action",
+  FORCE_REFRESH: "force_refresh"
+};
+
+// Inbound: widget -> newtab events. Only accepted from the Merino bundle origin.
+const EVENT_TYPES = {
+  COMMAND_ACK: "command_ack",
+  WIDGET_READY: "widget_ready",
+  WIDGET_ERROR: "widget_error",
+  PUZZLE_STATE: "puzzle_state",
+  PUZZLE_COMPLETED: "puzzle_completed",
+  INTERACTION: "interaction"
+};
+
+// The puzzle lifecycle states the widget reports via puzzle_state. Only
+// "in_progress" drives the widget to the large layout; "intro" and "completed"
+// (the compact returning-completion card) use the user's configured size.
+const PUZZLE_STATES = ["intro", "in_progress", "completed"];
+
+// Actions that force the widget size to be large when the puzzle is
+// completed if "show clues", "view completed crossword", or "solve puzzle"
+// are clicked.
+const LARGE_LAYOUT_INTERACTIONS = new Set(["admire_crossword_clicked", "all_clues_opened", "reveal_grid_requested"]);
+const isNonNegativeNumber = value => typeof value === "number" && Number.isFinite(value) && value >= 0;
+const isWholeCount = value => isNonNegativeNumber(value) && Number.isInteger(value);
+
+// Structural validators for each inbound event payload. An event whose type is
+// unknown, or whose payload fails its validator, is discarded without side
+// effects so a malformed/unexpected message can't drive Redux or telemetry.
+const EVENT_PAYLOAD_VALIDATORS = {
+  [EVENT_TYPES.COMMAND_ACK]: payload => typeof payload?.requestId === "string" && typeof payload?.status === "string",
+  [EVENT_TYPES.WIDGET_READY]: () => true,
+  [EVENT_TYPES.WIDGET_ERROR]: payload => typeof payload?.reason === "string" && typeof payload?.terminal === "boolean",
+  [EVENT_TYPES.PUZZLE_STATE]: payload => PUZZLE_STATES.includes(payload?.state),
+  [EVENT_TYPES.PUZZLE_COMPLETED]: payload => isNonNegativeNumber(payload?.elapsedTimeSeconds) && isWholeCount(payload?.hintsTaken),
+  [EVENT_TYPES.INTERACTION]: payload => typeof payload?.action === "string"
+};
+const MENU_ACTION_ITEMS = [{
+  key: "show-all-clues",
+  label: "Show clues",
+  action: "show_all_clues"
+}, {
+  // "Solve puzzle" only shows when the crossword is in the intro state or
+  // in-progress, so it is hidden once the puzzle is completed.
+  key: "solve-puzzle",
+  label: "Solve puzzle",
+  action: "reveal_grid",
+  hideWhenCompleted: true
+}];
+
+// This allow list allows us to filter out the echos coming from context-menu interactions,
+// as well as per-cell/per-keystroke actions which were creating noisy telemetry event dispatches.
+// This way, only the necessary events are sent to Glean.
+const INTERACTION_TELEMETRY_ALLOWLIST = new Set(["play_started", "hint_revealed", "related_article_clicked", "admire_crossword_clicked", "endgame_reveal_incorrect"]);
+const CROSSWORD_ENTRY = WIDGET_REGISTRY.find(w => w.id === "crossword");
+
+// Flipped to true the first time the user interacts with the crossword. Used to
+// hide the "New" badge once the widget has been used.
+const PREF_CROSSWORD_INTERACTION = "widgets.crossword.interaction";
+function Crossword({
+  dispatch,
+  handleUserInteraction,
+  widgetsMayBeMaximized,
+  widgetEnabledMap
+}) {
+  const prefs = (0,external_ReactRedux_namespaceObject.useSelector)(state => state.Prefs.values);
+  const widgetSize = resolveWidgetSize(CROSSWORD_ENTRY, prefs);
+  const hasInteracted = prefs[PREF_CROSSWORD_INTERACTION];
+  const crosswordEndpoint = resolveCrosswordEndpoint(prefs);
+  const iframeRef = (0,external_React_namespaceObject.useRef)(null);
+  const {
+    impressionRef,
+    recordUserAction,
+    recordEnabled
+  } = useWidgetTelemetry({
+    dispatch,
+    widget: CROSSWORD_ENTRY,
+    widgetSize
+  });
+
+  // Set once the widget reports the puzzle is finished, so menu actions that
+  // only apply to an in-progress game (Solve puzzle) can be hidden.
+  const [puzzleCompleted, setPuzzleCompleted] = (0,external_React_namespaceObject.useState)(false);
+
+  // Grow to large once a puzzle is in progress and stay large through the
+  // completed screen; only the intro state (or loading directly into completed,
+  // i.e. the returning-completion card) stays medium. Driven by puzzle_state,
+  // plus the interactions in LARGE_LAYOUT_INTERACTIONS that open a large screen
+  const [showLarge, setShowLarge] = (0,external_React_namespaceObject.useState)(false);
+
+  // Gated on widgetsMayBeMaximized so we never render a large-widget on a layout
+  // that can't host it.
+  const displaySize = widgetsMayBeMaximized && showLarge ? "large" : widgetSize;
+
+  // Any real interaction flips the interaction pref, which hides the "New"
+  // badge. The helper is a no-op once the pref is already true.
+  const handleInteraction = (0,external_React_namespaceObject.useCallback)(() => handleUserInteraction("crossword"), [handleUserInteraction]);
+
+  // The single origin we accept inbound messages from and target for outbound
+  // ones.
+  const merinoOrigin = (0,external_React_namespaceObject.useMemo)(() => {
+    try {
+      return new URL(crosswordEndpoint).origin;
+    } catch {
+      return null;
+    }
+  }, [crosswordEndpoint]);
+
+  // requestId -> action for menu_action commands awaiting a command_ack, so an
+  // incoming ack can be matched back to the action the user selected. A
+  // command_ack is the widget's reply confirming it received and processed a
+  // command we sent.
+  const pendingCommandsRef = (0,external_React_namespaceObject.useRef)(new Map());
+
+  // Post a menu_action host command to the widget, always with the Merino
+  // origin as targetOrigin so a replaced/compromised iframe src can never
+  // receive it. Each command gets a unique requestId; without one the widget
+  // replies with widget_error (host-missing-request-id) instead of a
+  // command_ack.
+  const postMenuAction = (0,external_React_namespaceObject.useCallback)(action => {
+    const frameWindow = iframeRef.current?.contentWindow;
+    const requestId = `firefox-menu-${crypto.randomUUID()}`;
+    if (!frameWindow || !merinoOrigin) {
+      return;
+    }
+    pendingCommandsRef.current.set(requestId, action);
+    frameWindow.postMessage({
+      channel: CROSSWORD_CHANNEL,
+      type: COMMAND_TYPES.MENU_ACTION,
+      requestId,
+      action
+    }, merinoOrigin);
+  }, [merinoOrigin]);
+  const handleWidgetEvent = (0,external_React_namespaceObject.useCallback)((type, payload) => {
+    switch (type) {
+      case EVENT_TYPES.COMMAND_ACK:
+        pendingCommandsRef.current.delete(payload.requestId);
+        break;
+      case EVENT_TYPES.WIDGET_READY:
+        break;
+      case EVENT_TYPES.WIDGET_ERROR:
+        break;
+      case EVENT_TYPES.PUZZLE_STATE:
+        // Grow when a puzzle is in progress and stay large through the
+        // completed screen; shrink only when returning to the intro state.
+        if (payload.state === "in_progress") {
+          setShowLarge(true);
+        } else if (payload.state === "intro") {
+          setShowLarge(false);
+        }
+        //  This keeps "Solve puzzle" hidden when the puzzle's been completed.
+        if (payload.state === "completed") {
+          setPuzzleCompleted(true);
+        } else if (payload.state === "intro") {
+          setPuzzleCompleted(false);
+        }
+        break;
+      case EVENT_TYPES.PUZZLE_COMPLETED:
+        setPuzzleCompleted(true);
+        recordUserAction("puzzle_completed", {
+          source: "iframe",
+          value: payload.hintsTaken,
+          alsoToMain: true
+        });
+        break;
+      case EVENT_TYPES.INTERACTION:
+        // Viewing the completed grid or opening the all-clues panel both need
+        // the large layout, even from the medium completed/returning card.
+        if (LARGE_LAYOUT_INTERACTIONS.has(payload.action)) {
+          setShowLarge(true);
+        }
+        // Flip the "New" badge pref for every real interaction, but only
+        // forward the curated allowlist to Glean (see the allowlist comment).
+        handleInteraction();
+        if (INTERACTION_TELEMETRY_ALLOWLIST.has(payload.action)) {
+          recordUserAction(payload.action, {
+            source: "iframe",
+            alsoToMain: true
+          });
+        }
+        break;
+      default:
+        break;
+    }
+  }, [recordUserAction, handleInteraction]);
+
+  // Listen for events from the widget, discarding anything that fails origin,
+  // source, channel, or payload validation before it can touch Redux/telemetry.
+  (0,external_React_namespaceObject.useEffect)(() => {
+    if (!merinoOrigin) {
+      return undefined;
+    }
+    function handleMessage(event) {
+      if (event.origin !== merinoOrigin) {
+        return;
+      }
+      if (event.source !== iframeRef.current?.contentWindow) {
+        return;
+      }
+      const message = event.data;
+      if (!message || message.channel !== CROSSWORD_CHANNEL || typeof message.type !== "string") {
+        return;
+      }
+      const validatePayload = EVENT_PAYLOAD_VALIDATORS[message.type];
+      const payload = message.payload ?? {};
+      if (!validatePayload || !validatePayload(payload)) {
+        return;
+      }
+      handleWidgetEvent(message.type, payload);
+    }
+    window.addEventListener("message", handleMessage);
+    return () => window.removeEventListener("message", handleMessage);
+  }, [merinoOrigin, handleWidgetEvent]);
+  const handleMenuAction = (0,external_React_namespaceObject.useCallback)(action => {
+    handleInteraction();
+    postMenuAction(action);
+    recordUserAction(action, {
+      source: "context_menu"
+    });
+  }, [handleInteraction, postMenuAction, recordUserAction]);
+  function handleCrosswordHide() {
+    (0,external_ReactRedux_namespaceObject.batch)(() => {
+      dispatch(actionCreators.OnlyToMain({
+        type: actionTypes.SET_PREF,
+        data: {
+          name: CROSSWORD_ENTRY.enabledPref,
+          value: false
+        }
+      }));
+      recordEnabled(false, {
+        source: "context_menu"
+      });
+    });
+  }
+  const handleChangeSize = (0,external_React_namespaceObject.useCallback)(size => {
+    handleInteraction();
+    (0,external_ReactRedux_namespaceObject.batch)(() => {
+      dispatch(actionCreators.OnlyToMain({
+        type: actionTypes.SET_PREF,
+        data: {
+          name: CROSSWORD_ENTRY.sizePref,
+          value: size
+        }
+      }));
+      recordUserAction(Crossword_USER_ACTION_TYPES.CHANGE_SIZE, {
+        source: "context_menu",
+        value: size,
+        size
+      });
+    });
+  }, [dispatch, handleInteraction, recordUserAction]);
+  const sizeSubmenuRef = useSizeSubmenu(handleChangeSize);
+  function handleLearnMore() {
+    handleInteraction();
+    (0,external_ReactRedux_namespaceObject.batch)(() => {
+      dispatch(actionCreators.OnlyToMain({
+        type: actionTypes.OPEN_LINK,
+        data: {
+          url: "https://support.mozilla.org/kb/firefox-new-tab-widgets"
+        }
+      }));
+      recordUserAction("learn_more", {
+        source: "context_menu"
+      });
+    });
+  }
+  function handlePoweredByParticle() {
+    handleInteraction();
+    (0,external_ReactRedux_namespaceObject.batch)(() => {
+      dispatch(actionCreators.OnlyToMain({
+        type: actionTypes.OPEN_LINK,
+        data: {
+          url: "https://particle.news"
+        }
+      }));
+      recordUserAction("powered_by_particle", {
+        source: "context_menu"
+      });
+    });
+  }
+  return /*#__PURE__*/external_React_default().createElement("article", {
+    className: `crossword widget col-4 ${displaySize}-widget`,
+    ref: impressionRef
+  }, /*#__PURE__*/external_React_default().createElement("div", {
+    className: "crossword-title-wrapper"
+  }, /*#__PURE__*/external_React_default().createElement("div", {
+    className: "crossword-badge-title-wrapper"
+  }, !hasInteracted && /*#__PURE__*/external_React_default().createElement("moz-badge", {
+    className: "crossword-new-badge",
+    "data-l10n-id": "newtab-widget-lists-label-new"
+  }), /*#__PURE__*/external_React_default().createElement("h3", {
+    className: "newtab-crossword-title"
+  }, "Daily crossword")), /*#__PURE__*/external_React_default().createElement("div", {
+    className: "crossword-context-menu-wrapper"
+  }, /*#__PURE__*/external_React_default().createElement("moz-button", {
+    className: "crossword-context-menu-button",
+    iconSrc: "chrome://global/skin/icons/more.svg",
+    menuId: "crossword-context-menu",
+    type: "ghost"
+  }), /*#__PURE__*/external_React_default().createElement("panel-list", {
+    id: "crossword-context-menu"
+  }, MENU_ACTION_ITEMS.filter(item => !(puzzleCompleted && item.hideWhenCompleted)).map(item => /*#__PURE__*/external_React_default().createElement("panel-item", {
+    key: item.key,
+    className: item.key,
+    onClick: () => handleMenuAction(item.action)
+  }, item.label)), /*#__PURE__*/external_React_default().createElement("panel-item", {
+    className: "powered-by-particle",
+    onClick: handlePoweredByParticle
+  }, "Powered by Particle"), /*#__PURE__*/external_React_default().createElement("hr", null), widgetsMayBeMaximized && /*#__PURE__*/external_React_default().createElement("panel-item", {
+    submenu: "crossword-size-submenu"
+  }, /*#__PURE__*/external_React_default().createElement("span", {
+    "data-l10n-id": "newtab-widget-menu-change-size"
+  }), /*#__PURE__*/external_React_default().createElement("panel-list", {
+    ref: sizeSubmenuRef,
+    slot: "submenu",
+    id: "crossword-size-submenu"
+  }, ["medium", "large"].map(size => /*#__PURE__*/external_React_default().createElement("panel-item", {
+    key: size,
+    type: "checkbox",
+    checked: widgetSize === size || undefined,
+    "data-size": size,
+    "data-l10n-id": `newtab-widget-size-${size}`
+  })))), /*#__PURE__*/external_React_default().createElement(MoveSubmenu, {
+    widgetId: "crossword",
+    widgetEnabledMap: widgetEnabledMap
+  }), /*#__PURE__*/external_React_default().createElement("panel-item", {
+    "data-l10n-id": "newtab-widget-menu-hide",
+    onClick: handleCrosswordHide
+  }), /*#__PURE__*/external_React_default().createElement("panel-item", {
+    className: "learn-more",
+    onClick: handleLearnMore
+  }, "Learn more")))), /*#__PURE__*/external_React_default().createElement("div", {
+    className: "crossword-body"
+  }, /*#__PURE__*/external_React_default().createElement("iframe", {
+    ref: iframeRef,
+    className: "crossword-frame",
+    title: "Crossword",
+    src: crosswordEndpoint
+    // allow-same-origin is required for the crossword to work, but is
+    // currently under security review to see if it's safe to keep in our codebase right now.
+    ,
+    sandbox: "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+  })));
+}
+
+;// CONCATENATED MODULE: ./content-src/components/Widgets/Stocks/StockTicker.jsx
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+
+function getDirection(changePercent) {
+  const value = parseFloat(String(changePercent ?? "").replace(/[^0-9.-]/g, ""));
+  if (!Number.isFinite(value) || value === 0) {
+    return "flat";
+  }
+  return value > 0 ? "up" : "down";
+}
+
+// The feed hands us Merino's preformatted values: last_price like "$559.44 USD"
+// and todays_change_perc like "+0.2" (US formatting, no percent sign). Parse the
+// number back out and reformat it for the viewer's locale, so the decimal
+// separator, currency symbol, and percent sign follow local conventions.
+function parseAmount(raw) {
+  const value = parseFloat(String(raw ?? "").replace(/[^0-9.-]/g, ""));
+  return Number.isFinite(value) ? value : null;
+}
+
+// How many decimal places the source value carries, so the formatted output
+// keeps the same precision Merino sent (e.g. "0.2" stays 1 place, "0.00" stays 2).
+function decimalPlaces(raw) {
+  const decimals = String(raw ?? "").match(/\.(\d+)/);
+  return decimals ? decimals[1].length : 0;
+}
+function formatPrice(price, locale) {
+  const value = parseAmount(price);
+  if (value === null) {
+    return String(price ?? "");
+  }
+  return new Intl.NumberFormat(locale, {
+    style: "currency",
+    // For now the feed only returns US stocks and ETFs, which are all priced
+    // in USD, so the currency is fixed here.
+    currency: "USD",
+    currencyDisplay: "narrowSymbol"
+  }).format(value);
+}
+function formatChange(change, locale) {
+  const value = parseAmount(change);
+  if (value === null) {
+    return String(change ?? "");
+  }
+  const places = decimalPlaces(change);
+  // Merino sends the value already in percent units ("0.2" means 0.2%), but the
+  // percent style expects a ratio, so divide by 100.
+  return new Intl.NumberFormat(locale, {
+    style: "percent",
+    signDisplay: "exceptZero",
+    minimumFractionDigits: places,
+    maximumFractionDigits: places
+  }).format(value / 100);
+}
+const TICKER_STATUS_L10N_ID = {
+  up: "newtab-stocks-ticker-status-up",
+  down: "newtab-stocks-ticker-status-down",
+  flat: "newtab-stocks-ticker-status-flat"
+};
+
+// A single read-only ticker card. The visible rows are hidden from screen
+// readers; the spoken label comes from the localized `.stock-ticker-sr` span
+// instead (one of the newtab-stocks-ticker-status-* messages, by direction).
+function StockTicker({
+  loading,
+  size = "medium",
+  name: stockName,
+  ticker,
+  price,
+  changePercent
+}) {
+  const direction = getDirection(changePercent);
+  const locale = typeof navigator !== "undefined" ? navigator.language : undefined;
+  const displayPrice = formatPrice(price, locale);
+  const displayChange = formatChange(changePercent, locale);
+  // Flat is a sideways arrow, so it mirrors for right-to-left locales. The URL
+  // is built in JS like the other newtab arrows, not as a CSS url(): a static
+  // reference to shaft-arrow-right.svg makes browser_all_files_referenced.js
+  // flag the icon.
+  const isRTL = typeof document !== "undefined" && document.dir === "rtl";
+  const indicatorStyle = direction === "flat" ? {
+    backgroundImage: `url("chrome://global/skin/icons/shaft-arrow-${isRTL ? "left" : "right"}.svg")`
+  } : undefined;
+  const changeText = /*#__PURE__*/external_React_default().createElement("span", {
+    className: `stock-ticker-change stock-ticker-change--${direction}`
+  }, displayChange);
+  return /*#__PURE__*/external_React_default().createElement("li", {
+    className: `stock-ticker stock-ticker--${size}`,
+    "aria-hidden": loading ? "true" : undefined
+  }, !loading && /*#__PURE__*/external_React_default().createElement("span", {
+    className: "stock-ticker-sr",
+    "data-l10n-id": TICKER_STATUS_L10N_ID[direction],
+    "data-l10n-args": JSON.stringify({
+      name: stockName || ticker,
+      change: displayChange,
+      price: displayPrice
+    })
+  }), /*#__PURE__*/external_React_default().createElement("span", {
+    className: `stock-indicator stock-indicator--${direction}`,
+    style: indicatorStyle,
+    "aria-hidden": "true"
+  }), /*#__PURE__*/external_React_default().createElement("span", {
+    className: "stock-ticker-label",
+    "aria-hidden": "true"
+  }, size === "large" ? /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, /*#__PURE__*/external_React_default().createElement("span", {
+    className: "stock-ticker-line"
+  }, /*#__PURE__*/external_React_default().createElement("span", {
+    className: "stock-ticker-name"
+  }, stockName), /*#__PURE__*/external_React_default().createElement("span", {
+    className: "stock-ticker-dot"
+  }), /*#__PURE__*/external_React_default().createElement("span", {
+    className: "stock-ticker-symbol"
+  }, ticker)), /*#__PURE__*/external_React_default().createElement("span", {
+    className: "stock-ticker-line"
+  }, changeText, /*#__PURE__*/external_React_default().createElement("span", {
+    className: "stock-ticker-dot"
+  }), /*#__PURE__*/external_React_default().createElement("span", {
+    className: "stock-ticker-price"
+  }, displayPrice))) : /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, /*#__PURE__*/external_React_default().createElement("span", {
+    className: "stock-ticker-line"
+  }, /*#__PURE__*/external_React_default().createElement("span", {
+    className: "stock-ticker-symbol"
+  }, ticker), /*#__PURE__*/external_React_default().createElement("span", {
+    className: "stock-ticker-dot"
+  }), /*#__PURE__*/external_React_default().createElement("span", {
+    className: "stock-ticker-price"
+  }, displayPrice)), changeText)));
+}
+
+;// CONCATENATED MODULE: ./content-src/components/Widgets/Stocks/StocksError.jsx
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+
+
+
+// The Stocks widget's error box. It only mounts while there's an error, so the
+// intersection observer set up on mount reports the load error the first time
+// the message is actually on screen.
+function StocksError({
+  recordError
+}) {
+  const errorFired = (0,external_React_namespaceObject.useRef)(false);
+  const handleErrorIntersection = (0,external_React_namespaceObject.useCallback)(() => {
+    if (errorFired.current) {
+      return;
+    }
+    errorFired.current = true;
+    recordError("load_error");
+  }, [recordError]);
+  const errorRef = useIntersectionObserver(handleErrorIntersection);
+  return (
+    /*#__PURE__*/
+    // role="alert" so a screen reader announces the failure when the box
+    // appears, since it replaces the widget's data without moving focus.
+    external_React_default().createElement("div", {
+      className: "stocks-error",
+      role: "alert",
+      ref: el => {
+        errorRef.current = [el];
+      }
+    }, /*#__PURE__*/external_React_default().createElement("span", {
+      className: "icon icon-info-warning",
+      "aria-hidden": "true"
+    }), /*#__PURE__*/external_React_default().createElement("p", {
+      className: "stocks-error-text",
+      "data-l10n-id": "newtab-stocks-error-not-available"
+    }))
+  );
+}
+
+;// CONCATENATED MODULE: ./content-src/components/Widgets/Stocks/Stocks.jsx
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+// eslint-disable-next-line no-unused-vars
+
+
+
+
+
+
+
+
+
+const STOCKS_ENTRY = WIDGET_REGISTRY.find(w => w.id === "stocks");
+const STOCKS_PLACEHOLDER_COUNT = 4;
+function Stocks_Stocks({
+  dispatch,
+  handleUserInteraction,
+  widgetsMayBeMaximized,
+  widgetEnabledMap
+}) {
+  const prefs = (0,external_ReactRedux_namespaceObject.useSelector)(state => state.Prefs.values);
+  const {
+    tickers,
+    error
+  } = (0,external_ReactRedux_namespaceObject.useSelector)(state => state.Stocks);
+
+  // Resolve size through the registry helper, not the pref, so trainhop and the
+  // default can apply.
+  const widgetSize = resolveWidgetSize(STOCKS_ENTRY, prefs);
+  const showError = error && !tickers.length;
+
+  // Show the "New" badge until the user first interacts with the widget;
+  // handleInteraction flips widgets.stocks.interaction, which removes it.
+  const hasInteracted = prefs["widgets.stocks.interaction"];
+  const {
+    impressionRef,
+    recordUserAction,
+    recordError
+  } = useWidgetTelemetry({
+    dispatch,
+    widget: STOCKS_ENTRY,
+    widgetSize
+  });
+
+  // Any user action flips widgets.stocks.interaction (idempotent, one-way),
+  // matching the other widgets. Hiding the widget is not an interaction.
+  const handleInteraction = (0,external_React_namespaceObject.useCallback)(() => handleUserInteraction("stocks"), [handleUserInteraction]);
+  const handleChangeSize = (0,external_React_namespaceObject.useCallback)(size => {
+    (0,external_ReactRedux_namespaceObject.batch)(() => {
+      dispatch(actionCreators.OnlyToMain({
+        type: actionTypes.SET_PREF,
+        data: {
+          name: STOCKS_ENTRY.sizePref,
+          value: size
+        }
+      }));
+      recordUserAction("change_size", {
+        source: "context_menu",
+        value: size,
+        size
+      });
+      handleInteraction();
+    });
+  }, [dispatch, recordUserAction, handleInteraction]);
+
+  // Placeholder: a real ticker search will replace this telemetry-only stub in
+  // a follow-up.
+  function handleSearchTickers() {
+    recordUserAction("search_tickers", {
+      source: "context_menu"
+    });
+    handleInteraction();
+  }
+
+  // The shared footer opens the support link; here we only record the click.
+  function handleLearnMore() {
+    recordUserAction("learn_more", {
+      source: "context_menu"
+    });
+    handleInteraction();
+  }
+  return /*#__PURE__*/external_React_default().createElement("article", {
+    className: `stocks widget col-4 ${widgetSize}-widget`,
+    ref: impressionRef
+  }, /*#__PURE__*/external_React_default().createElement("div", {
+    className: "stocks-title-wrapper"
+  }, /*#__PURE__*/external_React_default().createElement("div", {
+    className: "stocks-badge-title-wrapper"
+  }, !hasInteracted && !!tickers.length && /*#__PURE__*/external_React_default().createElement("moz-badge", {
+    className: "stocks-new-badge",
+    "data-l10n-id": "newtab-widget-lists-label-new"
+  }), /*#__PURE__*/external_React_default().createElement("span", {
+    className: "stocks-title",
+    "data-l10n-id": "newtab-stocks-widget-title"
+  })), /*#__PURE__*/external_React_default().createElement("div", {
+    className: "stocks-context-menu-wrapper"
+  }, /*#__PURE__*/external_React_default().createElement("moz-button", {
+    className: "stocks-context-menu-button",
+    iconSrc: "chrome://global/skin/icons/more.svg",
+    menuId: "stocks-context-menu",
+    type: "icon ghost",
+    size: "small",
+    "data-l10n-id": "newtab-stocks-widget-menu-button"
+  }), /*#__PURE__*/external_React_default().createElement("panel-list", {
+    id: "stocks-context-menu"
+  }, /*#__PURE__*/external_React_default().createElement("panel-item", {
+    "data-l10n-id": "newtab-stocks-menu-search",
+    onClick: handleSearchTickers
+  }), /*#__PURE__*/external_React_default().createElement(WidgetMenuFooter, {
+    dispatch: dispatch,
+    widgetId: "stocks",
+    widgetEnabledMap: widgetEnabledMap,
+    widgetName: "stocks",
+    enabledPref: STOCKS_ENTRY.enabledPref,
+    widgetSize: widgetSize,
+    learnMoreL10nId: "newtab-stocks-menu-learn-more",
+    onLearnMore: handleLearnMore,
+    sizeSubmenu: widgetsMayBeMaximized ? /*#__PURE__*/external_React_default().createElement(SizeSubmenu, {
+      submenuId: "stocks-size-submenu",
+      sizes: ["medium", "large"],
+      checkedSize: widgetSize,
+      onChangeSize: handleChangeSize
+    }) : null
+  })))), /*#__PURE__*/external_React_default().createElement("div", {
+    className: "stocks-body"
+  }, showError && /*#__PURE__*/external_React_default().createElement(StocksError, {
+    recordError: recordError
+  }), !showError && widgetSize === "medium" && /*#__PURE__*/external_React_default().createElement("ul", {
+    className: `stocks-grid${tickers.length ? "" : " stocks-grid--loading"}`
+  }, tickers.length ? tickers.map(t => /*#__PURE__*/external_React_default().createElement(StockTicker, {
+    key: t.ticker,
+    name: t.name,
+    ticker: t.ticker,
+    price: t.last_price,
+    changePercent: t.todays_change_perc
+  })) : Array.from({
+    length: STOCKS_PLACEHOLDER_COUNT
+  }).map((_, i) => /*#__PURE__*/external_React_default().createElement(StockTicker, {
+    key: i,
+    loading: true
+  }))), !showError && widgetSize === "large" && /*#__PURE__*/external_React_default().createElement("ul", {
+    className: `stocks-list${tickers.length ? "" : " stocks-list--loading"}`
+  }, tickers.length ? tickers.map(t => /*#__PURE__*/external_React_default().createElement(StockTicker, {
+    key: t.ticker,
+    size: "large",
+    name: t.name,
+    ticker: t.ticker,
+    price: t.last_price,
+    changePercent: t.todays_change_perc
+  })) : Array.from({
+    length: STOCKS_PLACEHOLDER_COUNT
+  }).map((_, i) => /*#__PURE__*/external_React_default().createElement(StockTicker, {
+    key: i,
+    size: "large",
+    loading: true
+  })))));
+}
+
+;// CONCATENATED MODULE: ./content-src/components/Widgets/PictureOfTheDay/PictureOfTheDay.jsx
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+// eslint-disable-next-line no-unused-vars
+
+
+
+
+
+
+
+const PICTURE_OF_THE_DAY_ENTRY = WIDGET_REGISTRY.find(w => w.id === "pictureOfTheDay");
+
+// Whether the "Set as wallpaper" feature is enabled. The dedicated
+// widgetPictureOfTheDay trainhop object wins, then the legacy widgets.* key, then
+// the pref (each checked with !== undefined so a trainhop `false` can turn the
+// feature off even when the pref default is `true`).
+function resolveSetAsWallpaperEnabled(prefs) {
+  const dedicated = prefs.trainhopConfig?.widgetPictureOfTheDay?.setAsWallpaperEnabled;
+  if (dedicated !== undefined) {
+    return dedicated;
+  }
+  const shared = prefs.trainhopConfig?.widgets?.pictureOfTheDaySetAsWallpaperEnabled;
+  if (shared !== undefined) {
+    return shared;
+  }
+  return Boolean(prefs["widgets.pictureOfTheDay.setAsWallpaper.enabled"]);
+}
+
+// How long the confirmation checkmark shows after setting the wallpaper.
+const JUST_SET_CHECKMARK_MS = 2000;
+
+// "Set wallpaper" button icons: the canvas icon by default, swapped for a
+// checkmark during the brief post-set confirmation.
+const SET_WALLPAPER_ICON = "chrome://browser/skin/canvas.svg";
+const SET_WALLPAPER_CHECK_ICON = "chrome://global/skin/icons/check.svg";
+
+// The daily Merino picture (image, attribution, description, "Set wallpaper"),
+// or a sunrise-gradient empty state with an eye button when it's hidden/absent.
+const PictureOfTheDay_PictureOfTheDay = ({
+  dispatch,
+  handleUserInteraction,
+  widgetsMayBeMaximized,
+  widgetEnabledMap
+}) => {
+  const prefs = (0,external_ReactRedux_namespaceObject.useSelector)(state => state.Prefs.values);
+  const pictureData = (0,external_ReactRedux_namespaceObject.useSelector)(state => state.PictureOfTheDay);
+  const widgetSize = resolveWidgetSize(PICTURE_OF_THE_DAY_ENTRY, prefs);
+
+  // Only offer the "Set wallpaper" CTA when the feature is enabled and wallpapers
+  // are on and custom wallpapers are allowed, since this action sets a custom
+  // wallpaper.
+  const canSetWallpaper = Boolean(resolveSetAsWallpaperEnabled(prefs) && prefs["newtabWallpapers.enabled"] && prefs["newtabWallpapers.customWallpaper.enabled"]);
+
+  // Fall back to the empty state when the picture fails to load (e.g. a cached
+  // URL opened offline, or a broken/404 image) instead of showing a broken
+  // image. Reset when a new picture arrives so the next day's image is tried.
+  const [imageFailed, setImageFailed] = (0,external_React_namespaceObject.useState)(false);
+  (0,external_React_namespaceObject.useEffect)(() => {
+    setImageFailed(false);
+  }, [pictureData.thumbnailUrl]);
+
+  // Dismissal is keyed to the picture's date so a new day's picture shows again
+  // automatically (Bug 2050972). Edge case: Merino may omit published_date, and
+  // without a key "Hide today's picture" would silently no-op, so fall back to
+  // the local day. Tradeoff: hide then tracks the user's local clock, so an
+  // undated picture restores at local midnight even if Merino hasn't rotated it.
+  const pictureDate = pictureData.publishedDate || new Date().toDateString();
+  const dismissed = pictureDate === prefs["widgets.pictureOfTheDay.dismissedDate"];
+  // The picture is the active wallpaper only while the stored published date
+  // matches the currently-shown picture (mirrors the dismissed check above, so a
+  // new day's picture automatically re-offers the CTA) AND wallpapers are toggled
+  // on. Toggling wallpapers off in the Content section keeps the picture selected
+  // but hidden, so the checkmark hides while off and returns when toggled back on.
+  const isSetAsWallpaper = Boolean(prefs["newtabWallpapers.user.enabled"]) && pictureDate === prefs["widgets.pictureOfTheDay.wallpaperActive"];
+  const hasPicture = Boolean(pictureData.thumbnailUrl) && !dismissed && !imageFailed;
+
+  // Show the "New" badge until the user first interacts with the widget;
+  // handleInteraction flips widgets.pictureOfTheDay.interaction on any action,
+  // which removes it.
+  const hasInteracted = prefs["widgets.pictureOfTheDay.interaction"];
+
+  // Show a brief checkmark right after the user sets the wallpaper, then settle
+  // into the collapsed "already set" state.
+  const [justSet, setJustSet] = (0,external_React_namespaceObject.useState)(false);
+  (0,external_React_namespaceObject.useEffect)(() => {
+    if (!justSet) {
+      return undefined;
+    }
+    const timer = setTimeout(() => setJustSet(false), JUST_SET_CHECKMARK_MS);
+    return () => clearTimeout(timer);
+  }, [justSet]);
+
+  // After setting, keep the button collapsed for the current hover/focus
+  // session so it doesn't pop open to the pill the moment the checkmark clears;
+  // a fresh hover (after leaving the widget) expands it again.
+  const [suppressExpand, setSuppressExpand] = (0,external_React_namespaceObject.useState)(false);
+  const {
+    impressionRef,
+    recordUserAction,
+    recordEnabled
+  } = useWidgetTelemetry({
+    dispatch,
+    widget: PICTURE_OF_THE_DAY_ENTRY,
+    widgetSize
+  });
+
+  // Flip widgets.pictureOfTheDay.interaction on the first user action; every
+  // handler calls it so no action is missed (the flip is idempotent).
+  const handleInteraction = (0,external_React_namespaceObject.useCallback)(() => handleUserInteraction("pictureOfTheDay"), [handleUserInteraction]);
+
+  // Alt text uses the (localized) description when present, else a localized
+  // generic fallback (a11y decision, Bug 2050975; the raw image title was
+  // rejected as unreliable). Resolved via the l10n value API (computed string).
+  const [fallbackAlt, setFallbackAlt] = (0,external_React_namespaceObject.useState)("");
+  (0,external_React_namespaceObject.useEffect)(() => {
+    document.l10n?.formatValues?.([{
+      id: "newtab-picture-image-alt"
+    }])?.then(([value]) => value && setFallbackAlt(value));
+  }, []);
+  const imageAlt = pictureData.description || fallbackAlt;
+  const handleHide = () => {
+    (0,external_ReactRedux_namespaceObject.batch)(() => {
+      dispatch(actionCreators.OnlyToMain({
+        type: actionTypes.SET_PREF,
+        data: {
+          name: PICTURE_OF_THE_DAY_ENTRY.enabledPref,
+          value: false
+        }
+      }));
+      // Disabling the widget is not an interaction, so it does not flip the
+      // interaction pref.
+      recordEnabled(false, {
+        source: "context_menu"
+      });
+    });
+  };
+  const handleChangeSize = (0,external_React_namespaceObject.useCallback)(size => {
+    (0,external_ReactRedux_namespaceObject.batch)(() => {
+      dispatch(actionCreators.OnlyToMain({
+        type: actionTypes.SET_PREF,
+        data: {
+          name: PICTURE_OF_THE_DAY_ENTRY.sizePref,
+          value: size
+        }
+      }));
+      recordUserAction("change_size", {
+        source: "context_menu",
+        value: size,
+        size
+      });
+      handleInteraction();
+    });
+  }, [dispatch, recordUserAction, handleInteraction]);
+  const sizeSubmenuRef = useSizeSubmenu(handleChangeSize);
+  const handleLearnMore = () => {
+    (0,external_ReactRedux_namespaceObject.batch)(() => {
+      dispatch(actionCreators.OnlyToMain({
+        type: actionTypes.OPEN_LINK,
+        data: {
+          url: "https://support.mozilla.org/kb/firefox-new-tab-widgets",
+          where: "tab"
+        }
+      }));
+      recordUserAction("learn_more", {
+        source: "context_menu"
+      });
+      handleInteraction();
+    });
+  };
+  const handleManageWallpaper = () => {
+    (0,external_ReactRedux_namespaceObject.batch)(() => {
+      dispatch({
+        type: actionTypes.SHOW_PERSONALIZE
+      });
+      recordUserAction("manage_wallpaper", {
+        source: "context_menu"
+      });
+      handleInteraction();
+    });
+  };
+  const setDismissedDate = value => dispatch(actionCreators.OnlyToMain({
+    type: actionTypes.SET_PREF,
+    data: {
+      name: "widgets.pictureOfTheDay.dismissedDate",
+      value
+    }
+  }));
+  const handleHidePhoto = () => {
+    (0,external_ReactRedux_namespaceObject.batch)(() => {
+      setDismissedDate(pictureDate);
+      recordUserAction("hide_photo", {
+        source: "context_menu"
+      });
+      handleInteraction();
+    });
+  };
+  const handleShow = (source = "widget") => {
+    (0,external_ReactRedux_namespaceObject.batch)(() => {
+      setDismissedDate("");
+      recordUserAction("show_picture", {
+        source
+      });
+      handleInteraction();
+    });
+  };
+
+  // The Merino image host doesn't send CORS headers, so the picture bytes can
+  // only be read in the privileged main process. The feed does the fetch,
+  // derives the theme, and applies it as the custom wallpaper; show a checkmark
+  // confirmation immediately.
+  const handleSetWallpaper = () => {
+    // Once the picture is the active wallpaper the button is just a status
+    // checkmark, so clicking it is a no-op.
+    if (isSetAsWallpaper) {
+      return;
+    }
+    (0,external_ReactRedux_namespaceObject.batch)(() => {
+      dispatch(actionCreators.OnlyToMain({
+        type: actionTypes.WIDGETS_PICTURE_SET_WALLPAPER
+      }));
+      recordUserAction("set_wallpaper", {
+        source: "widget"
+      });
+      handleInteraction();
+    });
+    setJustSet(true);
+    setSuppressExpand(true);
+  };
+
+  // The image, source line, and description are anchors whose href opens the
+  // picture's source page (Wikimedia Commons) in the current tab via native
+  // navigation; the handler only records telemetry (mirrors the Weather widget).
+  const canOpenSource = Boolean(pictureData.sourceUrl);
+  const handleOpenSource = () => {
+    (0,external_ReactRedux_namespaceObject.batch)(() => {
+      recordUserAction("open_source", {
+        source: "widget"
+      });
+      handleInteraction();
+    });
+  };
+
+  // The license name is an anchor whose href opens the license terms (Creative
+  // Commons) in the current tab, separate from the source page link above.
+  const canOpenLicense = Boolean(pictureData.licenseUrl);
+  const handleOpenLicense = () => {
+    (0,external_ReactRedux_namespaceObject.batch)(() => {
+      recordUserAction("open_license", {
+        source: "widget"
+      });
+      handleInteraction();
+    });
+  };
+
+  // Attribution line under the title: "© {author} / {source} / {license}".
+  // Each part renders only when its field is present; the source and license
+  // are links (when their URLs are supplied), the author is plain text.
+  const renderAttribution = () => {
+    const parts = [];
+    if (pictureData.author) {
+      parts.push(/*#__PURE__*/external_React_default().createElement("span", {
+        key: "author",
+        className: "picture-of-the-day-attribution-author",
+        "data-l10n-id": "newtab-picture-attribution-author",
+        "data-l10n-args": JSON.stringify({
+          author: pictureData.author
+        })
+      }));
+    }
+    if (canOpenSource) {
+      parts.push(/*#__PURE__*/external_React_default().createElement("a", {
+        key: "source",
+        href: pictureData.sourceUrl,
+        className: "picture-of-the-day-attribution-link picture-of-the-day-source-link",
+        "data-l10n-id": "newtab-picture-attribution-source-link",
+        onClick: handleOpenSource
+      }));
+    }
+    if (pictureData.licenseLabel) {
+      parts.push(canOpenLicense ? /*#__PURE__*/external_React_default().createElement("a", {
+        key: "license",
+        href: pictureData.licenseUrl,
+        className: "picture-of-the-day-attribution-link picture-of-the-day-source-link",
+        "data-l10n-id": "newtab-picture-attribution-license",
+        "data-l10n-args": JSON.stringify({
+          license: pictureData.licenseLabel
+        }),
+        onClick: handleOpenLicense
+      }, pictureData.licenseLabel) : /*#__PURE__*/external_React_default().createElement("span", {
+        key: "license",
+        className: "picture-of-the-day-attribution-item"
+      }, pictureData.licenseLabel));
+    }
+    if (!parts.length) {
+      return null;
+    }
+    return /*#__PURE__*/external_React_default().createElement("p", {
+      className: "picture-of-the-day-attribution"
+    }, parts.map((part, i) => /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, {
+      key: part.key
+    }, i > 0 ? /*#__PURE__*/external_React_default().createElement("span", {
+      className: "picture-of-the-day-attribution-sep",
+      "aria-hidden": "true"
+    }, " / ") : null, part)));
+  };
+  const pictureImage = /*#__PURE__*/external_React_default().createElement("img", {
+    className: "picture-of-the-day-image",
+    src: pictureData.thumbnailUrl,
+    alt: imageAlt,
+    onError: () => setImageFailed(true)
+  });
+  return /*#__PURE__*/external_React_default().createElement("article", {
+    className: `picture-of-the-day widget col-4 ${widgetSize}-widget${hasPicture ? " has-picture" : ""}`,
+    ref: impressionRef,
+    onMouseLeave: () => setSuppressExpand(false),
+    onBlur: e => {
+      // Only reset when focus leaves the whole widget, not when it moves
+      // between the menu and button inside it.
+      if (!e.currentTarget.contains(e.relatedTarget)) {
+        setSuppressExpand(false);
+      }
+    }
+  }, /*#__PURE__*/external_React_default().createElement("div", {
+    className: "picture-of-the-day-toolbar"
+  }, hasPicture ? /*#__PURE__*/external_React_default().createElement("div", {
+    className: "picture-of-the-day-heading"
+  }, /*#__PURE__*/external_React_default().createElement("div", {
+    className: "picture-of-the-day-title-row"
+  }, !hasInteracted && /*#__PURE__*/external_React_default().createElement("moz-badge", {
+    className: "picture-of-the-day-new-badge",
+    "data-l10n-id": "newtab-widget-lists-label-new"
+  }), /*#__PURE__*/external_React_default().createElement("p", {
+    className: "picture-of-the-day-source",
+    "data-l10n-id": "newtab-picture-header-main"
+  })), renderAttribution()) : null, /*#__PURE__*/external_React_default().createElement("div", {
+    className: "picture-of-the-day-context-menu-wrapper"
+  }, /*#__PURE__*/external_React_default().createElement("moz-button", {
+    className: "picture-of-the-day-context-menu-button",
+    "data-l10n-id": "newtab-picture-widget-menu-button",
+    iconSrc: "chrome://global/skin/icons/more.svg",
+    menuId: "picture-of-the-day-context-menu",
+    type: "ghost"
+  }), /*#__PURE__*/external_React_default().createElement("panel-list", {
+    id: "picture-of-the-day-context-menu"
+  }, /*#__PURE__*/external_React_default().createElement("panel-item", {
+    "data-l10n-id": "newtab-picture-menu-manage-wallpaper",
+    onClick: handleManageWallpaper
+  }), dismissed ? /*#__PURE__*/external_React_default().createElement("panel-item", {
+    "data-l10n-id": "newtab-picture-menu-show-photo",
+    onClick: () => handleShow("context_menu")
+  }) : /*#__PURE__*/external_React_default().createElement("panel-item", {
+    "data-l10n-id": "newtab-picture-menu-hide-photo",
+    onClick: handleHidePhoto
+  }), /*#__PURE__*/external_React_default().createElement("hr", null), widgetsMayBeMaximized && /*#__PURE__*/external_React_default().createElement("panel-item", {
+    submenu: "picture-of-the-day-size-submenu"
+  }, /*#__PURE__*/external_React_default().createElement("span", {
+    "data-l10n-id": "newtab-widget-menu-change-size"
+  }), /*#__PURE__*/external_React_default().createElement("panel-list", {
+    ref: sizeSubmenuRef,
+    slot: "submenu",
+    id: "picture-of-the-day-size-submenu"
+  }, ["medium", "large"].map(size => /*#__PURE__*/external_React_default().createElement("panel-item", {
+    key: size,
+    type: "checkbox",
+    checked: widgetSize === size || undefined,
+    "data-size": size,
+    "data-l10n-id": `newtab-widget-size-${size}`
+  })))), /*#__PURE__*/external_React_default().createElement(MoveSubmenu, {
+    widgetId: "pictureOfTheDay",
+    widgetEnabledMap: widgetEnabledMap
+  }), /*#__PURE__*/external_React_default().createElement("panel-item", {
+    "data-l10n-id": "newtab-widget-menu-hide",
+    onClick: handleHide
+  }), /*#__PURE__*/external_React_default().createElement("panel-item", {
+    "data-l10n-id": "newtab-picture-menu-learn-more",
+    onClick: handleLearnMore
+  })))), hasPicture ? /*#__PURE__*/external_React_default().createElement("div", {
+    className: "picture-of-the-day-populated"
+  }, canOpenSource ? /*#__PURE__*/external_React_default().createElement("a", {
+    href: pictureData.sourceUrl,
+    className: "picture-of-the-day-image-link",
+    onClick: handleOpenSource
+  }, pictureImage) : pictureImage, /*#__PURE__*/external_React_default().createElement("div", {
+    className: "picture-of-the-day-details"
+  }, pictureData.description ? /*#__PURE__*/external_React_default().createElement("p", {
+    className: "picture-of-the-day-description"
+  }, pictureData.description) : null, canSetWallpaper ? /*#__PURE__*/external_React_default().createElement("moz-button", {
+    className: `picture-of-the-day-set-wallpaper${justSet || isSetAsWallpaper ? " is-collapsed" : ""}${suppressExpand || isSetAsWallpaper ? " no-expand" : ""}`,
+    type: "primary",
+    iconSrc: justSet || isSetAsWallpaper ? SET_WALLPAPER_CHECK_ICON : SET_WALLPAPER_ICON,
+    onClick: handleSetWallpaper,
+    "data-l10n-id": "newtab-picture-set-wallpaper"
+  }) : null)) : /*#__PURE__*/external_React_default().createElement("div", {
+    className: "picture-of-the-day-footer"
+  }, /*#__PURE__*/external_React_default().createElement("button", {
+    type: "button",
+    className: "picture-of-the-day-show-button",
+    onClick: () => handleShow("widget"),
+    "data-l10n-id": "newtab-picture-show-button"
+  }), /*#__PURE__*/external_React_default().createElement("p", {
+    className: "picture-of-the-day-message",
+    "data-l10n-id": "newtab-picture-check-back"
+  })));
+};
+
 ;// CONCATENATED MODULE: ./content-src/components/Widgets/WidgetsComponentRegistry.jsx
 /* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -20280,8 +24735,11 @@ function Clocks({
 
 
 
+
+
+
+
 const weatherEntry = WIDGET_REGISTRY.find(w => w.id === "weather");
-const clocksEntry = WIDGET_REGISTRY.find(w => w.id === "clocks");
 function WeatherRowWidget({
   dispatch,
   widgetEnabledMap
@@ -20306,24 +24764,16 @@ function WeatherSidebarWidget({
     size: "small"
   });
 }
-function ClocksRowWidget({
-  dispatch,
-  widgetEnabledMap
-}) {
-  const prefs = (0,external_ReactRedux_namespaceObject.useSelector)(state => state.Prefs.values);
-  const clocksSize = resolveWidgetSize(clocksEntry, prefs);
-  return /*#__PURE__*/external_React_default().createElement(Clocks, {
-    dispatch: dispatch,
-    size: clocksSize,
-    widgetEnabledMap: widgetEnabledMap
-  });
-}
 const WIDGET_ROW_COMPONENTS = {
   lists: Lists,
   focusTimer: FocusTimer,
   weather: WeatherRowWidget,
   sportsWidget: SportsWidget_SportsWidget,
-  clocks: ClocksRowWidget
+  clocks: Clocks,
+  privacy: Privacy,
+  crossword: Crossword,
+  stocks: Stocks_Stocks,
+  pictureOfTheDay: PictureOfTheDay_PictureOfTheDay
 };
 const WIDGET_SIDEBAR_COMPONENTS = {
   weather: WeatherSidebarWidget
@@ -20358,7 +24808,7 @@ function WidgetWrapper({
 // Elements where mousedown should start an interaction, not a widget reorder.
 // Anchors are excluded so clicking still navigates, and dragging an anchor
 // drags the widget.
-const INTERACTIVE_DESCENDANT_SELECTOR = ["button", "moz-button", "moz-checkbox", "moz-toggle", "moz-radio", "moz-select", "moz-input-text", "moz-input-password", "moz-input-search", "input", "textarea", "select", "[contenteditable='true']", "[role='button']", "[role='checkbox']", "[role='switch']", "[role='textbox']"].join(", ");
+const INTERACTIVE_DESCENDANT_SELECTOR = ["button", "moz-button", "moz-checkbox", "moz-toggle", "moz-radio", "moz-select", "moz-input-text", "moz-input-password", "moz-input-search", "input", "textarea", "select", "dialog", "[contenteditable='true']", "[role='button']", "[role='checkbox']", "[role='switch']", "[role='textbox']"].join(", ");
 
 /**
  * Builds a high-DPI drag image clone anchored at the cursor's grab point.
@@ -20564,6 +25014,7 @@ function useWidgetDnD({
   return {
     effectiveOrder,
     draggedId: mouse.draggedId,
+    previewOrder: mouse.previewOrder,
     previewOrderMap,
     handleDragStart: mouse.handleDragStart,
     handleDragOver: mouse.handleDragOver,
@@ -20571,6 +25022,149 @@ function useWidgetDnD({
     handleDragEnd: mouse.handleDragEnd,
     handleMouseDown: mouse.handleMouseDown
   };
+}
+;// CONCATENATED MODULE: ./content-src/lib/useReorderFlip.jsx
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+
+const REORDER_FLIP_MS = 160;
+
+/**
+ * Framework-agnostic FLIP (First-Last-Invert-Play) reorder animator for a grid
+ * whose tiles are repositioned by something CSS can't transition (a changed
+ * `order`, grid placement, or DOM reordering). After the layout has changed,
+ * `sync()` measures every `childSelector` element, snaps each back to where it
+ * was with an instant inverse transform, then releases it so it transitions to
+ * its new cell.
+ *
+ * Rects are keyed by the DOM node itself, so any consumer that preserves its
+ * nodes across a reorder (stable React keys, or a stable CSS `order`) works
+ * with no per-item id attribute. `skipSelector` matches tiles to leave
+ * untransformed — the one being dragged, which should track the cursor
+ * instantly rather than be flung by its own (largest) inverse transform.
+ *
+ * A sliding tile's transform also moves its hit-testing box, so with
+ * dragenter-based drop detection (TopSites) a tile sliding under a still cursor
+ * re-triggers the reorder and oscillates. The engine exposes `isAnimating()`;
+ * such a consumer should ignore reorder events while it returns true, which
+ * fully decouples detection from the animation.
+ *
+ * The caller drives intent via `sync(container, { enabled, reset })`:
+ * - `reset: true` only refreshes the baseline (measure, no animation). Used at
+ *   a drag's start so the first move animates from the tiles' current on-screen
+ *   positions rather than a stale snapshot — e.g. one captured while newtab was
+ *   preloaded offscreen, where getBoundingClientRect reports the origin.
+ * - otherwise tiles that moved animate from the previous baseline.
+ *
+ * getBoundingClientRect includes transforms, so in-flight transforms are
+ * cleared before measuring — this keeps deltas correct when a drag reorders
+ * faster than an animation can finish. The "Play" step forces a synchronous
+ * reflow to commit the inverted state instead of waiting for rAF: a native
+ * HTML5 drag runs a nested event loop where rAF callbacks are throttled, so an
+ * rAF-driven release intermittently skips the transition (most visibly on slow
+ * drags).
+ */
+function createReorderFlip({
+  childSelector,
+  skipSelector = null,
+  durationMs = REORDER_FLIP_MS
+} = {}) {
+  let prevRects = new Map();
+  let slideUntil = 0;
+  return {
+    // True while a slide is in flight. Hit-test-based consumers gate their
+    // reorder detection on this so moving tiles can't feed back into it.
+    isAnimating() {
+      return performance.now() < slideUntil;
+    },
+    sync(container, {
+      enabled = true,
+      reset = false
+    } = {}) {
+      if (!container) {
+        return;
+      }
+      const items = [...container.querySelectorAll(childSelector)];
+
+      // Clear any in-flight transform so we measure true layout positions.
+      for (const el of items) {
+        el.style.transition = "none";
+        el.style.transform = "";
+      }
+      const newRects = new Map(items.map(el => [el, el.getBoundingClientRect()]));
+      const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (enabled && !reset && !reduceMotion) {
+        const moved = [];
+        for (const el of items) {
+          if (skipSelector && el.matches(skipSelector)) {
+            continue;
+          }
+          const prev = prevRects.get(el);
+          if (!prev) {
+            continue;
+          }
+          const next = newRects.get(el);
+          const dx = prev.left - next.left;
+          const dy = prev.top - next.top;
+          if (!dx && !dy) {
+            continue;
+          }
+          // Invert: snap back to where it was, with no transition.
+          el.style.transform = `translate(${dx}px, ${dy}px)`;
+          moved.push(el);
+        }
+        if (moved.length) {
+          // Commit the inverted state as the transition's starting point, then
+          // release. The reflow read makes this synchronous and drag-loop-proof.
+          void container.offsetWidth;
+          for (const el of moved) {
+            el.style.transition = `transform ${durationMs}ms ease`;
+            el.style.transform = "";
+          }
+          slideUntil = performance.now() + durationMs;
+        }
+      }
+      prevRects = newRects;
+    }
+  };
+}
+
+/**
+ * React hook wrapper around createReorderFlip for function components. Returns a
+ * ref to put on the grid container. `orderKey` must change whenever the visual
+ * order changes; `resetKey` should change at each drag boundary (e.g. the
+ * dragged id) so the baseline is refreshed before the first move. A render
+ * where only `resetKey` changed refreshes the baseline without animating.
+ */
+function useReorderFlip({
+  orderKey,
+  resetKey = null,
+  enabled = true,
+  childSelector,
+  skipSelector = null
+} = {}) {
+  const containerRef = (0,external_React_namespaceObject.useRef)(null);
+  const engineRef = (0,external_React_namespaceObject.useRef)(null);
+  const orderRef = (0,external_React_namespaceObject.useRef)(orderKey);
+  if (!engineRef.current) {
+    engineRef.current = createReorderFlip({
+      childSelector,
+      skipSelector
+    });
+  }
+  (0,external_React_namespaceObject.useLayoutEffect)(() => {
+    const orderChanged = orderKey !== orderRef.current;
+    orderRef.current = orderKey;
+    engineRef.current.sync(containerRef.current, {
+      enabled,
+      reset: !orderChanged
+    });
+    // resetKey is a dep so a drag-start refresh fires even when orderKey is
+    // unchanged; it intentionally has no other use in the body.
+  }, [orderKey, enabled, resetKey]);
+  return containerRef;
 }
 ;// CONCATENATED MODULE: ./content-src/components/Widgets/Widgets.jsx
 function Widgets_extends() { return Widgets_extends = Object.assign ? Object.assign.bind() : function (n) { for (var e = 1; e < arguments.length; e++) { var t = arguments[e]; for (var r in t) ({}).hasOwnProperty.call(t, r) && (n[r] = t[r]); } return n; }, Widgets_extends.apply(null, arguments); }
@@ -20583,6 +25177,7 @@ function Widgets_extends() { return Widgets_extends = Object.assign ? Object.ass
 
 // Bug 2034542: these per-widget imports can be removed once the non-Nova render
 // path (@nova-cleanup) is gone and all widgets render via WIDGET_ROW_COMPONENTS.
+
 
 
 
@@ -20613,6 +25208,9 @@ const PREF_WIDGETS_ROW_EXPANDED = "widgets.row.expanded";
 const PREF_WIDGETS_FEEDBACK_ENABLED = "widgets.feedback.enabled";
 const PREF_WIDGETS_HIDE_ALL_TOAST_ENABLED = "widgets.hideAllToast.enabled";
 const WIDGETS_FEEDBACK_URL = "https://support.mozilla.org/kb/firefox-new-tab-widgets";
+// Safety net in case transitionend never fires. Keep this above the CSS
+// height transition duration (--widget-size-transition-duration, 180ms).
+const ROW_TOGGLE_HEIGHT_ANIMATION_FALLBACK_MS = 300;
 
 // resets timer to default values (exported for testing)
 // In practice, this logic runs inside a useEffect when
@@ -20732,12 +25330,17 @@ function Widgets() {
     focusTimer: timerEnabled,
     weather: weatherEnabled && !weatherGoesToSidebar,
     sportsWidget: isWidgetEnabled(WIDGET_REGISTRY.find(w => w.id === "sportsWidget"), prefs, widgetsEnabled),
-    clocks: isWidgetEnabled(WIDGET_REGISTRY.find(w => w.id === "clocks"), prefs, widgetsEnabled)
+    clocks: isWidgetEnabled(WIDGET_REGISTRY.find(w => w.id === "clocks"), prefs, widgetsEnabled),
+    privacy: isWidgetEnabled(WIDGET_REGISTRY.find(w => w.id === "privacy"), prefs, widgetsEnabled),
+    crossword: isWidgetEnabled(WIDGET_REGISTRY.find(w => w.id === "crossword"), prefs, widgetsEnabled),
+    stocks: isWidgetEnabled(WIDGET_REGISTRY.find(w => w.id === "stocks"), prefs, widgetsEnabled),
+    pictureOfTheDay: isWidgetEnabled(WIDGET_REGISTRY.find(w => w.id === "pictureOfTheDay"), prefs, widgetsEnabled)
   };
   const widgetOrder = resolveWidgetOrder(prefs);
   const {
     effectiveOrder,
     draggedId,
+    previewOrder,
     previewOrderMap,
     handleDragStart,
     handleDragOver,
@@ -20748,6 +25351,21 @@ function Widgets() {
     widgetOrder,
     prefs,
     dispatch
+  });
+
+  // Drives the FLIP reorder animation off the actual visual id sequence: the
+  // live preview order while dragging, otherwise the committed order. Keying
+  // off the sequence keeps the key stable across the drop/dragend re-renders so
+  // the last move's animation isn't cancelled. The dragged tile is excluded so
+  // it tracks the cursor instantly instead of being flung by its own (largest)
+  // inverse transform.
+  const flipKey = (previewOrder || effectiveOrder).join(",");
+  const widgetsContainerRef = useReorderFlip({
+    orderKey: flipKey,
+    resetKey: draggedId,
+    enabled: novaEnabled,
+    childSelector: "[data-widget-id]",
+    skipSelector: ".is-dragging"
   });
   const anyWidgetInRow = WIDGET_REGISTRY.some(w => widgetEnabledMap[w.id]) || !novaEnabled && weatherForecastEnabled;
   const allWidgetsAdded = WIDGET_REGISTRY.filter(w => isWidgetAddable(w, prefs)).every(w => prefs[w.enabledPref]);
@@ -20767,6 +25385,45 @@ function Widgets() {
 
   // track previous timerEnabled state to detect when it becomes disabled
   const prevTimerEnabledRef = (0,external_React_namespaceObject.useRef)(timerEnabled);
+  const rowToggleFromHeightRef = (0,external_React_namespaceObject.useRef)(null);
+  (0,external_React_namespaceObject.useLayoutEffect)(() => {
+    const fromHeight = rowToggleFromHeightRef.current;
+    rowToggleFromHeightRef.current = null;
+    const container = widgetsContainerRef.current;
+    if (fromHeight === null || !container) {
+      return undefined;
+    }
+    const toHeight = container.getBoundingClientRect().height;
+    if (fromHeight === toHeight) {
+      return undefined;
+    }
+    container.style.height = `${fromHeight}px`;
+    container.classList.add("is-animating-height");
+    // Commit the start height before transitioning to the target.
+    void container.offsetHeight;
+    container.style.height = `${toHeight}px`;
+    let fallbackTimer;
+    // Invoked from transitionend/transitioncancel (with an event), from the
+    // fallback timer, or as the effect cleanup (no event). Ignore events
+    // bubbling up from child widgets; the container only transitions height,
+    // so its own events need no propertyName check.
+    const finishRowHeightAnimation = e => {
+      if (e && e.target !== container) {
+        return;
+      }
+      globalThis.clearTimeout(fallbackTimer);
+      container.style.height = "";
+      container.classList.remove("is-animating-height");
+      container.removeEventListener("transitionend", finishRowHeightAnimation);
+      container.removeEventListener("transitioncancel", finishRowHeightAnimation);
+    };
+    container.addEventListener("transitionend", finishRowHeightAnimation);
+    container.addEventListener("transitioncancel", finishRowHeightAnimation);
+    fallbackTimer = globalThis.setTimeout(finishRowHeightAnimation, ROW_TOGGLE_HEIGHT_ANIMATION_FALLBACK_MS);
+    return finishRowHeightAnimation;
+    // widgetsContainerRef is a stable ref from useReorderFlip; listed to satisfy
+    // exhaustive-deps, its identity never changes so only rowExpanded reruns this.
+  }, [rowExpanded, widgetsContainerRef]);
 
   // Reset timer when it becomes disabled
   (0,external_React_namespaceObject.useEffect)(() => {
@@ -20834,34 +25491,38 @@ function Widgets() {
   function toggleMaximize() {
     const newMaximizedState = !isMaximized;
     const newWidgetSize = widgetsMayBeMaximized && !newMaximizedState ? "medium" : "large";
-    (0,external_ReactRedux_namespaceObject.batch)(() => {
-      dispatch(actionCreators.SetPref(PREF_WIDGETS_MAXIMIZED, newMaximizedState));
 
-      // When Nova is enabled, treat the shared header control as a toggle
-      // between the default/full widget presentation and the compact one.
-      // Widgets at "small" are skipped — they are either in the sidebar or
-      // user-pinned and should not be moved by the row toggle.
-      //
-      // Future: if we add a "small" in-row presentation for a widget, this
-      // loop will need to distinguish between "small-in-sidebar" and
-      // "small-in-row". One way to do that is to add a hasSidebar-aware
-      // helper (e.g. isWidgetInSidebar(widget, prefs)) and only skip widgets
-      // that are actually rendered in the sidebar, not all widgets at "small".
-      // The registry already carries hasSidebar and trainhopSidebarKey, so
-      // resolveWidgetHasSidebar(widget, prefs) provides that check today.
-      if (novaEnabled) {
-        const targetSize = newMaximizedState ? "large" : "medium";
-        for (const widget of WIDGET_REGISTRY) {
-          if (resolveWidgetSize(widget, prefs) !== "small") {
-            dispatch(actionCreators.SetPref(widget.sizePref, targetSize));
-          }
+    // Batch into one SET_MULTIPLE_PREFS so the sizes return in a single broadcast,
+    // not one staggered round-trip per widget.
+    const prefUpdates = {
+      [PREF_WIDGETS_MAXIMIZED]: newMaximizedState
+    };
+
+    // When Nova is enabled, treat the shared header control as a toggle
+    // between the default/full widget presentation and the compact one.
+    // Only widgets actually rendered in the sidebar are skipped — that is the
+    // same hasSidebar + size === "small" test used in WidgetsSidebar and by
+    // weatherGoesToSidebar above, not "any small widget". A "small" widget
+    // sitting in the row is resized along with the others so it isn't left
+    // behind by the row toggle. On minimize such a widget lands at "medium"
+    // rather than returning to "small", since the size pref holds the display
+    // state directly and the pre-maximize size isn't retained.
+    if (novaEnabled) {
+      const targetSize = newMaximizedState ? "large" : "medium";
+      for (const widget of WIDGET_REGISTRY) {
+        const inSidebar = resolveWidgetHasSidebar(widget, prefs) && resolveWidgetSize(widget, prefs) === "small";
+        if (!inSidebar) {
+          prefUpdates[widget.sizePref] = targetSize;
         }
       }
-      const telemetryData = {
-        action_type: CONTAINER_ACTION_TYPES.CHANGE_SIZE_ALL,
-        action_value: newMaximizedState ? "maximize_widgets" : "minimize_widgets",
-        widget_size: newWidgetSize
-      };
+    }
+    const telemetryData = {
+      action_type: CONTAINER_ACTION_TYPES.CHANGE_SIZE_ALL,
+      action_value: newMaximizedState ? "maximize_widgets" : "minimize_widgets",
+      widget_size: newWidgetSize
+    };
+    (0,external_ReactRedux_namespaceObject.batch)(() => {
+      dispatch(actionCreators.SetMultiplePrefs(prefUpdates));
       dispatch(actionCreators.OnlyToMain({
         type: actionTypes.WIDGETS_CONTAINER_ACTION,
         data: telemetryData
@@ -20887,6 +25548,11 @@ function Widgets() {
   }
   function toggleRowExpanded() {
     const next = !rowExpanded;
+    const container = widgetsContainerRef.current;
+    const prefersReducedMotion = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    if (container && !prefersReducedMotion) {
+      rowToggleFromHeightRef.current = container.getBoundingClientRect().height;
+    }
     (0,external_ReactRedux_namespaceObject.batch)(() => {
       dispatch(actionCreators.SetPref(PREF_WIDGETS_ROW_EXPANDED, next));
       dispatch(actionCreators.OnlyToMain({
@@ -20942,11 +25608,12 @@ function Widgets() {
       className: "widgets-title-heading"
     }, /*#__PURE__*/external_React_default().createElement("h1", {
       "data-l10n-id": "newtab-widget-section-title"
-    }), showWidgetsSizeToggle ? /*#__PURE__*/external_React_default().createElement("button", {
+    }), showWidgetsSizeToggle ? /*#__PURE__*/external_React_default().createElement("moz-button", {
       id: "toggle-widgets-size-button",
-      type: "button",
       className: `widgets-expand-button${isMaximized ? " is-maximized" : ""}`,
+      size: "small",
       "data-l10n-id": isMaximized ? "newtab-widget-section-minimize" : "newtab-widget-section-maximize",
+      iconsrc: "chrome://global/skin/icons/arrow-down.svg",
       onClick: handleToggleMaximizeClick,
       onKeyDown: handleToggleMaximizeKeyDown
     }) : null);
@@ -20998,62 +25665,30 @@ function Widgets() {
   }
 
   // CSS container queries on the widgets section decide whether the toggle
-  // button is shown — see _Widgets.scss. JS builds the ordered list of
-  // enabled widget sizes and, for each possible card-column count
-  // (1–4), checks whether the layout overflows: any large past the
-  // first N positions can't fit, and any medium past N needs a medium
-  // in the first N to pair with. The matching `data-overflow-N`
-  // attribute is read by the @container rules in CSS.
-  const sizes = [];
+  // button is shown — see _Widgets.scss. The collapsed row holds one widget
+  // per card-column slot regardless of size, so for each card-column count
+  // (1–4) anything past the first N positions overflows. This keeps mediums
+  // to a single (shorter) row rather than stacking them two-deep to fill a
+  // large-height band. The matching `data-overflow-N` attribute is read by
+  // the @container rules in CSS.
   const enabledWidgetIds = [];
   // Use effectiveOrder (matches the render loop) so optimistic reorders aren't briefly mis-hidden.
   for (const id of effectiveOrder) {
     if (!WIDGET_ROW_COMPONENTS[id] || !widgetEnabledMap[id]) {
       continue;
     }
-    const entry = WIDGET_REGISTRY.find(w => w.id === id);
-    let size = entry ? resolveWidgetSize(entry, prefs) : null;
-    // Mirrors the size override applied in the render loop below — when
-    // the sports follow-teams panel is active it always renders large.
-    if (id === "sportsWidget" && sportsWidgetState === "sports-follow-state") {
-      size = "large";
-    }
-    sizes.push(size);
     enabledWidgetIds.push(id);
   }
-  const overflowsAt = cols => {
-    if (sizes.length <= cols) {
-      return false;
-    }
-    const rest = sizes.slice(cols);
-    if (rest.some(s => s === "large")) {
-      return true;
-    }
-    const partnersAvailable = sizes.slice(0, cols).filter(s => s !== "large").length;
-    return rest.length > partnersAvailable;
-  };
+  const widgetCount = enabledWidgetIds.length;
+  const overflowsAt = cols => widgetCount > cols;
   // For each viewport (cols 1–4), returns the set of widget render indices
-  // that would be clipped when the row is collapsed: any large past the
-  // first `cols` positions, plus mediums past `cols` whose pair-partner
-  // in the first `cols` is already taken. CSS keys off the matching
-  // `data-hidden-N` to make them tab-out and a11y-hide via
-  // `visibility: hidden` at that viewport.
+  // that would be clipped when the row is collapsed: everything past the
+  // first `cols` slots. CSS keys off the matching `data-hidden-N` to make
+  // them tab-out and a11y-hide at that viewport.
   const hiddenIndicesAt = cols => {
     const set = new Set();
-    if (sizes.length <= cols) {
-      return set;
-    }
-    const partnersCount = sizes.slice(0, cols).filter(s => s !== "large").length;
-    let mediumOverflowSeen = 0;
-    for (let i = cols; i < sizes.length; i++) {
-      if (sizes[i] === "large") {
-        set.add(i);
-      } else {
-        if (mediumOverflowSeen >= partnersCount) {
-          set.add(i);
-        }
-        mediumOverflowSeen++;
-      }
+    for (let i = cols; i < widgetCount; i++) {
+      set.add(i);
     }
     return set;
   };
@@ -21089,6 +25724,7 @@ function Widgets() {
     dispatch: dispatch
   }), /*#__PURE__*/external_React_default().createElement("div", {
     id: "widgets-container",
+    ref: widgetsContainerRef,
     className: `widgets-container${isMaximized ? " is-maximized" : ""}`,
     "data-row-collapsed": isCollapsed ? "" : undefined
   }, effectiveOrder.map(id => {
@@ -21179,7 +25815,8 @@ function Widgets() {
     className: "widgets-add-button-icon"
   }))), novaEnabled && /*#__PURE__*/external_React_default().createElement("moz-button", {
     className: "widgets-row-toggle",
-    type: "default",
+    type: "muted",
+    size: "small",
     "aria-expanded": rowExpanded,
     "aria-controls": "widgets-container",
     onClick: handleToggleRowExpandedClick,
@@ -21239,6 +25876,20 @@ function Widgets() {
  */
 // eslint-disable-next-line no-unsanitized/method
 const defaultImportModule = url => import(/* webpackIgnore: true */url);
+
+/**
+ * Assigns each prop as a property on the custom element. Lit-based elements
+ * already skip re-rendering when a reactive property is assigned an unchanged
+ * value, so we don't guard against that here.
+ *
+ * @param {Element} element The custom element to update.
+ * @param {object} props Properties to assign, keyed by property name.
+ */
+function applyProps(element, props) {
+  for (const [propName, propValue] of Object.entries(props)) {
+    element[propName] = propValue;
+  }
+}
 function ExternalComponentWrapper({
   type,
   className,
@@ -21253,6 +25904,10 @@ function ExternalComponentWrapper({
   const styleRef = external_React_default().useRef(null);
   const shadowRootRef = external_React_default().useRef(null);
   const l10nLinksRef = external_React_default().useRef([]);
+  // Holds the latest props so the custom element can be created with current
+  // values even though loadComponent runs asynchronously (kept updated by the
+  // sync effect below).
+  const latestPropsRef = external_React_default().useRef(props);
   const [error, setError] = external_React_default().useState(null);
   const {
     components
@@ -21319,11 +25974,7 @@ function ExternalComponentWrapper({
               element.style.setProperty(variable, style);
             }
           }
-          if (props) {
-            for (let [propName, propValue] of Object.entries(props)) {
-              element[propName] = propValue;
-            }
-          }
+          applyProps(element, latestPropsRef.current);
           customElementRef.current = element;
           containerRef.current.appendChild(element);
         }
@@ -21363,6 +26014,17 @@ function ExternalComponentWrapper({
     // which is guarded by the !customElementRef.current check.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [type, components, importModule]);
+
+  // Keep the latest props tracked (for asynchronous element creation above) and
+  // forward prop updates to the already-created custom element. The creation
+  // effect only assigns props once, so without this, later changes to props
+  // like `isIntersecting` would never reach the element.
+  external_React_default().useEffect(() => {
+    latestPropsRef.current = props;
+    if (customElementRef.current) {
+      applyProps(customElementRef.current, props);
+    }
+  });
   if (error) {
     return null;
   }
@@ -21656,7 +26318,7 @@ class _DiscoveryStreamBase extends (external_React_default()).PureComponent {
       type: "ASROUTER_NEWTAB_MESSAGE",
       messageData: this.props.Messages.messageData,
       className: "asrouter-newtab-message-wrapper"
-    }))), !!layoutRender.length && /*#__PURE__*/external_React_default().createElement(CollapsibleSection, {
+    }))), this.props.aboveContentFeed, !!layoutRender.length && /*#__PURE__*/external_React_default().createElement(CollapsibleSection, {
       className: "ds-layout",
       collapsed: topStories.pref.collapsed,
       dispatch: this.props.dispatch,
@@ -21938,9 +26600,7 @@ function SectionsMgmtPanel({
   let arrowIconSrc;
   if (novaEnabled) {
     const isRTL = typeof document !== "undefined" && document.dir === "rtl";
-    // @backward-compat { version 151 } Switch to chrome://global/skin/icons/shaft-arrow-${dir}.svg
-    // once Firefox 151 reaches Release (icons not available in toolkit until then).
-    arrowIconSrc = `chrome://newtab/content/data/content/assets/shaft-arrow-${isRTL ? "right" : "left"}.svg`;
+    arrowIconSrc = `chrome://global/skin/icons/shaft-arrow-${isRTL ? "right" : "left"}.svg`;
   }
   const panelBody = /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, /*#__PURE__*/external_React_default().createElement("h3", {
     "data-l10n-id": "newtab-section-mangage-topics-followed-topics"
@@ -21993,6 +26653,85 @@ function SectionsMgmtPanel({
   }, /*#__PURE__*/external_React_default().createElement("h1", {
     "data-l10n-id": "newtab-section-mangage-topics-title"
   })), panelBody))));
+}
+
+;// CONCATENATED MODULE: ./content-src/components/CustomizeMenu/ThemesManagementPanel/ThemesManagementPanel.jsx
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+
+
+
+// eslint-disable-next-line no-shadow
+
+
+// Full browser theme selection sub-panel. The compact `theme-picker` lives in
+// the customize panel row; the "See more themes" box-button opens this sliding
+// panel, which shows the full `theme-picker` (appearance chooser + all themes)
+// and a link out to the about:addons themes list.
+function ThemesManagementPanel({
+  onSubpanelToggle,
+  togglePanel,
+  showPanel
+}) {
+  const arrowButtonRef = (0,external_React_namespaceObject.useRef)(null);
+  const panelRef = (0,external_React_namespaceObject.useRef)(null);
+  const dispatch = (0,external_ReactRedux_namespaceObject.useDispatch)();
+
+  // Notify parent menu when subpanel opens/closes
+  (0,external_React_namespaceObject.useEffect)(() => {
+    if (onSubpanelToggle) {
+      onSubpanelToggle(showPanel);
+    }
+  }, [showPanel, onSubpanelToggle]);
+  const handlePanelEntered = () => {
+    arrowButtonRef.current?.focus();
+  };
+  const openAboutAddonsThemes = () => {
+    dispatch(actionCreators.OnlyToMain({
+      type: actionTypes.OPEN_ABOUT_ADDONS_THEMES
+    }));
+  };
+  const isRTL = typeof document !== "undefined" && document.dir === "rtl";
+  const arrowIconSrc = `chrome://global/skin/icons/shaft-arrow-${isRTL ? "right" : "left"}.svg`;
+  return /*#__PURE__*/external_React_default().createElement("div", {
+    id: "themes-management-panel",
+    className: "themes-mgmt-panel-container"
+  }, /*#__PURE__*/external_React_default().createElement("moz-box-button", {
+    onClick: togglePanel,
+    "data-l10n-id": "newtab-appearance-more-themes-button"
+  }), /*#__PURE__*/external_React_default().createElement(external_ReactTransitionGroup_namespaceObject.CSSTransition, {
+    nodeRef: panelRef,
+    in: showPanel,
+    timeout: 300,
+    classNames: "themes-mgmt-panel",
+    unmountOnExit: true,
+    onEntered: handlePanelEntered
+  }, /*#__PURE__*/external_React_default().createElement("div", {
+    ref: panelRef,
+    className: "themes-mgmt-panel"
+  }, /*#__PURE__*/external_React_default().createElement("div", {
+    className: "panel-content"
+  }, /*#__PURE__*/external_React_default().createElement("div", {
+    className: "arrow-wrapper"
+  }, /*#__PURE__*/external_React_default().createElement("moz-button", {
+    ref: arrowButtonRef,
+    type: "ghost",
+    className: "arrow-button",
+    iconSrc: arrowIconSrc,
+    onClick: togglePanel
+  }), /*#__PURE__*/external_React_default().createElement("h2", {
+    "data-l10n-id": "newtab-appearance-manage-title"
+  })), /*#__PURE__*/external_React_default().createElement("theme-picker", {
+    layout: "full",
+    showLabels: false,
+    installsource: "about:newtab"
+  }), /*#__PURE__*/external_React_default().createElement("button", {
+    className: "external-link",
+    onClick: openAboutAddonsThemes,
+    "data-l10n-id": "newtab-appearance-explore-more-themes-button"
+  })))));
 }
 
 ;// CONCATENATED MODULE: ./lib/Wallpapers/WallpaperThemeUtils.mjs
@@ -22064,6 +26803,57 @@ async function calculateTheme(win, blob) {
   return averageLuminance <= CONTRAST_BRIGHTTEXT_THRESHOLD ? "dark" : "light";
 }
 
+;// CONCATENATED MODULE: ./content-src/lib/constants.mjs
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+const IS_NEWTAB =
+  globalThis.document && globalThis.document.documentURI === "about:newtab";
+const NEWTAB_DARK_THEME = {
+  ntp_background: {
+    r: 42,
+    g: 42,
+    b: 46,
+    a: 1,
+  },
+  ntp_card_background: {
+    r: 66,
+    g: 65,
+    b: 77,
+    a: 1,
+  },
+  ntp_text: {
+    r: 249,
+    g: 249,
+    b: 250,
+    a: 1,
+  },
+  sidebar: {
+    r: 56,
+    g: 56,
+    b: 61,
+    a: 1,
+  },
+  sidebar_text: {
+    r: 249,
+    g: 249,
+    b: 250,
+    a: 1,
+  },
+};
+
+// Wallpaper category ids. These must match the `category` values the
+// wallpaper feed provides; prefer this map over bare category strings.
+const WALLPAPER_CATEGORIES = {
+  Abstracts: "abstracts",
+  Celestial: "celestial",
+  Photographs: "photographs",
+  SolidColors: "solid-colors",
+  Firefox: "firefox",
+  CustomWallpaper: "custom-wallpaper",
+};
+
 ;// CONCATENATED MODULE: ./content-src/components/WallpaperCategories/WallpaperCategories.jsx
 function WallpaperCategories_extends() { return WallpaperCategories_extends = Object.assign ? Object.assign.bind() : function (n) { for (var e = 1; e < arguments.length; e++) { var t = arguments[e]; for (var r in t) ({}).hasOwnProperty.call(t, r) && (n[r] = t[r]); } return n; }, WallpaperCategories_extends.apply(null, arguments); }
 /* This Source Code Form is subject to the terms of the Mozilla Public
@@ -22074,6 +26864,7 @@ function WallpaperCategories_extends() { return WallpaperCategories_extends = Ob
 
 
 // eslint-disable-next-line no-shadow
+
 
 
 const PREF_WALLPAPER_UPLOADED_PREVIOUSLY = "newtabWallpapers.customWallpaper.uploadedPreviously";
@@ -22133,6 +26924,29 @@ class _WallpaperCategories extends (external_React_default()).PureComponent {
     if (this.props.exitEventFired && this.props.exitEventFired !== prevProps.exitEventFired) {
       this.handleBack();
     }
+
+    // A CTA can deep-link into a specific wallpaper category by dispatching
+    // SHOW_PERSONALIZE with a wallpaperCategory. Open it once when it appears.
+    const requestedCategory = this.props.customizePanelWallpaperCategory;
+    if (requestedCategory && requestedCategory !== prevProps.customizePanelWallpaperCategory) {
+      this.openRequestedCategory(requestedCategory);
+    }
+  }
+  openRequestedCategory(categoryId) {
+    const {
+      categories
+    } = this.props.Wallpapers;
+    const index = categories?.indexOf(categoryId) ?? -1;
+    // Category may not be available in every build/region; bail if missing.
+    if (index === -1) {
+      return;
+    }
+    this.setState({
+      focusedCategoryIndex: index
+    });
+    this.openCategory(categoryId, {
+      fromUser: false
+    });
   }
   handleColorInput(event) {
     let {
@@ -22286,38 +27100,44 @@ class _WallpaperCategories extends (external_React_default()).PureComponent {
       had_uploaded_previously: !!uploadedPreviously
     });
   }
-  handleCategory = event => {
+  categoryFluentID(categoryId) {
+    switch (categoryId) {
+      case WALLPAPER_CATEGORIES.Abstracts:
+        return "newtab-wallpaper-category-title-abstract";
+      case WALLPAPER_CATEGORIES.Celestial:
+        return "newtab-wallpaper-category-title-celestial";
+      case WALLPAPER_CATEGORIES.Photographs:
+        return "newtab-wallpaper-category-title-photographs";
+      case WALLPAPER_CATEGORIES.SolidColors:
+        // @nova-cleanup(remove-conditional): Remove novaEnabled conditional and always use newtab-wallpaper-colors
+        return this.props.Prefs.values["nova.enabled"] ? "newtab-wallpaper-colors" : "newtab-wallpaper-category-title-colors";
+      case WALLPAPER_CATEGORIES.Firefox:
+        return "newtab-wallpaper-category-title-firefox";
+      default:
+        return undefined;
+    }
+  }
+
+  // Open a wallpaper category subpanel. `fromUser` distinguishes a real category
+  // click (records telemetry) from a programmatic deep-link via a CTA.
+  openCategory(categoryId, {
+    fromUser = true
+  } = {}) {
     this.setState({
-      activeCategory: event.target.id
+      activeCategory: categoryId,
+      activeCategoryFluentID: this.categoryFluentID(categoryId)
     });
-    this.handleUserEvent(actionTypes.WALLPAPER_CATEGORY_CLICK, event.target.id);
+    if (fromUser) {
+      this.handleUserEvent(actionTypes.WALLPAPER_CATEGORY_CLICK, categoryId);
+    }
 
     // Notify parent menu when subpanel opens
     if (this.props.onSubpanelToggle) {
       this.props.onSubpanelToggle(true);
     }
-    let fluent_id;
-    switch (event.target.id) {
-      case "abstracts":
-        fluent_id = "newtab-wallpaper-category-title-abstract";
-        break;
-      case "celestial":
-        fluent_id = "newtab-wallpaper-category-title-celestial";
-        break;
-      case "photographs":
-        fluent_id = "newtab-wallpaper-category-title-photographs";
-        break;
-      case "solid-colors":
-        // @nova-cleanup(remove-conditional): Remove novaEnabled conditional and always use newtab-wallpaper-colors
-        fluent_id = this.props.Prefs.values["nova.enabled"] ? "newtab-wallpaper-colors" : "newtab-wallpaper-category-title-colors";
-        break;
-      case "firefox":
-        fluent_id = "newtab-wallpaper-category-title-firefox";
-        break;
-    }
-    this.setState({
-      activeCategoryFluentID: fluent_id
-    });
+  }
+  handleCategory = event => {
+    this.openCategory(event.target.id);
   };
 
   // Custom wallpaper image upload
@@ -22483,9 +27303,7 @@ class _WallpaperCategories extends (external_React_default()).PureComponent {
     let arrowIconSrc;
     if (novaEnabled) {
       const isRTL = typeof document !== "undefined" && document.dir === "rtl";
-      // @backward-compat { version 151 } Switch to chrome://global/skin/icons/shaft-arrow-${dir}.svg
-      // once Firefox 151 reaches Release (icons not available in toolkit until then).
-      arrowIconSrc = `chrome://newtab/content/data/content/assets/shaft-arrow-${isRTL ? "right" : "left"}.svg`;
+      arrowIconSrc = `chrome://global/skin/icons/shaft-arrow-${isRTL ? "right" : "left"}.svg`;
     }
     // Enable custom color select if pref'ed on
     let showColorPicker = prefs["newtabWallpapers.customColor.enabled"];
@@ -22582,27 +27400,11 @@ class _WallpaperCategories extends (external_React_default()).PureComponent {
         const isCustomSolidColor = category === "solid-colors" && activeWallpaper.startsWith("solid-color-picker");
         const thumbnail = activeWallpaperObj || sortedList[0];
         let fluent_id;
-        switch (category) {
-          case "abstracts":
-            fluent_id = "newtab-wallpaper-category-title-abstract";
-            break;
-          case "celestial":
-            fluent_id = "newtab-wallpaper-category-title-celestial";
-            break;
-          case "custom-wallpaper":
-            // @nova-cleanup(remove-conditional): Remove novaEnabled conditional and always use newtab-wallpaper-add-an-image
-            fluent_id = novaEnabled ? "newtab-wallpaper-add-an-image" : "newtab-wallpaper-upload-image";
-            break;
-          case "photographs":
-            fluent_id = "newtab-wallpaper-category-title-photographs";
-            break;
-          case "solid-colors":
-            // @nova-cleanup(remove-conditional): Remove novaEnabled conditional and always use newtab-wallpaper-colors
-            fluent_id = novaEnabled ? "newtab-wallpaper-colors" : "newtab-wallpaper-category-title-colors";
-            break;
-          case "firefox":
-            fluent_id = "newtab-wallpaper-category-title-firefox";
-            break;
+        if (category === WALLPAPER_CATEGORIES.CustomWallpaper) {
+          // @nova-cleanup(remove-conditional): Remove novaEnabled conditional and always use newtab-wallpaper-add-an-image
+          fluent_id = novaEnabled ? "newtab-wallpaper-add-an-image" : "newtab-wallpaper-upload-image";
+        } else {
+          fluent_id = this.categoryFluentID(category);
         }
         let style = {};
         if (thumbnail?.wallpaperUrl) {
@@ -22745,7 +27547,8 @@ class _WallpaperCategories extends (external_React_default()).PureComponent {
 const WallpaperCategories = (0,external_ReactRedux_namespaceObject.connect)(state => {
   return {
     Wallpapers: state.Wallpapers,
-    Prefs: state.Prefs
+    Prefs: state.Prefs,
+    customizePanelWallpaperCategory: state.App.customizePanelWallpaperCategory
   };
 })(_WallpaperCategories);
 ;// CONCATENATED MODULE: ./content-src/components/Nova/CustomizeMenu/WidgetsManagementPanel/WidgetsManagementPanel.jsx
@@ -22772,6 +27575,10 @@ function WidgetsManagementPanel({
   mayHaveListsWidget,
   mayHaveSportsWidget,
   mayHaveClocksWidget,
+  mayHavePrivacyWidget,
+  mayHaveCrosswordWidget,
+  mayHaveStocksWidget,
+  mayHavePictureOfTheDayWidget,
   setPref
 }) {
   const prefs = (0,external_ReactRedux_namespaceObject.useSelector)(state => state.Prefs.values);
@@ -22820,6 +27627,18 @@ function WidgetsManagementPanel({
         case "WIDGET_CLOCKS":
           widgetName = "clocks";
           break;
+        case "WIDGET_PRIVACY":
+          widgetName = "privacy";
+          break;
+        case "WIDGET_CROSSWORD":
+          widgetName = "crossword";
+          break;
+        case "WIDGET_STOCKS":
+          widgetName = "stocks";
+          break;
+        case "WIDGET_PICTURE_OF_THE_DAY":
+          widgetName = "picture_of_the_day";
+          break;
       }
       if (widgetName) {
         const widget = WIDGET_REGISTRY.find(w => w.telemetryName === widgetName);
@@ -22844,12 +27663,14 @@ function WidgetsManagementPanel({
     timerEnabled,
     listsEnabled,
     sportsWidgetEnabled,
-    clocksEnabled
+    clocksEnabled,
+    privacyEnabled,
+    crosswordEnabled,
+    stocksEnabled,
+    pictureOfTheDayEnabled
   } = enabledWidgets;
   const isRTL = typeof document !== "undefined" && document.dir === "rtl";
-  // @backward-compat { version 151 } Switch to chrome://global/skin/icons/shaft-arrow-${dir}.svg
-  // once Firefox 151 reaches Release (icons not available in toolkit until then).
-  const arrowIconSrc = `chrome://newtab/content/data/content/assets/shaft-arrow-${isRTL ? "right" : "left"}.svg`;
+  const arrowIconSrc = `chrome://global/skin/icons/shaft-arrow-${isRTL ? "right" : "left"}.svg`;
   return /*#__PURE__*/external_React_default().createElement("div", {
     id: "widgets-management-panel",
     className: "widgets-mgmt-panel-container"
@@ -22930,6 +27751,46 @@ function WidgetsManagementPanel({
     "data-preference": "widgets.clocks.enabled",
     "data-event-source": "WIDGET_CLOCKS",
     "data-l10n-id": "newtab-custom-widget-clock-toggle"
+  })), mayHavePrivacyWidget && /*#__PURE__*/external_React_default().createElement("div", {
+    id: "privacy-widget-section",
+    className: "section"
+  }, /*#__PURE__*/external_React_default().createElement("moz-toggle", {
+    id: "privacy-toggle",
+    pressed: privacyEnabled || null,
+    ontoggle: onToggleWidget,
+    "data-preference": "widgets.privacy.enabled",
+    "data-event-source": "WIDGET_PRIVACY",
+    "data-l10n-id": "newtab-custom-widget-privacy-toggle"
+  })), mayHaveCrosswordWidget && /*#__PURE__*/external_React_default().createElement("div", {
+    id: "crossword-widget-section",
+    className: "section"
+  }, /*#__PURE__*/external_React_default().createElement("moz-toggle", {
+    id: "crossword-toggle",
+    pressed: crosswordEnabled || null,
+    ontoggle: onToggleWidget,
+    "data-preference": "widgets.crossword.enabled",
+    "data-event-source": "WIDGET_CROSSWORD",
+    label: "Crossword"
+  })), mayHaveStocksWidget && /*#__PURE__*/external_React_default().createElement("div", {
+    id: "stocks-widget-section",
+    className: "section"
+  }, /*#__PURE__*/external_React_default().createElement("moz-toggle", {
+    id: "stocks-toggle",
+    pressed: stocksEnabled || null,
+    ontoggle: onToggleWidget,
+    "data-preference": "widgets.stocks.enabled",
+    "data-event-source": "WIDGET_STOCKS",
+    "data-l10n-id": "newtab-custom-widget-stocks-toggle"
+  })), mayHavePictureOfTheDayWidget && /*#__PURE__*/external_React_default().createElement("div", {
+    id: "picture-widget-section",
+    className: "section"
+  }, /*#__PURE__*/external_React_default().createElement("moz-toggle", {
+    id: "picture-toggle",
+    pressed: pictureOfTheDayEnabled || null,
+    ontoggle: onToggleWidget,
+    "data-preference": "widgets.pictureOfTheDay.enabled",
+    "data-event-source": "WIDGET_PICTURE_OF_THE_DAY",
+    "data-l10n-id": "newtab-custom-widget-picture-toggle"
   })))))));
 }
 
@@ -22944,8 +27805,19 @@ function ContentSection_extends() { return ContentSection_extends = Object.assig
 
 
 
+
 // @nova-cleanup(move-directory): Update import path after WidgetsManagementPanel moves to components/CustomizeMenu/
 
+
+// `theme-picker` is imported lazily, so it may still be an undefined custom element
+// when React renders it. In that state React sets props as attributes, and the lit
+// `showLabels` boolean (default true) can't be turned off via an attribute — so set the
+// property directly via a ref; lit preserves it across element upgrade.
+function hideThemePickerLabels(el) {
+  if (el) {
+    el.showLabels = false;
+  }
+}
 class ContentSection extends (external_React_default()).PureComponent {
   constructor(props) {
     super(props);
@@ -22983,6 +27855,18 @@ class ContentSection extends (external_React_default()).PureComponent {
           break;
         case "WIDGET_CLOCKS":
           widgetName = "clocks";
+          break;
+        case "WIDGET_PRIVACY":
+          widgetName = "privacy";
+          break;
+        case "WIDGET_CROSSWORD":
+          widgetName = "crossword";
+          break;
+        case "WIDGET_STOCKS":
+          widgetName = "stocks";
+          break;
+        case "WIDGET_PICTURE_OF_THE_DAY":
+          widgetName = "picture_of_the_day";
           break;
       }
       if (widgetName) {
@@ -23022,7 +27906,7 @@ class ContentSection extends (external_React_default()).PureComponent {
     let value;
     if (e.target.nodeName === "MOZ-SELECT") {
       value = parseInt(e.target.value, 10);
-    } else if (e.target.nodeName === "INPUT") {
+    } else if (e.target.nodeName === "INPUT" || e.target.nodeName === "MOZ-CHECKBOX") {
       value = e.target.checked;
       if (eventSource) {
         this.inputUserEvent(eventSource, value);
@@ -23080,11 +27964,16 @@ class ContentSection extends (external_React_default()).PureComponent {
       pocketRegion,
       mayHaveInferredPersonalization,
       mayHaveWeather,
+      mayHaveWebNotifications,
       mayHaveWidgets,
       mayHaveTimerWidget,
       mayHaveListsWidget,
       mayHaveSportsWidget,
       mayHaveClocksWidget,
+      mayHavePrivacyWidget,
+      mayHaveCrosswordWidget,
+      mayHaveStocksWidget,
+      mayHavePictureOfTheDayWidget,
       mayHaveWeatherForecast,
       openPreferences,
       wallpapersUserEnabled,
@@ -23098,6 +27987,9 @@ class ContentSection extends (external_React_default()).PureComponent {
       showSectionsMgmtPanel,
       // @nova-cleanup(remove-conditional): Remove novaEnabled
       novaEnabled,
+      browserNovaEnabled,
+      toggleThemesPanel,
+      showThemesPanel,
       wallpapersEnabled,
       toggleWidgetsManagementPanel,
       showWidgetsManagementPanel,
@@ -23108,12 +28000,17 @@ class ContentSection extends (external_React_default()).PureComponent {
       pocketEnabled,
       weatherEnabled,
       showInferredPersonalizationEnabled,
-      topSitesRowsCount
+      topSitesRowsCount,
+      webNotificationsEnabled
     } = enabledSections;
     const {
       timerEnabled,
       listsEnabled,
-      clocksEnabled
+      clocksEnabled,
+      privacyEnabled,
+      crosswordEnabled,
+      stocksEnabled,
+      pictureOfTheDayEnabled
     } = enabledWidgets;
 
     // @nova-cleanup(remove-conditional): Remove novaEnabled check and newtab-custom-stories-toggle, default to newtab-recommended-stories-toggle
@@ -23129,7 +28026,19 @@ class ContentSection extends (external_React_default()).PureComponent {
     // @nova-cleanup(remove-conditional): This conditional adds the toggle for wallpaper visibility.
     return /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, /*#__PURE__*/external_React_default().createElement("div", {
       className: "home-section"
-    }, wallpapersEnabled && /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, /*#__PURE__*/external_React_default().createElement("div", {
+    }, browserNovaEnabled && /*#__PURE__*/external_React_default().createElement("div", {
+      className: "appearance-section section"
+    }, /*#__PURE__*/external_React_default().createElement("h2", {
+      "data-l10n-id": "newtab-custom-appearance-section-title"
+    }), /*#__PURE__*/external_React_default().createElement("theme-picker", {
+      ref: hideThemePickerLabels,
+      layout: "compact",
+      installsource: "about:newtab"
+    }), /*#__PURE__*/external_React_default().createElement(ThemesManagementPanel, {
+      onSubpanelToggle: onSubpanelToggle,
+      togglePanel: toggleThemesPanel,
+      showPanel: showThemesPanel
+    })), wallpapersEnabled && /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, /*#__PURE__*/external_React_default().createElement("div", {
       className: "wallpapers-section"
     }, novaEnabled && /*#__PURE__*/external_React_default().createElement("moz-toggle", {
       id: "wallpapers-toggle",
@@ -23191,6 +28100,46 @@ class ContentSection extends (external_React_default()).PureComponent {
       "data-preference": "widgets.clocks.enabled",
       "data-event-source": "WIDGET_CLOCKS",
       "data-l10n-id": "newtab-custom-widget-clock-toggle"
+    })), mayHavePrivacyWidget && /*#__PURE__*/external_React_default().createElement("div", {
+      id: "privacy-widget-section",
+      className: "section"
+    }, /*#__PURE__*/external_React_default().createElement("moz-toggle", {
+      id: "privacy-toggle",
+      pressed: privacyEnabled || null,
+      ontoggle: this.onPreferenceSelect,
+      "data-preference": "widgets.privacy.enabled",
+      "data-event-source": "WIDGET_PRIVACY",
+      "data-l10n-id": "newtab-custom-widget-privacy-toggle"
+    })), mayHaveCrosswordWidget && /*#__PURE__*/external_React_default().createElement("div", {
+      id: "crossword-widget-section",
+      className: "section"
+    }, /*#__PURE__*/external_React_default().createElement("moz-toggle", {
+      id: "crossword-toggle",
+      pressed: !!crosswordEnabled,
+      ontoggle: this.onPreferenceSelect,
+      "data-preference": "widgets.crossword.enabled",
+      "data-event-source": "WIDGET_CROSSWORD",
+      label: "Crossword"
+    })), mayHaveStocksWidget && /*#__PURE__*/external_React_default().createElement("div", {
+      id: "stocks-widget-section",
+      className: "section"
+    }, /*#__PURE__*/external_React_default().createElement("moz-toggle", {
+      id: "stocks-toggle",
+      pressed: stocksEnabled || null,
+      ontoggle: this.onPreferenceSelect,
+      "data-preference": "widgets.stocks.enabled",
+      "data-event-source": "WIDGET_STOCKS",
+      "data-l10n-id": "newtab-custom-widget-stocks-toggle"
+    })), mayHavePictureOfTheDayWidget && /*#__PURE__*/external_React_default().createElement("div", {
+      id: "picture-widget-section",
+      className: "section"
+    }, /*#__PURE__*/external_React_default().createElement("moz-toggle", {
+      id: "picture-toggle",
+      pressed: pictureOfTheDayEnabled || null,
+      ontoggle: this.onPreferenceSelect,
+      "data-preference": "widgets.pictureOfTheDay.enabled",
+      "data-event-source": "WIDGET_PICTURE_OF_THE_DAY",
+      "data-l10n-id": "newtab-custom-widget-picture-toggle"
     })))), /*#__PURE__*/external_React_default().createElement("div", {
       className: "settings-toggles"
     },
@@ -23248,7 +28197,15 @@ class ContentSection extends (external_React_default()).PureComponent {
       value: String(num),
       "data-l10n-id": "newtab-custom-row-selector2",
       "data-l10n-args": `{"num": ${num}}`
-    })))))))),
+    })))), mayHaveWebNotifications && /*#__PURE__*/external_React_default().createElement("div", {
+      className: "more-information"
+    }, /*#__PURE__*/external_React_default().createElement("moz-toggle", {
+      id: "web-notifications-toggle",
+      pressed: webNotificationsEnabled || null,
+      ontoggle: this.onPreferenceSelect,
+      "data-preference": "showWebNotifications",
+      "data-l10n-id": "newtab-custom-web-notifications-toggle"
+    })))))),
     // @nova-cleanup(remove-conditional): Remove novaEnabled check, keep divider
     novaEnabled && mayHaveWidgets && /*#__PURE__*/external_React_default().createElement("span", {
       className: "divider",
@@ -23280,6 +28237,10 @@ class ContentSection extends (external_React_default()).PureComponent {
       mayHaveListsWidget: mayHaveListsWidget,
       mayHaveSportsWidget: mayHaveSportsWidget,
       mayHaveClocksWidget: mayHaveClocksWidget,
+      mayHavePrivacyWidget: mayHavePrivacyWidget,
+      mayHaveCrosswordWidget: mayHaveCrosswordWidget,
+      mayHaveStocksWidget: mayHaveStocksWidget,
+      mayHavePictureOfTheDayWidget: mayHavePictureOfTheDayWidget,
       mayHaveWeatherForecast: mayHaveWeatherForecast,
       weatherDisplay: weatherDisplay,
       setPref: setPref,
@@ -23309,23 +28270,16 @@ class ContentSection extends (external_React_default()).PureComponent {
     }, /*#__PURE__*/external_React_default().createElement("div", {
       className: "more-information",
       ref: this.pocketDrawerRef
-    }, mayHaveInferredPersonalization && /*#__PURE__*/external_React_default().createElement("div", {
-      className: "check-wrapper",
-      role: "presentation"
-    }, /*#__PURE__*/external_React_default().createElement("input", {
+    }, mayHaveInferredPersonalization && /*#__PURE__*/external_React_default().createElement("moz-checkbox", {
       id: "inferred-personalization",
       className: "customize-menu-checkbox",
       disabled: !pocketEnabled,
       checked: showInferredPersonalizationEnabled,
-      type: "checkbox",
       onChange: this.onPreferenceSelect,
       "data-preference": "discoverystream.sections.personalization.inferred.user.enabled",
-      "data-event-source": "INFERRED_PERSONALIZATION"
-    }), /*#__PURE__*/external_React_default().createElement("label", {
-      className: "customize-menu-checkbox-label",
-      htmlFor: "inferred-personalization",
-      "data-l10n-id": "newtab-custom-stories-personalized-checkbox-label"
-    })), mayHaveTopicSections && /*#__PURE__*/external_React_default().createElement(SectionsMgmtPanel, {
+      "data-event-source": "INFERRED_PERSONALIZATION",
+      "data-l10n-id": "newtab-custom-stories-personalized-checkbox"
+    }), mayHaveTopicSections && /*#__PURE__*/external_React_default().createElement(SectionsMgmtPanel, {
       exitEventFired: exitEventFired,
       pocketEnabled: pocketEnabled,
       onSubpanelToggle: onSubpanelToggle,
@@ -23367,6 +28321,33 @@ class ContentSection extends (external_React_default()).PureComponent {
 const CustomizeMenu_PREF_NOVA_ENABLED = "nova.enabled";
 // eslint-disable-next-line no-shadow
 
+const THEME_PICKER_ELEMENTS = ["chrome://global/content/elements/moz-visual-picker.mjs", "chrome://global/content/elements/moz-segmented-control.mjs", "chrome://global/content/elements/theme-picker.mjs"];
+const THEME_PICKER_FTL = "toolkit/global/theme-picker.ftl";
+let themePickerElementsLoaded = false;
+
+/**
+ * @backward-compat { version 155 }
+ * The `theme-picker` element, its `moz-visual-picker` / `moz-segmented-control`
+ * dependencies, and its `theme-picker.ftl` only exist in Firefox 155+. Load them lazily
+ * and only on a supported host (callers gate on `browserNovaEnabled`, which encodes the
+ * 155+ check) so their `chrome://` URLs / l10n resources are never referenced when
+ * newtab train-hops onto an older host — there a missing chrome URL is a fatal
+ * `CheckForBrokenChromeURL` process crash, not a catchable load error. The element's own
+ * `insertFTLIfNeeded` does not run in the newtab content context (no `MozXULElement`), so
+ * the ftl is registered here instead of via a static `<link>`. Remove once 155 reaches
+ * Release.
+ */
+function loadThemePickerElements() {
+  if (themePickerElementsLoaded) {
+    return;
+  }
+  themePickerElementsLoaded = true;
+  document.l10n?.addResourceIds([THEME_PICKER_FTL]);
+  for (const url of THEME_PICKER_ELEMENTS) {
+    // eslint-disable-next-line no-unsanitized/method
+    import(/* webpackIgnore: true */url).catch(() => {});
+  }
+}
 class _CustomizeMenu extends (external_React_default()).PureComponent {
   constructor(props) {
     super(props);
@@ -23387,8 +28368,16 @@ class _CustomizeMenu extends (external_React_default()).PureComponent {
       subpanelOpen: isOpen
     });
   }
+  componentDidMount() {
+    if (this.props.showing && this.props.Prefs.values.browserNovaEnabled) {
+      loadThemePickerElements();
+    }
+  }
   componentDidUpdate(prevProps) {
     if (this.props.showing && !prevProps.showing) {
+      if (this.props.Prefs.values.browserNovaEnabled) {
+        loadThemePickerElements();
+      }
       if (!this.dialogRef.current?.open) {
         this.dialogRef.current?.showModal();
       }
@@ -23427,6 +28416,10 @@ class _CustomizeMenu extends (external_React_default()).PureComponent {
     const activationWindowClass = activationWindowVariant ? `activation-window-variant-${activationWindowVariant}` : "";
     // @nova-cleanup(remove-pref): remove nova pref
     const novaEnabled = this.props.Prefs.values[CustomizeMenu_PREF_NOVA_ENABLED];
+    // Browser-wide Nova gate for the theme picker (distinct from novaEnabled).
+    const {
+      browserNovaEnabled
+    } = this.props.Prefs.values;
     return /*#__PURE__*/external_React_default().createElement("span", null, /*#__PURE__*/external_React_default().createElement(external_ReactTransitionGroup_namespaceObject.CSSTransition, {
       nodeRef: this.personalizeButtonRef,
       timeout: 300,
@@ -23444,7 +28437,7 @@ class _CustomizeMenu extends (external_React_default()).PureComponent {
       onClick: () => this.props.onOpen(),
       iconsrc: "chrome://global/skin/icons/edit-outline.svg",
       iconposition: "end",
-      type: "default"
+      type: "primary"
     }) : /*#__PURE__*/external_React_default().createElement("button", {
       ref: this.personalizeButtonRef,
       className: `${activationWindowClass} personalize-button`,
@@ -23496,6 +28489,7 @@ class _CustomizeMenu extends (external_React_default()).PureComponent {
       mayHaveTopicSections: this.props.mayHaveTopicSections,
       mayHaveInferredPersonalization: this.props.mayHaveInferredPersonalization,
       mayHaveWeather: this.props.mayHaveWeather,
+      mayHaveWebNotifications: this.props.mayHaveWebNotifications,
       mayHaveWidgets: this.props.mayHaveWidgets,
       mayHaveWeatherForecast: this.props.mayHaveWeatherForecast,
       weatherDisplay: this.props.weatherDisplay,
@@ -23503,11 +28497,18 @@ class _CustomizeMenu extends (external_React_default()).PureComponent {
       mayHaveListsWidget: this.props.mayHaveListsWidget,
       mayHaveSportsWidget: this.props.mayHaveSportsWidget,
       mayHaveClocksWidget: this.props.mayHaveClocksWidget,
+      mayHavePrivacyWidget: this.props.mayHavePrivacyWidget,
+      mayHaveCrosswordWidget: this.props.mayHaveCrosswordWidget,
+      mayHaveStocksWidget: this.props.mayHaveStocksWidget,
+      mayHavePictureOfTheDayWidget: this.props.mayHavePictureOfTheDayWidget,
       dispatch: this.props.dispatch,
       onSubpanelToggle: this.onSubpanelToggle,
       toggleSectionsMgmtPanel: this.props.toggleSectionsMgmtPanel,
       showSectionsMgmtPanel: this.props.showSectionsMgmtPanel,
       novaEnabled: novaEnabled,
+      browserNovaEnabled: browserNovaEnabled,
+      toggleThemesPanel: this.props.toggleThemesPanel,
+      showThemesPanel: this.props.showThemesPanel,
       toggleWidgetsManagementPanel: this.props.toggleWidgetsManagementPanel,
       showWidgetsManagementPanel: this.props.showWidgetsManagementPanel,
       widgetsEnabled: this.props.widgetsEnabled
@@ -23518,1047 +28519,20 @@ const CustomizeMenu = (0,external_ReactRedux_namespaceObject.connect)(state => (
   DiscoveryStream: state.DiscoveryStream,
   Prefs: state.Prefs
 }))(_CustomizeMenu);
-;// CONCATENATED MODULE: ./content-src/components/Logo/variants/FootballBounce.jsx
-/* This Source Code Form is subject to the terms of the Mozilla Public
- * License, v. 2.0. If a copy of the MPL was not distributed with this file,
- * You can obtain one at http://mozilla.org/MPL/2.0/. */
-
-/**
- * @backward-compat { version 153 }
- * The entire logo-variation feature can be removed after Firefox 153 hits
- * Release, when the 2026 World Cup is over. Delete this file, the
- * `football-bounce` entry in `LOGO_VARIATIONS` (in `Logo.jsx`), the
- * `football-bounce.webp` asset under `data/content/assets/`, and the
- * `logo.variation` pref entry in `ActivityStream.sys.mjs`.
- */
-
-
-const SPRITE_URL = "chrome://newtab/content/data/content/assets/football-bounce.webp";
-
-// 56 frames laid out as an 8-column x 7-row grid of 480x270 cells inside a
-// 3840x1890 sprite sheet. Each value is "<x> <y>" in source-image pixels.
-// Read in scanline order: top-left across to top-right, then row by row down
-// to bottom-right.
-const TRANSFORM_VALUES = "0 0;-480 0;-960 0;-1440 0;-1920 0;-2400 0;-2880 0;-3360 0;0 -270;-480 -270;-960 -270;-1440 -270;-1920 -270;-2400 -270;-2880 -270;-3360 -270;0 -540;-480 -540;-960 -540;-1440 -540;-1920 -540;-2400 -540;-2880 -540;-3360 -540;0 -810;-480 -810;-960 -810;-1440 -810;-1920 -810;-2400 -810;-2880 -810;-3360 -810;0 -1080;-480 -1080;-960 -1080;-1440 -1080;-1920 -1080;-2400 -1080;-2880 -1080;-3360 -1080;0 -1350;-480 -1350;-960 -1350;-1440 -1350;-1920 -1350;-2400 -1350;-2880 -1350;-3360 -1350;0 -1620;-480 -1620;-960 -1620;-1440 -1620;-1920 -1620;-2400 -1620;-2880 -1620;-3360 -1620";
-
-/**
- * The "football bounce" logo variation. Windows onto a 3840x1890 WebP
- * sprite sheet (56 frames, 8 columns x 7 rows of 480x270 cells). Unlike
- * the square logo variations, each cell is 16:9 — the animation is
- * deliberately wider and taller than the logo slot. To avoid disturbing
- * the surrounding layout the outer element is a fixed-size container
- * matching the standard logo slot, and the SVG inside it renders at the
- * sprite's natural cell size (480x270) and overflows the container so
- * the football's bounce trajectory can extend beyond the standard logo
- * bounds. The container's `overflow: visible` plus the SVG's absolute
- * positioning are defined in `_FootballBounce.scss`; aligning the
- * sprite's "rest" cell to the standard logo position is a job for those
- * CSS offsets.
- *
- * LTR only: the football bounces left-to-right, which would read
- * incorrectly when mirrored for RTL. The variation registry sets
- * `requiresLTR: true` and falls back to `spin-smooth` in RTL locales.
- *
- * The WebP is served from
- * `chrome://newtab/content/data/content/assets/football-bounce.webp` —
- * `chrome:` is permitted by the newtab CSP's `img-src` list. A single
- * SMIL `<animateTransform>` element pans the image through all 56 cells
- * in 3.752 seconds. `fill="freeze"` keeps the final cell (bottom-right
- * of the sprite — the "rest" pose) visible after the animation ends,
- * unlike the other variations which return to frame 0 via the default
- * `fill="remove"`.
- *
- * Click semantics match the other click-triggered variations:
- *  - First click plays the animation.
- *  - Clicks while the animation is in flight are ignored.
- *  - Clicks after the animation finishes replay it cleanly (SMIL
- *    `restart="always"` default means `beginElement()` rewinds to t=0).
- *  - Clicks under `prefers-reduced-motion: reduce` are a no-op.
- *
- * The click target is the 64x64 container, not the wider SVG — so only
- * the logo-slot area triggers replay, not the airborne football itself.
- *
- * @returns {React.ReactElement} The container div wrapping the
- *   sprite-window SVG and its indefinitely-begun SMIL animation.
- */
-function FootballBounce() {
-  const animRef = (0,external_React_namespaceObject.useRef)(null);
-  const isRunningRef = (0,external_React_namespaceObject.useRef)(false);
-  const [isAnimating, setIsAnimating] = (0,external_React_namespaceObject.useState)(false);
-  (0,external_React_namespaceObject.useEffect)(() => {
-    const anim = animRef.current;
-    if (!anim) {
-      return undefined;
-    }
-    const onBegin = () => {
-      isRunningRef.current = true;
-      setIsAnimating(true);
-    };
-    const onEnd = () => {
-      isRunningRef.current = false;
-      setIsAnimating(false);
-    };
-    anim.addEventListener("beginEvent", onBegin);
-    anim.addEventListener("endEvent", onEnd);
-    return () => {
-      anim.removeEventListener("beginEvent", onBegin);
-      anim.removeEventListener("endEvent", onEnd);
-    };
-  }, []);
-
-  /**
-   * Plays the SMIL animation once, unless the user has reduced motion
-   * enabled or the animation is already running.
-   */
-  const handleClick = () => {
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      return;
-    }
-    if (!animRef.current || isRunningRef.current) {
-      return;
-    }
-    animRef.current.beginElement();
-  };
-  return /*#__PURE__*/external_React_default().createElement("div", {
-    className: `logo-variation-small football-bounce${isAnimating ? " is-animating" : ""}`,
-    onClick: handleClick
-  }, /*#__PURE__*/external_React_default().createElement("svg", {
-    xmlns: "http://www.w3.org/2000/svg",
-    viewBox: "0 0 480 270",
-    width: "480",
-    height: "270",
-    className: "football-bounce__sprite",
-    "aria-hidden": "true"
-  }, /*#__PURE__*/external_React_default().createElement("g", {
-    transform: "translate(-3360 -1620)"
-  }, /*#__PURE__*/external_React_default().createElement("image", {
-    width: "3840",
-    height: "1890",
-    x: "0",
-    y: "0",
-    imageRendering: "optimizeQuality",
-    href: SPRITE_URL
-  }), /*#__PURE__*/external_React_default().createElement("animateTransform", {
-    ref: animRef,
-    attributeName: "transform",
-    type: "translate",
-    calcMode: "discrete",
-    dur: "3.752s",
-    begin: "indefinite",
-    fill: "freeze",
-    values: TRANSFORM_VALUES
-  }))));
-}
-
-;// CONCATENATED MODULE: ./content-src/components/Logo/variants/RotatingBall.jsx
-/* This Source Code Form is subject to the terms of the Mozilla Public
- * License, v. 2.0. If a copy of the MPL was not distributed with this file,
- * You can obtain one at http://mozilla.org/MPL/2.0/. */
-
-/**
- * @backward-compat { version 153 }
- * The entire logo-variation feature can be removed after Firefox 153 hits
- * Release, when the 2026 World Cup is over. Delete this file, the
- * `rotating-ball` entry in `LOGO_VARIATIONS` (in `Logo.jsx`), the
- * `rotating-ball.webp` asset under `data/content/assets/`, and the
- * `logo.variation` pref entry in `ActivityStream.sys.mjs`.
- */
-
-
-const RotatingBall_SPRITE_URL = "chrome://newtab/content/data/content/assets/rotating-ball.webp";
-
-// 30 frames (one entry per sprite cell).
-const RotatingBall_TRANSFORM_VALUES = "0,0;-200,0;-400,0;-600,0;-800,0;-1000,0;-1200,0;-1400,0;-1600,0;-1800,0;-2000,0;-2200,0;-2400,0;-2600,0;-2800,0;-3000,0;-3200,0;-3400,0;-3600,0;-3800,0;-4000,0;-4200,0;-4400,0;-4600,0;-4800,0;-5000,0;-5200,0;-5400,0;-5600,0;-5800,0";
-
-/**
- * The "rotating ball" logo variation. Renders a 200x200 SVG that windows
- * onto a 6000x200 WebP sprite sheet (30 frames in a single row, each
- * 200x200 to match `spin-smooth.webp`). The WebP is served from
- * `chrome://newtab/content/data/content/assets/rotating-ball.webp` —
- * `chrome:` is permitted by the newtab CSP's `img-src` list. A SMIL
- * `<animateTransform>` element pans the image through all 30 frames in
- * 2.9333 seconds. The animation runs **on click**, not automatically —
- * it's authored with `begin="indefinite"` and triggered via
- * `beginElement()` from the click handler. Default `fill="remove"` means
- * the sprite snaps back to frame 0 once the animation completes, ready
- * for the next click.
- *
- * Click semantics match the other click-triggered variations:
- *  - First click plays the animation.
- *  - Clicks while the animation is in flight are ignored (so the sprite
- *    doesn't jump back mid-spin).
- *  - Clicks after the animation finishes replay it cleanly.
- *  - Clicks under `prefers-reduced-motion: reduce` are a no-op; the SVG
- *    stays at frame 0 (left-most cell of the sprite). This preserves the
- *    visual presence and click affordance for reduced-motion users
- *    without forcing them through the spin.
- *
- * @returns {React.ReactElement} The SVG element wrapping the sprite +
- *   the indefinitely-begun SMIL animation.
- */
-function RotatingBall() {
-  const animRef = (0,external_React_namespaceObject.useRef)(null);
-  const isRunningRef = (0,external_React_namespaceObject.useRef)(false);
-  const [isAnimating, setIsAnimating] = (0,external_React_namespaceObject.useState)(false);
-  (0,external_React_namespaceObject.useEffect)(() => {
-    const anim = animRef.current;
-    if (!anim) {
-      return undefined;
-    }
-    const onBegin = () => {
-      isRunningRef.current = true;
-      setIsAnimating(true);
-    };
-    const onEnd = () => {
-      isRunningRef.current = false;
-      setIsAnimating(false);
-    };
-    anim.addEventListener("beginEvent", onBegin);
-    anim.addEventListener("endEvent", onEnd);
-    return () => {
-      anim.removeEventListener("beginEvent", onBegin);
-      anim.removeEventListener("endEvent", onEnd);
-    };
-  }, []);
-
-  /**
-   * Plays the SMIL animation once, unless the user has reduced motion
-   * enabled or the animation is already running. `beginElement()` is the
-   * SMIL equivalent of `Animation.play()` for the Web Animations API.
-   */
-  const handleClick = () => {
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      return;
-    }
-    if (!animRef.current || isRunningRef.current) {
-      return;
-    }
-    animRef.current.beginElement();
-  };
-  return /*#__PURE__*/external_React_default().createElement("svg", {
-    xmlns: "http://www.w3.org/2000/svg",
-    viewBox: "0 0 200 200",
-    className: `logo-variation-small rotating-ball${isAnimating ? " is-animating" : ""}`,
-    "aria-hidden": "true",
-    onClick: handleClick
-  }, /*#__PURE__*/external_React_default().createElement("defs", null, /*#__PURE__*/external_React_default().createElement("clipPath", {
-    id: "rotating-ball-clip"
-  }, /*#__PURE__*/external_React_default().createElement("rect", {
-    x: "0",
-    y: "0",
-    width: "200",
-    height: "200"
-  }))), /*#__PURE__*/external_React_default().createElement("g", {
-    clipPath: "url(#rotating-ball-clip)"
-  }, /*#__PURE__*/external_React_default().createElement("g", null, /*#__PURE__*/external_React_default().createElement("image", {
-    width: "6000",
-    height: "200",
-    imageRendering: "smooth",
-    href: RotatingBall_SPRITE_URL
-  }), /*#__PURE__*/external_React_default().createElement("animateTransform", {
-    ref: animRef,
-    attributeName: "transform",
-    type: "translate",
-    calcMode: "discrete",
-    dur: "2.9333s",
-    begin: "indefinite",
-    values: RotatingBall_TRANSFORM_VALUES
-  }))));
-}
-
-;// CONCATENATED MODULE: ./content-src/components/Logo/variants/SpinBallSmall.jsx
-/* This Source Code Form is subject to the terms of the Mozilla Public
- * License, v. 2.0. If a copy of the MPL was not distributed with this file,
- * You can obtain one at http://mozilla.org/MPL/2.0/. */
-
-/**
- * @backward-compat { version 153 }
- * The entire logo-variation feature can be removed after Firefox 153 hits
- * Release, when the 2026 World Cup is over. Delete this file, the
- * `logo-variation-small`/`spin-ball-small` SCSS blocks plus their
- * `@keyframes`, the `logo.variation` pref entry in
- * `ActivityStream.sys.mjs`, and the logo-variation selection logic in
- * `Logo.jsx` (Logo reverts to its original default-only rendering).
- */
-
-
-
-/**
- * The "spin ball, small" logo variation. Renders the supplied animated
- * Firefox SVG (inline JSX) into the newtab logo slot. The SVG is purely
- * decorative — it's `aria-hidden`, has no interactive ARIA role, and is not
- * keyboard-focusable. Mouse users discover the click affordance via
- * `cursor: pointer` (defined in `_Logo.scss`).
- *
- * All animations declared on the SVG's children load `paused` (per the
- * `animation-play-state: paused` rule in `_Logo.scss`). They begin running
- * on the first click and re-run on each subsequent click (see the click
- * handler below).
- *
- * @returns {React.ReactElement} The animated SVG element.
- */
-function SpinBallSmall() {
-  const svgRef = (0,external_React_namespaceObject.useRef)(null);
-  const [isAnimating, setIsAnimating] = (0,external_React_namespaceObject.useState)(false);
-
-  // Track whether any of the SVG's CSS animations are in flight. The SVG
-  // contains four parallel animations (spin, blur, classic-fade, nova-fade);
-  // count starts and ends so we only clear `isAnimating` once they're all
-  // done. CSS `animationstart`/`animationend` events bubble from the
-  // animated children up to the SVG ref.
-  (0,external_React_namespaceObject.useEffect)(() => {
-    const svg = svgRef.current;
-    if (!svg) {
-      return undefined;
-    }
-    let inflight = 0;
-    const onStart = () => {
-      inflight += 1;
-      setIsAnimating(true);
-    };
-    const onEnd = () => {
-      inflight = Math.max(0, inflight - 1);
-      if (inflight === 0) {
-        setIsAnimating(false);
-      }
-    };
-    svg.addEventListener("animationstart", onStart);
-    svg.addEventListener("animationend", onEnd);
-    return () => {
-      svg.removeEventListener("animationstart", onStart);
-      svg.removeEventListener("animationend", onEnd);
-    };
-  }, []);
-
-  /**
-   * Plays every CSS animation declared on the SVG (and its descendants),
-   * resetting them to t=0 first so the cross-fade between the classic and
-   * "nova" Firefox icons stays synchronised across replays.
-   *
-   * Two guards:
-   *  - `prefers-reduced-motion: reduce` short-circuits without invoking
-   *    `play()`. The SVG remains visible at its frame-0 keyframe state
-   *    (effectively the static Firefox logo), preserving the click
-   *    affordance for users who have reduced motion enabled while
-   *    honouring their preference.
-   *  - `playState !== "running"` makes the variation one-shot per click.
-   *    Clicking again while the animation is in flight does nothing;
-   *    clicking after it finishes restarts cleanly thanks to the
-   *    explicit `currentTime = 0` reset.
-   */
-  const handleClick = () => {
-    const svg = svgRef.current;
-    if (!svg) {
-      return;
-    }
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      return;
-    }
-    const animations = svg.getAnimations({
-      subtree: true
-    });
-    if (animations.length && animations[0].playState !== "running") {
-      animations.forEach(a => {
-        a.currentTime = 0;
-        a.play();
-      });
-    }
-  };
-  return /*#__PURE__*/external_React_default().createElement("svg", {
-    ref: svgRef,
-    xmlns: "http://www.w3.org/2000/svg",
-    viewBox: "0 0 1000 1000",
-    className: `logo-variation-small spin-ball-small${isAnimating ? " is-animating" : ""}`,
-    "aria-hidden": "true",
-    onClick: handleClick
-  }, /*#__PURE__*/external_React_default().createElement("defs", null, /*#__PURE__*/external_React_default().createElement("linearGradient", {
-    id: "spin-ball-small-gradient-0",
-    x1: "309.4",
-    y1: "12.5",
-    x2: "368.1",
-    y2: "337.9",
-    gradientUnits: "userSpaceOnUse"
-  }, /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: "0",
-    stopColor: "#fff44f"
-  }), /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".3",
-    stopColor: "#ffd94d"
-  }), /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".7",
-    stopColor: "#ffb04b"
-  }), /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: "1",
-    stopColor: "#ff980e"
-  })), /*#__PURE__*/external_React_default().createElement("linearGradient", {
-    id: "spin-ball-small-gradient-1",
-    x1: ".4",
-    y1: "397.2",
-    x2: "55.6",
-    y2: "397.2",
-    gradientUnits: "userSpaceOnUse",
-    gradientTransform: "matrix(1 0 0 -1 0 523.6)"
-  }, /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".2",
-    stopColor: "#af16c0"
-  }), /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".9",
-    stopColor: "#00053d"
-  })), /*#__PURE__*/external_React_default().createElement("linearGradient", {
-    id: "spin-ball-small-gradient-2",
-    x1: "283.1",
-    y1: "397.1",
-    x2: "338.1",
-    y2: "397.1",
-    gradientUnits: "userSpaceOnUse"
-  }, /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".2",
-    stopColor: "#af16c0"
-  }), /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".9",
-    stopColor: "#00053d"
-  })), /*#__PURE__*/external_React_default().createElement("linearGradient", {
-    id: "spin-ball-small-gradient-3",
-    x1: "112.2",
-    y1: "498.8",
-    x2: "226.6",
-    y2: "498.8",
-    gradientUnits: "userSpaceOnUse"
-  }, /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".2",
-    stopColor: "#af16c0"
-  }), /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".9",
-    stopColor: "#00053d"
-  })), /*#__PURE__*/external_React_default().createElement("linearGradient", {
-    id: "spin-ball-small-gradient-4",
-    x1: "39.6",
-    y1: "236.6",
-    x2: "134.2",
-    y2: "236.6",
-    gradientUnits: "userSpaceOnUse"
-  }, /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".2",
-    stopColor: "#af16c0"
-  }), /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".9",
-    stopColor: "#00053d"
-  })), /*#__PURE__*/external_React_default().createElement("linearGradient", {
-    id: "spin-ball-small-gradient-5",
-    x1: "204.5",
-    y1: "236.8",
-    x2: "299.2",
-    y2: "236.8",
-    gradientUnits: "userSpaceOnUse"
-  }, /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".2",
-    stopColor: "#af16c0"
-  }), /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".9",
-    stopColor: "#00053d"
-  })), /*#__PURE__*/external_React_default().createElement("linearGradient", {
-    id: "spin-ball-small-gradient-6",
-    x1: "112.6",
-    y1: "359.2",
-    x2: "226.1",
-    y2: "359.2",
-    gradientUnits: "userSpaceOnUse"
-  }, /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".2",
-    stopColor: "#af16c0"
-  }), /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".9",
-    stopColor: "#00053d"
-  })), /*#__PURE__*/external_React_default().createElement("linearGradient", {
-    id: "spin-ball-small-gradient-7",
-    x1: "-137.6",
-    y1: "457.7",
-    x2: "-0.8",
-    y2: "320.9",
-    gradientUnits: "userSpaceOnUse",
-    gradientTransform: "matrix(.7 .7 .7 -0.7 -226.3 307.5)"
-  }, /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: "0",
-    stopColor: "#929497"
-  }), /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: "1",
-    stopColor: "#929497"
-  })), /*#__PURE__*/external_React_default().createElement("linearGradient", {
-    id: "spin-ball-small-gradient-8",
-    x1: "-49.2",
-    y1: "116.8",
-    x2: "47",
-    y2: "-111.8",
-    gradientUnits: "userSpaceOnUse"
-  }, /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".3",
-    stopColor: "#3a8ee6"
-  }), /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".7",
-    stopColor: "#9059ff"
-  }), /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: "1",
-    stopColor: "#c139e6"
-  })), /*#__PURE__*/external_React_default().createElement("radialGradient", {
-    id: "spin-ball-small-gradient-9",
-    cx: "1.8",
-    cy: "-36.9",
-    r: "137.5",
-    fx: "1.8",
-    fy: "-36.9",
-    gradientUnits: "userSpaceOnUse"
-  }, /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".2",
-    stopColor: "#9059ff",
-    stopOpacity: "0"
-  }), /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: "1",
-    stopColor: "#6e008b",
-    stopOpacity: ".6"
-  })), /*#__PURE__*/external_React_default().createElement("radialGradient", {
-    id: "spin-ball-small-gradient-10",
-    cx: "-1767.7",
-    cy: "2465",
-    r: "2.9",
-    fx: "-1767.7",
-    fy: "2465",
-    gradientUnits: "userSpaceOnUse",
-    gradientTransform: "matrix(58.5 0 0 -58.7 103677 144814)"
-  }, /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".1",
-    stopColor: "#ffe226"
-  }), /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".8",
-    stopColor: "#ff7139"
-  })), /*#__PURE__*/external_React_default().createElement("radialGradient", {
-    id: "spin-ball-small-gradient-11",
-    cx: "-1788.7",
-    cy: "2446.5",
-    r: "3.1",
-    fx: "-1788.7",
-    fy: "2446.5",
-    gradientUnits: "userSpaceOnUse",
-    gradientTransform: "matrix(178.6 0 0 -159.8 319794 391016)"
-  }, /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".1",
-    stopColor: "#fff44f"
-  }), /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".6",
-    stopColor: "#ff980e"
-  })), /*#__PURE__*/external_React_default().createElement("linearGradient", {
-    id: "spin-ball-small-gradient-12",
-    x1: "420.4",
-    y1: "80.8",
-    x2: "71.7",
-    y2: "389",
-    gradientUnits: "userSpaceOnUse"
-  }, /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".1",
-    stopColor: "#fff44f"
-  }), /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".6",
-    stopColor: "#ff980e"
-  }), /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".9",
-    stopColor: "#ff3647"
-  })), /*#__PURE__*/external_React_default().createElement("linearGradient", {
-    id: "spin-ball-small-gradient-13",
-    x1: "475.9",
-    y1: "184.4",
-    x2: "50.9",
-    y2: "413.4",
-    gradientUnits: "userSpaceOnUse"
-  }, /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: "0",
-    stopColor: "#ffe743"
-  }), /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".3",
-    stopColor: "#ff980e"
-  }), /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".5",
-    stopColor: "#ff3750"
-  }), /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".8",
-    stopColor: "#eb0878"
-  }), /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: "1",
-    stopColor: "#e50080"
-  })), /*#__PURE__*/external_React_default().createElement("radialGradient", {
-    id: "spin-ball-small-gradient-14",
-    cx: "291.4",
-    cy: "184",
-    r: "311.4",
-    fx: "291.4",
-    fy: "184",
-    gradientUnits: "userSpaceOnUse"
-  }, /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".1",
-    stopColor: "#fff44f"
-  }), /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".6",
-    stopColor: "#ff980e"
-  }), /*#__PURE__*/external_React_default().createElement("stop", {
-    offset: ".8",
-    stopColor: "#ff3647"
-  }))), /*#__PURE__*/external_React_default().createElement("g", {
-    className: "spin-ball-small__spin"
-  }, /*#__PURE__*/external_React_default().createElement("path", {
-    d: "M438.4 180.4c-27.2-67.7-73.2-95-110.9-154.5c-1.9-3-3.8-6-5.6-9.2c-1-1.6-1.9-3.3-2.7-4.9c-1.5-3.1-2.8-6.3-3.6-9.6c0-0.3-0.2-0.6-0.5-0.6c-0.2 0-0.3 0-0.4 0c.2-0.1 .4-0.3 .6-0.4c0 0 .1-0.1 .1-0.1c-60.4 35.4-80.9 100.8-82.7 133.5c2.8-0.2 5.5-0.4 8.4-0.4c30.7 0 58.7 11.5 80 30.4c1.2 1.2 2.3 2.4 3.5 3.6c8.8 8.6 16.3 18.4 22.3 29.1c1.3 1 2.6 2 3.6 2.9c54.5 50.2 26 121.2 23.8 126.3c44.3-36.5 72.6-90.4 64.1-146.1Z",
-    fill: "url(#spin-ball-small-gradient-0)"
-  }), /*#__PURE__*/external_React_default().createElement("g", {
-    className: "spin-ball-small__classic",
-    transform: "translate(241.1,255.7) scale(.739424,.739424) translate(-169.3,-169.3)"
-  }, /*#__PURE__*/external_React_default().createElement("g", {
-    "data-name": "Layer 1"
-  }, /*#__PURE__*/external_React_default().createElement("path", {
-    d: "M55.6 132.2l-0.2-60c0 0-9.6 1.5-15.6 3.1c-5.4 1.4-14.1 4.3-14.1 4.3c-14.2 22.8-23.2 49.2-25.3 77.5c0 0 5.4 7.6 8.3 11.1c4 4.9 11.5 12.4 11.5 12.4l35.4-48.4Z",
-    fill: "url(#spin-ball-small-gradient-1)"
-  }), /*#__PURE__*/external_React_default().createElement("path", {
-    d: "M283.1 132.1l35.4 48.5c0 0 7.2-7.7 11.4-13.3c4.4-5.9 8.2-12.2 8.2-12.2c-2.3-27.4-11.1-53-24.9-75.2c0 0-6.5-2.4-14.6-4.6c-7.5-2-15.3-3.1-15.3-3.1l-0.2 59.9Z",
-    fill: "url(#spin-ball-small-gradient-2)"
-  }), /*#__PURE__*/external_React_default().createElement("path", {
-    d: "M169.3 49.5l57.3-18.6c0 0-4.5-8.7-8.5-14.6c-4.6-6.9-8.5-11.5-8.5-11.5c-12.9-3.1-26.4-4.8-40.3-4.8c-13.9 0-27.8 1.7-40.9 5c0 0-5.5 7.5-8.4 11.9c-3.3 5.3-7.8 14-7.8 14l57.1 18.6Z",
-    fill: "url(#spin-ball-small-gradient-3)"
-  }), /*#__PURE__*/external_React_default().createElement("path", {
-    d: "M99 265.9l-57.1-18.5c0 0-1.5 10-1.9 15.2c-0.4 5.6-0.4 15.5-0.4 15.5c17.8 21.3 40.7 38.1 66.9 48.5c0 0 7.9-2.5 13.9-5.1c7-3.1 13.8-6.9 13.8-6.9l-35.2-48.7Z",
-    fill: "url(#spin-ball-small-gradient-4)"
-  }), /*#__PURE__*/external_React_default().createElement("path", {
-    d: "M239.7 265.9l-35.2 48.7c0 0 7.8 4 13.8 6.5c7.3 2.9 14.8 5.1 14.8 5.1c25.8-10.5 48.4-27.1 66.1-48.1c-0.1 0 .2-8.1-0.3-14.6c-0.6-7.3-2.1-16.1-2.1-16.1l-57.1 18.6Z",
-    fill: "url(#spin-ball-small-gradient-5)"
-  }), /*#__PURE__*/external_React_default().createElement("path", {
-    d: "M204.5 314.6c0-0.1 11.4-10.5 20.2-22.8c9.5-13.3 15-25.9 15-25.9l-35.3-48.5h-70.1l-35.3 48.5c0 0 6.3 14.3 14.9 25.9c9.1 12.4 20.3 22.8 20.3 22.8c0 0 15.2 4.3 35.2 4.3c18.5 0 35.1-4.4 35.1-4.4Z",
-    fill: "#dcdddd"
-  }), /*#__PURE__*/external_React_default().createElement("path", {
-    d: "M318.5 180.6c0 0-6.1-13.6-15.9-27c-8.6-11.8-19.5-21.5-19.5-21.5l-57 18.6l-21.7 66.7l35.3 48.5c0 0 15.5-1.7 29.6-6.3c15.1-5 27.5-12.2 27.5-12.2c0 0 9-13.9 14.9-31.9c5.9-18 6.8-34.9 6.8-34.9Z",
-    fill: "#d4d5d5"
-  }), /*#__PURE__*/external_React_default().createElement("path", {
-    d: "M20.2 180.6c0 0 5.9-13.6 15.2-26.2c9.2-12.5 20.1-22.2 20.1-22.2l57 18.5l21.7 66.7l-35.2 48.5c0 0-14.6-1.5-29.9-6.3c-14.9-4.7-27.3-12.2-27.3-12.2c0 0-9.1-12.9-14.9-31.7c-6.1-19.6-6.7-35.1-6.7-35.1Z",
-    fill: "#eeefef"
-  }), /*#__PURE__*/external_React_default().createElement("path", {
-    d: "M55.4 72.2c0 0-3 14.5-3 28.3c0 16.9 3.2 31.7 3.2 31.7l57 18.5l56.7-41.3v-59.9c0 0-12.7-7.4-28.8-12.6c-15-4.9-28.3-6-28.3-6c0 0-14 5-30.5 16.9c-16.2 11.6-26.3 24.4-26.3 24.4Z",
-    fill: "#f9f9f9"
-  }), /*#__PURE__*/external_React_default().createElement("path", {
-    d: "M169.3 109.4v-59.9c0 0 13.4-7.7 28.2-12.5c15.4-4.9 29.1-6.2 29.1-6.2c0 0 13.3 5 30.2 16.9c15.5 11 26.5 24.5 26.5 24.5c0 0 3 12.6 3 29.6c0 17-3.2 30.3-3.2 30.3l-57 18.6l-56.8-41.3Z",
-    fill: "#ececec"
-  }), /*#__PURE__*/external_React_default().createElement("path", {
-    d: "M134.2 217.4c.1 0-9.8-24.1-13-34c-3.3-10-8.6-32.7-8.6-32.7c0 0 17.7-15.2 27.3-22.3c9.3-6.8 29.4-19 29.4-19c0 0 20.6 12.8 30 19.6c8.7 6.2 26.8 21.7 26.8 21.7c0 0-5.5 22.4-9 33.4c-3.4 11-12.7 33.3-12.7 33.3c0 0-23.3 1.9-35.8 1.9c-11.7 0-34.3-1.9-34.3-1.9Z",
-    fill: "url(#spin-ball-small-gradient-6)"
-  }), /*#__PURE__*/external_React_default().createElement("path", {
-    d: "M204.5 314.6v-0.1l-0.1 .1c0-0.1-16.5 4.3-35.1 4.3c-19.9 0-35-4.3-35.1-4.3c0 0-6.8 3.8-13.8 6.9c-6 2.6-13.9 5.1-13.9 5.1c-1.6-0.6 26.4 12.1 62.8 12.1c22.6 0 44.1-4.5 63.8-12.5c0 0-7.6-2.2-14.8-5.1c-6.1-2.4-13.8-6.5-13.8-6.5h-0.1Z",
-    fill: "#cacbcb"
-  }), /*#__PURE__*/external_React_default().createElement("path", {
-    d: "M318.5 180.6c0 0-0.9 16.9-6.8 34.9c-5.9 18-14.9 31.9-14.9 31.9c0 0 1.6 8.8 2.1 16.1c.5 6.4 .3 14.5 .3 14.6c24.6-29.5 39.5-67.4 39.5-108.8c0-4.8-0.2-9.5-0.6-14.2c-0.1 .1-3.9 6.4-8.2 12.2c-4.2 5.6-11.4 13.3-11.4 13.3Z",
-    fill: "#cacbcb"
-  }), /*#__PURE__*/external_React_default().createElement("path", {
-    d: "M39.6 278.1c0 0 0-9.9 .4-15.5c.3-5.1 1.8-15.1 1.8-15.2c0 0-9.1-12.9-14.9-31.8c-6.1-19.6-6.7-35-6.7-35c0 0-7.5-7.6-11.5-12.4c-2.7-3.3-7.5-10.1-8.3-11.1c-0.2 4.1-0.4 8.1-0.4 12.2c0 62 33.3 116.2 82.9 145.7c-16.4-9.8-31.1-22.3-43.3-36.9Z",
-    fill: "#f3f4f4"
-  }), /*#__PURE__*/external_React_default().createElement("path", {
-    d: "M55.4 72.2c0 0 10.1-12.8 26.3-24.4c16.5-11.9 30.5-16.9 30.5-16.9c0 0 4.4-8.8 7.8-14c2.9-4.4 8.4-11.9 8.4-11.9c1.6-0.4 3.3-0.8 4.9-1.2c-45.3 9.8-83.8 37.8-107.6 75.8c1.4-0.4 9.2-3.1 14.1-4.3c5.9-1.6 15.5-3.1 15.6-3.1Z",
-    fill: "#f6f6f6"
-  }), /*#__PURE__*/external_React_default().createElement("path", {
-    d: "M226.6 30.9c0 0 13.3 4.9 30.2 16.9c15.5 10.9 26.5 24.4 26.5 24.4c0 0 7.8 1.1 15.3 3.1c8.1 2.2 14.5 4.6 14.6 4.6c-23.1-37-60-64.4-103.6-75.1c.1 .1 3.9 4.6 8.5 11.5c4 5.9 8.4 14.6 8.4 14.6Z",
-    fill: "#f1f1f1"
-  }), /*#__PURE__*/external_React_default().createElement("ellipse", {
-    rx: "123.4",
-    ry: "115.8",
-    fill: "url(#spin-ball-small-gradient-7)",
-    transform: "translate(-57.4,146.1) rotate(-45) translate(147.7,142.3)",
-    style: {
-      isolation: "isolate",
-      mixBlendMode: "hard-light"
-    }
-  }), /*#__PURE__*/external_React_default().createElement("path", {
-    d: "M338.7 169.3c0 93.5-75.9 169.4-169.4 169.4c-64.5-0.1-120.6-36.2-149.2-89.3c28.8 24.7 66.3 39.7 107.3 39.7c90.8 0 164.4-73.2 164.4-163.4c-0.1-38.6-13.5-74-35.9-101.9c49.5 29.5 82.7 83.7 82.7 145.5h.1Z",
-    opacity: ".6",
-    fill: "#696969",
-    style: {
-      isolation: "isolate",
-      mixBlendMode: "hard-light"
-    }
-  }))), /*#__PURE__*/external_React_default().createElement("g", {
-    className: "spin-ball-small__nova"
-  }, /*#__PURE__*/external_React_default().createElement("ellipse", {
-    rx: "130",
-    ry: "130",
-    fill: "url(#spin-ball-small-gradient-8)",
-    transform: "translate(240,263.6)"
-  }), /*#__PURE__*/external_React_default().createElement("ellipse", {
-    rx: "130",
-    ry: "130",
-    fill: "url(#spin-ball-small-gradient-9)",
-    transform: "translate(240,263.6)"
-  })), /*#__PURE__*/external_React_default().createElement("path", {
-    d: "M153.6 151.7c1.7 1.1 3.3 2.2 5 3.3c-5.5-19.1-5.7-39.4-0.7-58.7c-24.7 11.2-43.9 29-57.9 44.7c1.2 0 36.1-0.7 53.6 10.7Z",
-    fill: "url(#spin-ball-small-gradient-10)"
-  }), /*#__PURE__*/external_React_default().createElement("path", {
-    d: "M132.7 278.5c0 0 11.1-41.4 79.4-41.4c7.4 0 28.5-20.6 28.9-26.6c.4-5.9-43.7 18.4-90.2-3.5c-50.3-23.6-88.4 3.5-88.4 3.5c0 0 14.5 35.9 56.9 35.9c-4.4 39.2 16.4 85 66.6 109.1c1.2 .5 2.2 1.1 3.4 1.6c-29.4-15.2-53.6-43.8-56.6-78.6Z",
-    fill: "url(#spin-ball-small-gradient-11)"
-  }), /*#__PURE__*/external_React_default().createElement("path", {
-    d: "M2.2 262.7c18.5 109.6 117.8 193.2 230.6 196.4c104.4 3 171-57.6 198.6-116.7c17.8-38.2 30.1-100.7 7.5-162.2c0 0-0.1-0.2-0.1-0.2c0-0.2 0-0.3 0-0.3c0 .1 0 .2 0 .4c8.6 55.7-19.8 109.6-64 146.1l-0.1 .3c-86.3 70.2-168.8 42.4-185.5 31c-1.2-0.6-2.4-1.2-3.5-1.8c-50.3-24-71.1-69.8-66.6-109.1c-42.5 0-57-35.8-57-35.8c0 0 38.2-27.2 88.4-3.6c46.5 21.9 90.2 3.6 90.2 3.6c-0.1-2-41.9-18.6-58.2-34.7c-8.7-8.6-12.8-12.7-16.5-15.8c-2-1.7-4.1-3.3-6.2-4.7c-1.7-1.1-3.3-2.2-5-3.3c-17.5-11.4-52.4-10.8-53.5-10.7h-0.2c-9.5-12.1-8.8-51.9-8.3-60.2c-0.1-0.5-7.1 3.6-8 4.2c-8.4 6-16.3 12.8-23.5 20.1c-8.2 8.4-15.7 17.4-22.4 27c0 0 0 0 0 0c0 0 0 0 0 0c-15.5 21.9-26.4 46.6-32.3 72.8c-0.1 .5-8.6 37.8-4.4 57.2Z",
-    fill: "url(#spin-ball-small-gradient-12)"
-  }), /*#__PURE__*/external_React_default().createElement("path", {
-    d: "M462.7 166.4c-10.4-25.2-31.6-52.3-48.2-60.9c13.5 26.5 21.4 53.1 24.3 73c0-0.1 0 0 .1 .2c0 .1 0 .2 0 .3c22.7 61.4 10.3 123.9-7.5 162.1c-27.5 59.1-94.2 119.7-198.6 116.8c-112.7-3.2-212-86.9-230.6-196.5c-3.4-17.3 0-26 1.7-40.1c-2.1 10.9-2.8 14-3.9 33.2c0 .4 0 .8 0 1.2c0 132.7 107.6 240.3 240.3 240.3c118.9 0 217.6-86.3 236.9-199.6c.4-3.1 .7-6.2 1.1-9.3c4.8-41.2-0.5-84.5-15.6-120.7Z",
-    fill: "url(#spin-ball-small-gradient-13)"
-  }), /*#__PURE__*/external_React_default().createElement("path", {
-    d: "M350 200.4c-1-1-2.3-2-3.6-2.9c-0.5-0.4-0.9-0.8-1.5-1.1c-12.8-9.1-35.8-18-57.9-14.1c86.4 43.2 63.2 192-56.6 186.4c-10.6-0.5-21.2-2.5-31.2-6c-2.4-0.9-4.8-1.9-7.1-2.9c-1.4-0.7-2.7-1.3-4-2c0 .1 .1 .1 .1 .1c16.7 11.4 99.3 39.3 185.5-30.9l.1-0.3c2.2-5.1 30.7-76.1-23.8-126.3Z",
-    fill: "url(#spin-ball-small-gradient-14)"
-  }), /*#__PURE__*/external_React_default().createElement("path", {
-    d: "M438 180.2c-27.2-67.7-73.3-95-110.9-154.5c-1.9-3-3.8-6-5.7-9.2c-0.9-1.6-1.8-3.3-2.6-5c-1.6-3-2.8-6.2-3.6-9.5c0-0.3-0.2-0.6-0.5-0.6c-0.2-0.1-0.3-0.1-0.5 0c0 0-0.1 0-0.1 0c-0.1 .1-0.1 .1-0.2 .1c-9.3 4.5-64.4 91.7 10.3 166.4c8.8 8.6 16.3 18.4 22.3 29.1c1.3 1 2.6 2 3.6 3c54.5 50.2 26 121.2 23.8 126.2c44.3-36.4 72.6-90.3 64.1-146Z",
-    opacity: ".05",
-    fill: "#060605"
-  })));
-}
-
-;// CONCATENATED MODULE: ./content-src/components/Logo/variants/SpinSmooth.jsx
-/* This Source Code Form is subject to the terms of the Mozilla Public
- * License, v. 2.0. If a copy of the MPL was not distributed with this file,
- * You can obtain one at http://mozilla.org/MPL/2.0/. */
-
-/**
- * @backward-compat { version 153 }
- * The entire logo-variation feature can be removed after Firefox 153 hits
- * Release, when the 2026 World Cup is over. Delete this file, the
- * `spin-smooth` entry in `LOGO_VARIATIONS` (in `Logo.jsx`), the
- * `spin-smooth.webp` asset under `data/content/assets/`, and the
- * `logo.variation` pref entry in `ActivityStream.sys.mjs`.
- */
-
-
-const SpinSmooth_SPRITE_URL = "chrome://newtab/content/data/content/assets/spin-smooth.webp";
-const SpinSmooth_TRANSFORM_VALUES = "0 0;-200 0;-400 0;-600 0;-800 0;-1000 0;0 -200;-200 -200;-400 -200;-600 -200;-800 -200;-1000 -200;0 -400;-200 -400;-400 -400;-600 -400;-800 -400;-1000 -400;0 -600;-200 -600;-400 -600;-600 -600;-800 -600;-1000 -600;0 -800;-200 -800;-400 -800;-600 -800;-800 -800;-1000 -800;0 -1000;-200 -1000;-400 -1000;-600 -1000;-800 -1000;-1000 -1000;0 -1200;-200 -1200;-400 -1200;-600 -1200;-800 -1200;-1000 -1200;0 -1400;-200 -1400;-400 -1400;-600 -1400;-800 -1400;-1000 -1400;0 -1600;-200 -1600;-400 -1600;-600 -1600;-800 -1600;-1000 -1600;0 -1800;-200 -1800;-400 -1800;-600 -1800;-800 -1800;-1000 -1800";
-
-/**
- * The "logo spin smooth" logo variation. Renders a 200x200 SVG that
- * windows onto a 1200x2000 WebP sprite sheet (60 frames, 6 columns x
- * 10 rows). The WebP is served from
- * `chrome://newtab/content/data/content/assets/spin-smooth.webp` —
- * `chrome:` is permitted by the newtab CSP's `img-src` list. A SMIL
- * `<animateTransform>` element pans the image through all 60 cells in
- * 6.67 seconds. The animation runs **on click**, not automatically — it's
- * authored with `begin="indefinite"` and triggered via `beginElement()`
- * from the click handler below. Default `fill="remove"` means the sprite
- * snaps back to frame 0 once the animation completes, ready for the next
- * click.
- *
- * Click semantics match `<SpinBallSmall>`:
- *  - First click plays the animation.
- *  - Clicks while the animation is in flight are ignored (so the sprite
- *    doesn't jump back mid-spin).
- *  - Clicks after the animation finishes replay it cleanly.
- *  - Clicks under `prefers-reduced-motion: reduce` are a no-op; the SVG
- *    stays at frame 0 (top-left cell of the sprite). This preserves the
- *    visual presence and click affordance for reduced-motion users
- *    without forcing them through the spin.
- *
- * The variation has no script: the only JS involvement is in the React
- * click handler. The animation itself is SMIL-declarative.
- *
- * @returns {React.ReactElement} The SVG element wrapping the sprite +
- *   the indefinitely-begun SMIL animation.
- */
-function SpinSmooth() {
-  const animRef = (0,external_React_namespaceObject.useRef)(null);
-  const isRunningRef = (0,external_React_namespaceObject.useRef)(false);
-  const [isAnimating, setIsAnimating] = (0,external_React_namespaceObject.useState)(false);
-  (0,external_React_namespaceObject.useEffect)(() => {
-    const anim = animRef.current;
-    if (!anim) {
-      return undefined;
-    }
-    const onBegin = () => {
-      isRunningRef.current = true;
-      setIsAnimating(true);
-    };
-    const onEnd = () => {
-      isRunningRef.current = false;
-      setIsAnimating(false);
-    };
-    anim.addEventListener("beginEvent", onBegin);
-    anim.addEventListener("endEvent", onEnd);
-    return () => {
-      anim.removeEventListener("beginEvent", onBegin);
-      anim.removeEventListener("endEvent", onEnd);
-    };
-  }, []);
-
-  /**
-   * Plays the SMIL animation once, unless the user has reduced motion
-   * enabled or the animation is already running. `beginElement()` is the
-   * SMIL equivalent of `Animation.play()` for the Web Animations API.
-   */
-  const handleClick = () => {
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      return;
-    }
-    if (!animRef.current || isRunningRef.current) {
-      return;
-    }
-    animRef.current.beginElement();
-  };
-  return /*#__PURE__*/external_React_default().createElement("svg", {
-    xmlns: "http://www.w3.org/2000/svg",
-    viewBox: "0 0 200 200",
-    className: `logo-variation-small spin-smooth${isAnimating ? " is-animating" : ""}`,
-    "aria-hidden": "true",
-    onClick: handleClick
-  }, /*#__PURE__*/external_React_default().createElement("defs", null, /*#__PURE__*/external_React_default().createElement("clipPath", {
-    id: "spin-smooth-clip"
-  }, /*#__PURE__*/external_React_default().createElement("rect", {
-    x: "0",
-    y: "0",
-    width: "200",
-    height: "200"
-  }))), /*#__PURE__*/external_React_default().createElement("g", {
-    clipPath: "url(#spin-smooth-clip)"
-  }, /*#__PURE__*/external_React_default().createElement("g", null, /*#__PURE__*/external_React_default().createElement("image", {
-    width: "1200",
-    height: "2000",
-    x: "0",
-    y: "0",
-    href: SpinSmooth_SPRITE_URL
-  }), /*#__PURE__*/external_React_default().createElement("animateTransform", {
-    ref: animRef,
-    attributeName: "transform",
-    type: "translate",
-    calcMode: "discrete",
-    dur: "6.67s",
-    begin: "indefinite",
-    values: SpinSmooth_TRANSFORM_VALUES
-  }))));
-}
-
 ;// CONCATENATED MODULE: ./content-src/components/Logo/Logo.jsx
 /* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this file,
  * You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-/**
- * @backward-compat { version 153 }
- * Everything below tagged with the same marker — the logo-variation
- * registry, `pickVariant`, the hook, and the variation-selection block
- * inside `Logo()` — can be removed after Firefox 153 hits Release, when
- * the 2026 World Cup is over. After cleanup, `Logo()` reverts to its
- * original shape: just the wrapper + `.logo` div + `.wordmark`.
- */
 
-
-
-
-
-
-
-
-/**
- * @backward-compat { version 153 }
- * Pref consulted (after `trainhopConfig.logo.variation`) to choose a logo
- * variation. Empty string disables. Useful for local QA — set it via
- * `about:config` to preview a variation without an experiment.
- */
-const PREF_LOGO_VARIATION = "logo.variation";
-const Logo_PREF_WIDGETS_ENABLED = "widgets.enabled";
-
-/**
- * @backward-compat { version 153 }
- * Registry of all available logo variations.
- *
- * The key is the variant's string ID — the value that
- * `trainhopConfig.logo.variation` or the pref must equal for this variant
- * to be selected. Adding a new variant means:
- *   1. Implementing a `<Variant />` component under `./variants/`.
- *   2. Adding an entry here with its constraints and fallback target.
- *
- * Each entry has:
- *  - `component`: the React component to render.
- *  - `minViewportWidth`: minimum viewport width in CSS pixels for this
- *      variant to be considered usable. `0` means no width restriction.
- *  - `requiresLTR`: when `true`, this variant is skipped in RTL locales.
- *  - `fallback`: another variant ID to try when this variant's constraints
- *      aren't met, or `null` to fall through to the default newtab logo.
- *
- * Universal constraints that apply to every variant (e.g.
- * `prefers-reduced-motion: reduce` handling) are NOT encoded here; they
- * are handled at the call site or inside the variation component instead.
- */
-const LOGO_VARIATIONS = {
-  "spin-ball-small": {
-    component: SpinBallSmall,
-    minViewportWidth: 0,
-    requiresLTR: false,
-    fallback: null
-  },
-  "spin-smooth": {
-    component: SpinSmooth,
-    minViewportWidth: 0,
-    requiresLTR: false,
-    fallback: null
-  },
-  "rotating-ball": {
-    component: RotatingBall,
-    minViewportWidth: 0,
-    requiresLTR: false,
-    fallback: null
-  },
-  "football-bounce": {
-    component: FootballBounce,
-    minViewportWidth: 0,
-    requiresLTR: true,
-    fallback: "spin-smooth"
-  }
-};
-const VARIANT_THRESHOLDS = Object.values(LOGO_VARIATIONS).map(v => v.minViewportWidth);
-
-/**
- * @backward-compat { version 153 }
- * Walk the fallback chain starting at `variantId`, returning the first
- * variant whose per-variant constraints are satisfied by the supplied
- * environment, or `null` if none are.
- *
- * Cycle-safe: a fallback chain that loops back on itself terminates as soon
- * as a previously-seen ID is encountered.
- *
- * @param {string|null|undefined} variantId
- *   The variant ID to start walking from (typically the value of the
- *   trainhopConfig or pref). Falsy values short-circuit to `null`.
- * @param {object} env
- *   The current rendering environment.
- * @param {number} env.viewportWidth
- *   The largest `min-width` breakpoint the viewport currently satisfies, in
- *   CSS pixels. A variant passes the width gate when its `minViewportWidth`
- *   is at or below this number.
- * @param {boolean} env.isLTR
- *   `true` if the document direction is LTR. A variant whose `requiresLTR`
- *   is `true` is skipped when this is `false`.
- * @returns {object|null}
- *   The selected variant entry from `LOGO_VARIATIONS`, or `null` when no
- *   variant in the chain is usable (callers should render the default logo).
- */
-function pickVariant(variantId, {
-  viewportWidth,
-  isLTR
-}) {
-  let id = variantId;
-  const seen = new Set();
-  while (id && !seen.has(id)) {
-    seen.add(id);
-    const v = LOGO_VARIATIONS[id];
-    if (!v) {
-      return null;
-    }
-    const widthOk = viewportWidth >= v.minViewportWidth;
-    const dirOk = !v.requiresLTR || isLTR;
-    if (widthOk && dirOk) {
-      return v;
-    }
-    id = v.fallback;
-  }
-  return null;
-}
-
-/**
- * @backward-compat { version 153 }
- * Subscribe to a set of `(min-width: Npx)` media queries and return the
- * largest threshold currently matched. Useful for picking a behaviour based
- * on the current viewport size while only re-rendering on breakpoint
- * crossings (not on every `resize` tick).
- *
- * @param {number[]} thresholds
- *   The breakpoints to observe, in CSS pixels. Duplicates are deduplicated.
- *   Pass a stable array reference (e.g. a module-level constant) so the
- *   underlying `MediaQueryList` instances aren't recreated on every render.
- * @returns {number}
- *   The largest threshold in `thresholds` whose query currently matches, or
- *   `0` if none of them do.
- */
-function useMaxMatchedMinWidth(thresholds) {
-  const queries = (0,external_React_namespaceObject.useMemo)(() => {
-    const unique = [...new Set(thresholds)].sort((a, b) => a - b);
-    return unique.map(px => ({
-      px,
-      mql: window.matchMedia(`(min-width: ${px}px)`)
-    }));
-  }, [thresholds]);
-  const computeMax = () => {
-    let max = 0;
-    for (const {
-      px,
-      mql
-    } of queries) {
-      if (mql.matches) {
-        max = px;
-      }
-    }
-    return max;
-  };
-  const [max, setMax] = (0,external_React_namespaceObject.useState)(computeMax);
-  (0,external_React_namespaceObject.useEffect)(() => {
-    const onChange = () => setMax(computeMax());
-    for (const {
-      mql
-    } of queries) {
-      mql.addEventListener("change", onChange);
-    }
-    setMax(computeMax());
-    return () => {
-      for (const {
-        mql
-      } of queries) {
-        mql.removeEventListener("change", onChange);
-      }
-    };
-    // computeMax is recreated each render but closes over the stable
-    // `queries` array, so depending on `queries` alone is correct.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queries]);
-  return max;
-}
-
-/**
- * The newtab logo. Renders either the default Firefox logo + wordmark, or a
- * registered logo variation when one is selected and its environmental
- * constraints are met.
- *
- * Variant selection priority (first non-empty wins):
- *   1. `prefs.trainhopConfig.logo.variation` (experiment-driven).
- *   2. `prefs[PREF_LOGO_VARIATION]` (user pref — for local testing).
- *   3. None → default logo.
- *
- * Reduced-motion users still get the variant rendered (statically, at its
- * frame-0 keyframe state); the variant's click handler is responsible for
- * not invoking `play()` when motion is suppressed. This keeps the visual
- * presence consistent across users without forcing animation on anyone.
- */
 function Logo() {
-  // @backward-compat { version 153 }
-  // The four lines below (useSelector + useMaxMatchedMinWidth + isLTR +
-  // the pickVariant/VariantComponent block) can be removed after Firefox
-  // 153 hits Release. Logo() reverts to a plain render of the default
-  // logo + wordmark.
-  const prefs = (0,external_ReactRedux_namespaceObject.useSelector)(state => state.Prefs.values);
-  const viewportWidth = useMaxMatchedMinWidth(VARIANT_THRESHOLDS);
-  const isLTR = document.dir === "ltr";
-  const trainhopVariant = prefs.trainhopConfig?.logo?.variation;
-  const prefVariant = prefs[PREF_LOGO_VARIATION];
-  const variantId = trainhopVariant || prefVariant || null;
-
-  // All logo variations are gated on the Sports Widget being enabled —
-  // when the widget is off, the variations are conceptually
-  // inapplicable and the standard logo is shown regardless of any
-  // trainhopConfig/pref selection.
-  const widgetsEnabled = prefs[Logo_PREF_WIDGETS_ENABLED];
-  const sportsWidget = WIDGET_REGISTRY.find(w => w.id === "sportsWidget");
-  const sportsWidgetEnabled = isWidgetEnabled(sportsWidget, prefs, widgetsEnabled);
-  const variant = sportsWidgetEnabled && variantId ? pickVariant(variantId, {
-    viewportWidth,
-    isLTR
-  }) : null;
-  const VariantComponent = variant?.component;
   return /*#__PURE__*/external_React_default().createElement("h1", {
     className: "logo-and-wordmark-wrapper"
   }, /*#__PURE__*/external_React_default().createElement("div", {
     className: "logo-and-wordmark",
     role: "img",
     "data-l10n-id": "newtab-logo-and-wordmark"
-  }, VariantComponent ? /*#__PURE__*/external_React_default().createElement(VariantComponent, null) : /*#__PURE__*/external_React_default().createElement("div", {
+  }, /*#__PURE__*/external_React_default().createElement("div", {
     className: "logo"
   }), /*#__PURE__*/external_React_default().createElement("div", {
     className: "wordmark"
@@ -25307,6 +29281,10 @@ function WidgetsSidebar({
   const prefs = (0,external_ReactRedux_namespaceObject.useSelector)(state => state.Prefs.values);
   const widgetsEnabled = prefs[WidgetsSidebar_PREF_WIDGETS_ENABLED];
   const novaEnabled = prefs[WidgetsSidebar_PREF_NOVA_ENABLED];
+
+  // Only one widget is supported here going forward: .sidebar-inline-end
+  // subgrids two rows of the outer grid, and anything past that overflows into
+  // the .content-full-width band below it.
   const sidebarWidgets = WIDGET_REGISTRY.filter(w => resolveWidgetHasSidebar(w, prefs) && isWidgetEnabled(w, prefs, widgetsEnabled) && resolveWidgetSize(w, prefs) === "small");
   if (!sidebarWidgets.length) {
     return null;
@@ -25884,6 +29862,7 @@ function DownloadMobilePromoHighlight({
 
 
 
+
 function WallpaperFeatureHighlight({
   position,
   dispatch,
@@ -25893,31 +29872,58 @@ function WallpaperFeatureHighlight({
 }) {
   // @nova-cleanup(remove-pref): Remove the nova.enabled pref check and keep the Nova copy and image path as the default once Nova ships.
   const isNova = (0,external_ReactRedux_namespaceObject.useSelector)(state => state.Prefs.values["nova.enabled"]);
+  // Message content from OMC; drives the copy, feature id, and deep-link category.
+  const {
+    messageData
+  } = (0,external_ReactRedux_namespaceObject.useSelector)(state => state.Messages);
   const onDismiss = (0,external_React_namespaceObject.useCallback)(() => {
     handleDismiss();
     handleBlock();
   }, [handleDismiss, handleBlock]);
   const onToggleClick = (0,external_React_namespaceObject.useCallback)(elementId => {
+    // Deep-link the customize panel into a wallpaper category. OMC can
+    // target any known category per-message (not just Firefox): an unset
+    // value defaults to Firefox to keep existing messages working, a known
+    // category is forwarded as-is, and an explicit empty or unrecognized
+    // value opens the top-level panel (no deep-link).
+    const {
+      wallpaperCategory
+    } = messageData?.content || {};
+    let category = WALLPAPER_CATEGORIES.Firefox;
+    if (wallpaperCategory !== undefined) {
+      category = Object.values(WALLPAPER_CATEGORIES).includes(wallpaperCategory) ? wallpaperCategory : null;
+    }
+    // The custom-wallpaper category has no dedicated subsection yet, so
+    // deep-linking into it opens a blank panel. Fall back to the top-level
+    // panel for now; remove this guard once a user's uploaded custom
+    // wallpapers get their own subsection.
+    if (category === WALLPAPER_CATEGORIES.CustomWallpaper) {
+      category = null;
+    }
     dispatch({
-      type: actionTypes.SHOW_PERSONALIZE
+      type: actionTypes.SHOW_PERSONALIZE,
+      data: {
+        wallpaperCategory: category
+      }
     });
     dispatch(actionCreators.UserEvent({
       event: "SHOW_PERSONALIZE"
     }));
     handleClick(elementId);
     onDismiss();
-  }, [dispatch, onDismiss, handleClick]);
-
-  // Extract the strings and feature ID from OMC
+  }, [dispatch, onDismiss, handleClick, messageData]);
   const {
-    messageData
-  } = (0,external_ReactRedux_namespaceObject.useSelector)(state => state.Messages);
-  const isWorldCup = isNova && messageData?.content?.messageType === "WorldCupWallpaperHighlight";
+    messageType
+  } = messageData?.content || {};
+  const isSemiFinal = isNova && messageType === "WorldCupSemiFinalWallpaperHighlight";
+  const isWorldCup = isNova && (messageType === "WorldCupWallpaperHighlight" || isSemiFinal);
+  const worldCupTitleL10nId = isSemiFinal ? "newtab-sports-widget-message-wallpapers-semifinals-title" : "newtab-sports-widget-message-wallpapers-title";
+  const worldCupSubtitleL10nId = isSemiFinal ? "newtab-sports-widget-message-wallpapers-semifinals-body" : "newtab-sports-widget-message-wallpapers-body";
   const novaHighlightImage = isWorldCup ? "chrome://newtab/content/data/content/assets/highlights/wallpaper-callout.png" : "chrome://newtab/content/data/content/assets/highlights/firefox-mascot-prop-paintbucket-rgb.svg";
   const novaImgWidth = isWorldCup ? "319" : "207";
   const novaImgHeight = isWorldCup ? "204" : "156";
-  const novaTitleL10nId = isWorldCup ? "newtab-sports-widget-message-wallpapers-title" : "newtab-wallpaper-feature-highlight-title";
-  const novaSubtitleL10nId = isWorldCup ? "newtab-sports-widget-message-wallpapers-body" : "newtab-wallpaper-feature-highlight-subtitle";
+  const novaTitleL10nId = isWorldCup ? worldCupTitleL10nId : "newtab-wallpaper-feature-highlight-title";
+  const novaSubtitleL10nId = isWorldCup ? worldCupSubtitleL10nId : "newtab-wallpaper-feature-highlight-subtitle";
   const novaCtaL10nId = isWorldCup ? "newtab-sports-widget-message-wallpapers-cta" : "newtab-wallpaper-feature-highlight-cta";
   return /*#__PURE__*/external_React_default().createElement("div", {
     className: `wallpaper-feature-highlight ${isWorldCup ? "world-cup-variant" : ""} ${messageData.content?.darkModeDismiss ? "is-inverted-dark-dismiss-button" : ""}`
@@ -26085,6 +30091,8 @@ function Base_extends() { return Base_extends = Object.assign ? Object.assign.bi
 
 const Base_VISIBLE = "visible";
 const Base_VISIBILITY_CHANGE_EVENT = "visibilitychange";
+// Minimum scroll distance in pixels to record a scroll telemetry event.
+const SCROLL_TELEMETRY_THRESHOLD = 50;
 const PREF_INFERRED_PERSONALIZATION_SYSTEM = "discoverystream.sections.personalization.inferred.enabled";
 const Base_PREF_INFERRED_PERSONALIZATION_USER = "discoverystream.sections.personalization.inferred.user.enabled";
 // @nova-cleanup(remove-pref): Remove PREF_NOVA_ENABLED
@@ -26153,10 +30161,12 @@ class BaseContent extends (external_React_default()).PureComponent {
     this.applyBodyClasses = this.applyBodyClasses.bind(this);
     this.toggleSectionsMgmtPanel = this.toggleSectionsMgmtPanel.bind(this);
     this.toggleWidgetsManagementPanel = this.toggleWidgetsManagementPanel.bind(this);
+    this.toggleThemesPanel = this.toggleThemesPanel.bind(this);
     this.openWidgetsPanel = this.openWidgetsPanel.bind(this);
     this.attachSearchSentinel = this.attachSearchSentinel.bind(this);
     this.onSearchSentinelIntersect = this.onSearchSentinelIntersect.bind(this);
     this.searchStickyObserver = null;
+    this._hasScrolledForSession = false;
     this.state = {
       fixedSearch: false,
       colorMode: "",
@@ -26165,7 +30175,8 @@ class BaseContent extends (external_React_default()).PureComponent {
       showDownloadHighlightOverride: null,
       visible: false,
       showSectionsMgmtPanel: false,
-      showWidgetsManagementPanel: false
+      showWidgetsManagementPanel: false,
+      showThemesPanel: false
     };
     this.spocPlaceholderStartTime = null;
   }
@@ -26427,6 +30438,12 @@ class BaseContent extends (external_React_default()).PureComponent {
     }
   }
   onWindowScroll() {
+    if (!this._hasScrolledForSession && __webpack_require__.g.scrollY > SCROLL_TELEMETRY_THRESHOLD) {
+      this._hasScrolledForSession = true;
+      this.props.dispatch(actionCreators.OnlyToMain({
+        type: actionTypes.NEW_TAB_SCROLL
+      }));
+    }
     if (this.props.Prefs.values[Base_PREF_NOVA_ENABLED]) {
       // Nova restores sticky search via IntersectionObserver
       // (attachSearchSentinel); the scroll-based fixed-search math below
@@ -26574,6 +30591,8 @@ class BaseContent extends (external_React_default()).PureComponent {
   }
   async updateWallpaper() {
     const prefs = this.props.Prefs.values;
+    // Bump every call so a newer selection supersedes an in-flight decode.
+    const applyToken = this.nextWallpaperToken();
     const novaEnabled = prefs[Base_PREF_NOVA_ENABLED];
     const wallpapersEnabled = prefs["newtabWallpapers.enabled"];
     const wallpapersUserEnabled = prefs["newtabWallpapers.user.enabled"];
@@ -26597,6 +30616,11 @@ class BaseContent extends (external_React_default()).PureComponent {
       __webpack_require__.g.document?.body.style.removeProperty("--newtab-wallpaper-color");
       __webpack_require__.g.document?.body.style.removeProperty("--newtab-wallpaper-backgroundPosition");
       __webpack_require__.g.document?.body.classList.remove("lightWallpaper", "darkWallpaper");
+      return;
+    }
+
+    // Keep the current background until the custom wallpaper's URL hydrates.
+    if (selectedWallpaper === "custom" && !uploadedWallpaperUrl) {
       return;
     }
 
@@ -26631,11 +30655,36 @@ class BaseContent extends (external_React_default()).PureComponent {
         }
       }
     }
+
+    // Decode a replacement before swapping so the current wallpaper stays up
+    // until it's ready; initial renders (nothing painted) apply synchronously.
+    if (selectedWallpaper === "custom" && url && __webpack_require__.g.document?.body.style.getPropertyValue("--newtab-wallpaper") && !(await this.decodeWallpaper(url, applyToken))) {
+      return;
+    }
     __webpack_require__.g.document?.body.style.setProperty("--newtab-wallpaper", `url(${url})`);
     __webpack_require__.g.document?.body.style.setProperty("--newtab-wallpaper-backgroundPosition", backgroundPosition);
     __webpack_require__.g.document?.body.style.setProperty("--newtab-wallpaper-color", color || "transparent");
     __webpack_require__.g.document?.body.classList.remove("lightWallpaper", "darkWallpaper");
     __webpack_require__.g.document?.body.classList.add(newTheme === "dark" ? "darkWallpaper" : "lightWallpaper");
+  }
+
+  // Monotonic token to detect if a newer updateWallpaper ran mid-decode.
+  nextWallpaperToken() {
+    this._wallpaperApplyToken = (this._wallpaperApplyToken ?? 0) + 1;
+    return this._wallpaperApplyToken;
+  }
+
+  // Returns false if decode fails or a newer update supersedes this one, so the
+  // current wallpaper stays painted.
+  async decodeWallpaper(url, applyToken) {
+    try {
+      const image = new __webpack_require__.g.Image();
+      image.src = url;
+      await image.decode();
+    } catch {
+      return false;
+    }
+    return applyToken === this._wallpaperApplyToken;
   }
   toggleDownloadHighlight() {
     this.setState(prevState => {
@@ -26680,6 +30729,11 @@ class BaseContent extends (external_React_default()).PureComponent {
   toggleWidgetsManagementPanel() {
     this.setState(prevState => ({
       showWidgetsManagementPanel: !prevState.showWidgetsManagementPanel
+    }));
+  }
+  toggleThemesPanel() {
+    this.setState(prevState => ({
+      showThemesPanel: !prevState.showThemesPanel
     }));
   }
   openWidgetsPanel() {
@@ -26754,6 +30808,7 @@ class BaseContent extends (external_React_default()).PureComponent {
       pocketEnabled: prefs["feeds.section.topstories"],
       showInferredPersonalizationEnabled: prefs[Base_PREF_INFERRED_PERSONALIZATION_USER],
       topSitesRowsCount: prefs.topSitesRows,
+      webNotificationsEnabled: prefs.showWebNotifications,
       weatherEnabled: novaEnabled ? prefs["widgets.weather.enabled"] : prefs.showWeather
     };
     const pocketRegion = prefs["feeds.system.topstories"];
@@ -26762,6 +30817,7 @@ class BaseContent extends (external_React_default()).PureComponent {
     // system.showWeather / trainhopConfig.weather), so it keeps its own check
     // plus the additive widgetsSettings.weatherVisible override.
     const mayHaveWeather = prefs["system.showWeather"] || prefs.trainhopConfig?.weather?.enabled || prefs.trainhopConfig?.widgetsSettings?.weatherVisible;
+    const mayHaveWebNotifications = prefs["system.showWebNotifications"] || prefs.trainhopConfig?.webNotifications?.enabled;
     const supportUrl = prefs["support.url"];
 
     // Widget toggle visibility is resolved by the shared registry helpers, which
@@ -26773,6 +30829,10 @@ class BaseContent extends (external_React_default()).PureComponent {
     const mayHaveTimerWidget = widgetVisibleById("focusTimer");
     const mayHaveClocksWidget = widgetVisibleById("clocks");
     const mayHaveSportsWidget = widgetVisibleById("sportsWidget");
+    const mayHavePrivacyWidget = widgetVisibleById("privacy");
+    const mayHaveCrosswordWidget = widgetVisibleById("crossword");
+    const mayHaveStocksWidget = widgetVisibleById("stocks");
+    const mayHavePictureOfTheDayWidget = widgetVisibleById("pictureOfTheDay");
 
     // These prefs set the initial values on the Customize panel toggle switches
     const enabledWidgets = {
@@ -26781,6 +30841,10 @@ class BaseContent extends (external_React_default()).PureComponent {
       clocksEnabled: prefs["widgets.clocks.enabled"],
       weatherEnabled: novaEnabled ? prefs["widgets.weather.enabled"] : prefs.showWeather,
       sportsWidgetEnabled: prefs["widgets.sportsWidget.enabled"],
+      privacyEnabled: prefs["widgets.privacy.enabled"],
+      crosswordEnabled: prefs["widgets.crossword.enabled"],
+      stocksEnabled: prefs["widgets.stocks.enabled"],
+      pictureOfTheDayEnabled: prefs["widgets.pictureOfTheDay.enabled"],
       widgetsMaximized: prefs["widgets.maximized"],
       widgetsMayBeMaximized: prefs["widgets.system.maximized"]
     };
@@ -26845,6 +30909,36 @@ class BaseContent extends (external_React_default()).PureComponent {
       const isPageEmpty = noContentSectionsEnabled && !prefs.showSearch && !hasAnyEnabledWidget;
       const hasManyTopSitesRows = topSitesEnabled && prefs.topSitesRows > 2;
       const logoShouldBeCentered = !pocketEnabled && !hasContentWidgets && !hasManyTopSitesRows;
+      // Rendered as a direct child of .container unless the logo is centered,
+      // so position: sticky is bounded by .container (which spans the whole
+      // page) rather than .content (which now ends above the content band).
+      // With a centered logo the search has to stay under it inside .content.
+      const searchArea = prefs.showSearch && /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, /*#__PURE__*/external_React_default().createElement("div", {
+        ref: this.attachSearchSentinel,
+        className: "sticky-search-sentinel",
+        "aria-hidden": "true"
+      }), /*#__PURE__*/external_React_default().createElement(ErrorBoundary, null, /*#__PURE__*/external_React_default().createElement(Search_Search, Base_extends({
+        showLogo: false
+      }, props.Search))));
+      // Slotted into DiscoveryStreamBase between the widgets and the feed,
+      // which is the only place that boundary exists now that both live in the
+      // .content-full-width band.
+      const aboveContentFeedMessage = shouldShowASRouterNewTabMessage(this.props.Messages, "ASRouterNewTabMessage", ASROUTER_NEWTAB_MESSAGE_POSITIONS.ABOVE_CONTENT_FEED) && /*#__PURE__*/external_React_default().createElement(ErrorBoundary, null, /*#__PURE__*/external_React_default().createElement(MessageWrapper, {
+        dispatch: this.props.dispatch
+      }, /*#__PURE__*/external_React_default().createElement(ExternalComponentWrapper, {
+        type: "ASROUTER_NEWTAB_MESSAGE",
+        messageData: this.props.Messages.messageData,
+        className: "asrouter-newtab-message-wrapper"
+      })));
+      // Widgets (injected via DiscoveryStreamBase) + content feed. Always render
+      // in the .content-full-width band below the grid.
+      const contentFeed = isDiscoveryStream && /*#__PURE__*/external_React_default().createElement(ErrorBoundary, {
+        className: "borderless-error"
+      }, /*#__PURE__*/external_React_default().createElement(DiscoveryStreamBase, {
+        locale: props.App.locale,
+        spocsLoading: this.isSpocsOnDemandExpired,
+        aboveContentFeed: aboveContentFeedMessage
+      }));
       return /*#__PURE__*/external_React_default().createElement(BaseContext.Provider, {
         value: baseContextValue
       }, /*#__PURE__*/external_React_default().createElement("div", {
@@ -26857,15 +30951,11 @@ class BaseContent extends (external_React_default()).PureComponent {
         className: "sidebar-inline-end"
       }, novaEnabled && /*#__PURE__*/external_React_default().createElement(ErrorBoundary, null, /*#__PURE__*/external_React_default().createElement(WidgetsSidebar, {
         dispatch: props.dispatch
-      }))), /*#__PURE__*/external_React_default().createElement("main", {
+      }))), !logoShouldBeCentered && searchArea, /*#__PURE__*/external_React_default().createElement("main", {
+        className: "content-main"
+      }, /*#__PURE__*/external_React_default().createElement("div", {
         className: "content"
-      }, !prefs.hideLogo && logoShouldBeCentered && !isPageEmpty && /*#__PURE__*/external_React_default().createElement(ErrorBoundary, null, /*#__PURE__*/external_React_default().createElement(Logo, null)), prefs.showSearch && /*#__PURE__*/external_React_default().createElement((external_React_default()).Fragment, null, /*#__PURE__*/external_React_default().createElement("div", {
-        ref: this.attachSearchSentinel,
-        className: "sticky-search-sentinel",
-        "aria-hidden": "true"
-      }), /*#__PURE__*/external_React_default().createElement(ErrorBoundary, null, /*#__PURE__*/external_React_default().createElement(Search_Search, Base_extends({
-        showLogo: false
-      }, props.Search)))), shouldShowASRouterNewTabMessage(this.props.Messages, "ASRouterNewTabMessage", ASROUTER_NEWTAB_MESSAGE_POSITIONS.ABOVE_TOPSITES) && /*#__PURE__*/external_React_default().createElement(ErrorBoundary, null, /*#__PURE__*/external_React_default().createElement(MessageWrapper, {
+      }, !prefs.hideLogo && logoShouldBeCentered && !isPageEmpty && /*#__PURE__*/external_React_default().createElement(ErrorBoundary, null, /*#__PURE__*/external_React_default().createElement(Logo, null)), logoShouldBeCentered && searchArea, shouldShowASRouterNewTabMessage(this.props.Messages, "ASRouterNewTabMessage", ASROUTER_NEWTAB_MESSAGE_POSITIONS.ABOVE_TOPSITES) && /*#__PURE__*/external_React_default().createElement(ErrorBoundary, null, /*#__PURE__*/external_React_default().createElement(MessageWrapper, {
         dispatch: this.props.dispatch
       }, /*#__PURE__*/external_React_default().createElement(ExternalComponentWrapper, {
         type: "ASROUTER_NEWTAB_MESSAGE",
@@ -26882,18 +30972,9 @@ class BaseContent extends (external_React_default()).PureComponent {
         type: "ASROUTER_NEWTAB_MESSAGE",
         messageData: this.props.Messages.messageData,
         className: "asrouter-newtab-message-wrapper"
-      }))), shouldShowASRouterNewTabMessage(this.props.Messages, "ASRouterNewTabMessage", ASROUTER_NEWTAB_MESSAGE_POSITIONS.ABOVE_CONTENT_FEED) && /*#__PURE__*/external_React_default().createElement(ErrorBoundary, null, /*#__PURE__*/external_React_default().createElement(MessageWrapper, {
-        dispatch: this.props.dispatch
-      }, /*#__PURE__*/external_React_default().createElement(ExternalComponentWrapper, {
-        type: "ASROUTER_NEWTAB_MESSAGE",
-        messageData: this.props.Messages.messageData,
-        className: "asrouter-newtab-message-wrapper"
-      }))), isDiscoveryStream && /*#__PURE__*/external_React_default().createElement(ErrorBoundary, {
-        className: "borderless-error"
-      }, /*#__PURE__*/external_React_default().createElement(DiscoveryStreamBase, {
-        locale: props.App.locale,
-        spocsLoading: this.isSpocsOnDemandExpired
-      })), !pocketEnabled && multistageMessageFeed)), /*#__PURE__*/external_React_default().createElement(ConfirmDialog, null), /*#__PURE__*/external_React_default().createElement("menu", {
+      }))), !pocketEnabled && multistageMessageFeed), contentFeed && /*#__PURE__*/external_React_default().createElement("div", {
+        className: "content-full-width"
+      }, contentFeed))), /*#__PURE__*/external_React_default().createElement(ConfirmDialog, null), /*#__PURE__*/external_React_default().createElement("menu", {
         className: "personalizeButtonWrapper nova-enabled"
       }, /*#__PURE__*/external_React_default().createElement(CustomizeMenu, {
         onClose: this.closeCustomizationMenu,
@@ -26909,11 +30990,16 @@ class BaseContent extends (external_React_default()).PureComponent {
         mayHaveTopicSections: mayHavePersonalizedTopicSections,
         mayHaveInferredPersonalization: mayHaveInferredPersonalization,
         mayHaveWeather: mayHaveWeather,
+        mayHaveWebNotifications: mayHaveWebNotifications,
         mayHaveWidgets: mayHaveWidgets,
         mayHaveTimerWidget: mayHaveTimerWidget,
         mayHaveListsWidget: mayHaveListsWidget,
         mayHaveSportsWidget: mayHaveSportsWidget,
         mayHaveClocksWidget: mayHaveClocksWidget,
+        mayHavePrivacyWidget: mayHavePrivacyWidget,
+        mayHaveCrosswordWidget: mayHaveCrosswordWidget,
+        mayHaveStocksWidget: mayHaveStocksWidget,
+        mayHavePictureOfTheDayWidget: mayHavePictureOfTheDayWidget,
         mayHaveWeatherForecast: prefs["widgets.system.weatherForecast.enabled"],
         weatherDisplay: prefs["weather.display"],
         showing: customizeMenuVisible,
@@ -26921,9 +31007,11 @@ class BaseContent extends (external_React_default()).PureComponent {
         showSectionsMgmtPanel: this.state.showSectionsMgmtPanel,
         showWidgetsManagementPanel: this.state.showWidgetsManagementPanel,
         toggleWidgetsManagementPanel: this.toggleWidgetsManagementPanel,
+        toggleThemesPanel: this.toggleThemesPanel,
+        showThemesPanel: this.state.showThemesPanel,
         widgetsEnabled: prefs["widgets.enabled"],
         dispatch: this.props.dispatch
-      }), (shouldShowOMCHighlight(this.props.Messages, "CustomWallpaperHighlight") || shouldShowOMCHighlight(this.props.Messages, "WorldCupWallpaperHighlight")) && /*#__PURE__*/external_React_default().createElement(MessageWrapper, {
+      }), (shouldShowOMCHighlight(this.props.Messages, "CustomWallpaperHighlight") || shouldShowOMCHighlight(this.props.Messages, "WorldCupWallpaperHighlight") || shouldShowOMCHighlight(this.props.Messages, "WorldCupSemiFinalWallpaperHighlight")) && /*#__PURE__*/external_React_default().createElement(MessageWrapper, {
         dispatch: this.props.dispatch
       }, /*#__PURE__*/external_React_default().createElement(WallpaperFeatureHighlight, {
         position: "inset-block-start inset-inline-start",
@@ -26999,16 +31087,23 @@ class BaseContent extends (external_React_default()).PureComponent {
       mayHaveTopicSections: mayHavePersonalizedTopicSections,
       mayHaveInferredPersonalization: mayHaveInferredPersonalization,
       mayHaveWeather: mayHaveWeather,
+      mayHaveWebNotifications: mayHaveWebNotifications,
       mayHaveWidgets: mayHaveWidgets,
       mayHaveTimerWidget: mayHaveTimerWidget,
       mayHaveListsWidget: mayHaveListsWidget,
       mayHaveSportsWidget: mayHaveSportsWidget,
       mayHaveClocksWidget: mayHaveClocksWidget,
+      mayHavePrivacyWidget: mayHavePrivacyWidget,
+      mayHaveCrosswordWidget: mayHaveCrosswordWidget,
+      mayHaveStocksWidget: mayHaveStocksWidget,
+      mayHavePictureOfTheDayWidget: mayHavePictureOfTheDayWidget,
       mayHaveWeatherForecast: prefs["widgets.system.weatherForecast.enabled"],
       weatherDisplay: prefs["weather.display"],
       showing: customizeMenuVisible,
       toggleSectionsMgmtPanel: this.toggleSectionsMgmtPanel,
-      showSectionsMgmtPanel: this.state.showSectionsMgmtPanel
+      showSectionsMgmtPanel: this.state.showSectionsMgmtPanel,
+      toggleThemesPanel: this.toggleThemesPanel,
+      showThemesPanel: this.state.showThemesPanel
     }), shouldShowOMCHighlight(this.props.Messages, "CustomWallpaperHighlight") && /*#__PURE__*/external_React_default().createElement(MessageWrapper, {
       dispatch: this.props.dispatch
     }, /*#__PURE__*/external_React_default().createElement(WallpaperFeatureHighlight, {

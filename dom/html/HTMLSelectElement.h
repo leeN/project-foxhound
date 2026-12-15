@@ -25,6 +25,7 @@ class EventChainPostVisitor;
 class EventChainPreVisitor;
 class SelectContentData;
 class PresState;
+class WidgetMouseEvent;
 
 namespace dom {
 
@@ -36,6 +37,8 @@ class HTMLElementOrLong;
 class HTMLOptionElementOrHTMLOptGroupElement;
 class HTMLSelectElement;
 class HTMLSelectedContentElement;
+
+enum class SelectedContentUpdateMode : uint8_t { MicroTask, ScriptRunner };
 
 /**
  * Implementation of &lt;select&gt;
@@ -166,7 +169,7 @@ class HTMLSelectElement final : public nsGenericHTMLFormControlElementWithState,
   // via bindings.
   void SetCustomValidity(const nsAString& aError);
 
-  void ShowPicker(ErrorResult& aRv);
+  MOZ_CAN_RUN_SCRIPT void ShowPicker(ErrorResult& aRv);
 
   using nsINode::Remove;
 
@@ -274,10 +277,19 @@ class HTMLSelectElement final : public nsGenericHTMLFormControlElementWithState,
   /** Is this a combobox? */
   bool IsCombobox() const { return !Multiple() && Size() <= 1; }
 
+  bool IsBaseSelectAppearance() const;
+  nsGenericHTMLElement* GetPickerElement() const;
+  MOZ_CAN_RUN_SCRIPT void TogglePickerInternal(
+      bool aIsSourceTouchEvent = false);
+
   bool OpenInParentProcess() const { return mIsOpenInParentProcess; }
   void SetOpenInParentProcess(bool aVal) {
     mIsOpenInParentProcess = aVal;
     SetStates(ElementState::OPEN, aVal);
+  }
+
+  void OnPopoverStateChanged(bool aOpen) {
+    SetStates(ElementState::OPEN, aOpen);
   }
 
   void GetPreviewValue(nsAString& aValue) { aValue = mPreviewValue; }
@@ -303,33 +315,38 @@ class HTMLSelectElement final : public nsGenericHTMLFormControlElementWithState,
                                            IgnoredOptionList = {});
 
   // https://html.spec.whatwg.org/#selectedness-setting-algorithm
-  // NOTE: PR https://github.com/whatwg/html/pull/12263 rewrites this algorithm
   // aIgnored: options to skip (for pre-removal handling where options are still
   // in the list but about to be unbound).
   void RunSelectednessSettingAlgorithm(bool aNotify = true,
-                                       bool aInsertionOrRemovalSteps = false,
+                                       bool aSkipSelectedcontentUpdate = false,
                                        IgnoredOptionList aIgnored = {});
 
-  // Queues a microtask to update all descendant selectedcontent elements.
+  // Schedules an update of all descendant selectedcontent elements.
   // Multiple calls coalesce into a single update.
-  void ScheduleSelectedContentUpdate();
-  // Like ScheduleSelectedContentUpdate but uses AddScriptRunner instead of a
-  // microtask, so it fires in FIFO order with post-connection script runners.
   // aForceUpdate: skips IsInComposedDoc and mSelectedContentUpdatePending
   // guards. Used by spec algorithms (select.value, select.selectedIndex) that
   // must update selectedcontent even on disconnected selects and must not be
-  // coalesced with deferred mutation-driven updates. Safe from re-entrance
-  // because JS setters cannot be called during UpdateDescendantSelectedContent.
-  void ScheduleSelectedContentUpdateScriptRunner(bool aForceUpdate = false);
+  // coalesced with deferred mutation-driven updates.
+  void ScheduleSelectedContentUpdate(
+      SelectedContentUpdateMode aMode = SelectedContentUpdateMode::MicroTask,
+      bool aForceUpdate = false);
 
   // https://html.spec.whatwg.org/#update-a-select's-descendant-selectedcontent-elements
   MOZ_CAN_RUN_SCRIPT void UpdateDescendantSelectedContentElements();
+  // Runs UpdateDescendantSelectedContentElements only if an update is still
+  // pending. Entry point for the microtask and script-runner schedulers so they
+  // coalesce into a single update.
+  MOZ_CAN_RUN_SCRIPT void RunPendingSelectedContentUpdate();
   // https://html.spec.whatwg.org/#update-a-selectedcontent
   MOZ_CAN_RUN_SCRIPT void UpdateSelectedContentElement(
       HTMLSelectedContentElement* aSelectedContent);
   // https://html.spec.whatwg.org/#clone-an-option-into-a-selectedcontent
   MOZ_CAN_RUN_SCRIPT void CloneOptionIntoSelectedContent(
       HTMLOptionElement* aOption, HTMLSelectedContentElement* aSelectedContent);
+
+  void ScrollToSelectedOption() { return ScrollToOption(SelectedIndex()); }
+
+  void ResetListBoxSelection(bool aAllowScrolling);
 
  protected:
   virtual ~HTMLSelectElement();
@@ -404,12 +421,6 @@ class HTMLSelectElement final : public nsGenericHTMLFormControlElementWithState,
   /** Get the frame as an nsListControlFrame (MAY RETURN nullptr) */
   nsListControlFrame* GetListBoxFrame();
 
-  /**
-   * Helper method for dispatching ContentReset notifications to list box
-   * frames.
-   */
-  void DispatchContentReset();
-
   void SetSelectedIndexInternal(int32_t aIndex, bool aNotify);
 
   void OnSelectionChanged();
@@ -428,9 +439,39 @@ class HTMLSelectElement final : public nsGenericHTMLFormControlElementWithState,
   MOZ_CAN_RUN_SCRIPT nsresult HandleMouseUp(EventChainPostVisitor&);
   MOZ_CAN_RUN_SCRIPT nsresult HandleMouseMove(EventChainPostVisitor&);
 
+  // Returns the option targeted by aEvent, using the listbox frame
+  // for the necessary hit-testing geometry.
+  HTMLOptionElement* GetListBoxOptionFromEvent(const WidgetMouseEvent&);
+
+  // Grabs/releases mouse capture for listbox drag-selection.
+  void CaptureMouseEvents(bool aGrabMouseEvents);
+
+  // Selection-model helpers shared by the keyboard and mouse handlers above.
+  // The selection range (mStartSelectionIndex/mEndSelectionIndex) is only
+  // meaningful for a listbox, hence the nsListControlFrame argument used for
+  // the associated view updates (scrolling, focus invalidation and a11y
+  // events).
+  MOZ_CAN_RUN_SCRIPT
+  bool PerformListBoxSelection(int32_t aClickedIndex, bool aIsShift,
+                               bool aIsControl);
+  MOZ_CAN_RUN_SCRIPT
+  bool ListBoxSingleSelection(int32_t aClickedIndex, bool aDoToggle);
+  bool ExtendedSelection(int32_t aStartIndex, int32_t aEndIndex,
+                         bool aClearAll);
+  bool ToggleOptionSelected(int32_t aIndex);
+  void InitListBoxSelectionRange(int32_t aClickedIndex);
+  MOZ_CAN_RUN_SCRIPT void UpdateSelection();
+  MOZ_CAN_RUN_SCRIPT
+  void UpdateListBoxSelectionAfterKeyEvent(int32_t aNewIndex,
+                                           uint32_t aCharCode, bool aIsShift,
+                                           bool aIsControlOrMeta);
+  void RemoveOptionFromListBoxSelection(HTMLOptionElement& aOption);
+  void ScrollToOption(int32_t aIndex);
+  MOZ_CAN_RUN_SCRIPT void DoScrollToOption(int32_t aIndex);
   void AdjustIndexForDisabledOpt(int32_t aStartIndex, int32_t& aNewIndex,
                                  int32_t aNumOptions, int32_t aDoAdjustInc,
                                  int32_t aDoAdjustIncNext);
+  void MaybeFireMenuItemActiveEvent(nsIContent* aPreviousCurrentOption);
   bool IsOptionInteractivelySelectable(uint32_t aIndex) const;
   int32_t GetEndSelectionIndex() const;
   int32_t ItemsPerPage() const;
@@ -451,6 +492,7 @@ class HTMLSelectElement final : public nsGenericHTMLFormControlElementWithState,
   RefPtr<HTMLOptionsCollection> mOptions;
   nsContentUtils::AutocompleteAttrState mAutocompleteAttrState;
   nsContentUtils::AutocompleteAttrState mAutocompleteInfoState;
+
   /** false if the parser is in the middle of adding children. */
   bool mIsDoneAddingChildren : 1;
   /** true if our disabled state has changed from the default **/
@@ -479,6 +521,12 @@ class HTMLSelectElement final : public nsGenericHTMLFormControlElementWithState,
    */
   bool mIsUpdatingSelectedContent : 1 = false;
   /**
+   * True if the selection changed since the last mousedown that started a
+   * drag, used to decide whether to fire input/change on the matching
+   * mouseup.
+   */
+  bool mListBoxSelectionChangedSinceDragStart : 1 = false;
+  /**
    * The temporary restore state in case we try to restore before parser is
    * done adding options
    */
@@ -493,6 +541,29 @@ class HTMLSelectElement final : public nsGenericHTMLFormControlElementWithState,
    * The current displayed preview text.
    */
   nsString mPreviewValue;
+
+  static constexpr int32_t kNothingSelected = -1;
+
+  /**
+   * Listbox selection range, only meaningful while a listbox frame exists.
+   * mEnd is the option focused for keyboard navigation.
+   */
+  struct {
+    RefPtr<HTMLOptionElement> mStart;
+    RefPtr<HTMLOptionElement> mEnd;
+    // Whether mStart's index <= mEnd's index.
+    bool mStartIsLow = true;
+
+    void SetTo(HTMLOptionElement* aOption) {
+      mStart = mEnd = aOption;
+      mStartIsLow = true;
+    }
+
+    void Clear() {
+      mStart = mEnd = nullptr;
+      mStartIsLow = true;
+    }
+  } mListBoxSelection;
 
  private:
   static void MapAttributesIntoRule(MappedDeclarationsBuilder&);

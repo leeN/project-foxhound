@@ -17,6 +17,7 @@
 #include "wasm/WasmBCFrame.h"
 
 #include "mozilla/Likely.h"
+
 #include "wasm/WasmBaselineCompile.h"  // For BaseLocalIter
 #include "wasm/WasmBCClass.h"
 
@@ -545,7 +546,7 @@ void BaseStackFrame::zeroLocals(BaseRegAlloc* ra) {
     masm.storePtr(zero, Address(p, -(wordSize * i)));
   }
   masm.subPtr(Imm32(UNROLL_LIMIT * wordSize), p);
-  masm.branchPtr(Assembler::LessThan, lim, p, &again);
+  masm.branchPtr(Assembler::Below, lim, p, &again);
 
   // The tail.
   for (uint32_t i = 0; i < tailWords; ++i) {

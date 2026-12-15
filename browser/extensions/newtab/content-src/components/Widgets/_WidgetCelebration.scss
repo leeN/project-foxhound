@@ -2,9 +2,6 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this file,
  * You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-// Shared celebration overlay rules; widgets supply --widget-celebration-*
-// tokens and call widget-celebration-styles(<classNamePrefix>).
-
 @mixin widget-celebration-styles($prefix) {
   .#{$prefix} {
     animation:
@@ -85,6 +82,79 @@
       widget-celebration-border-orbit-in 240ms var(--widget-celebration-enter-ease) 160ms forwards,
       widget-celebration-border-orbit-loop var(--widget-celebration-orbit-duration) linear 260ms infinite,
       widget-celebration-border-orbit-out var(--widget-celebration-exit-duration) ease var(--widget-celebration-hold-duration) forwards;
+  }
+
+  // Conic ring confined to a 2px border band by an xor mask. The angle needs
+  // the registered --widget-celebration-spin property below to interpolate;
+  // without it the gradient jumps instead of rotating.
+  .#{$prefix}-ring {
+    position: absolute;
+    inset: 0;
+    box-sizing: border-box;
+    border-radius: inherit;
+    padding: var(--space-xxsmall);
+    background: conic-gradient(from var(--widget-celebration-spin), var(--widget-celebration-ring-stops));
+    mask-image: linear-gradient(#FFF 0 0), linear-gradient(#FFF 0 0);
+    mask-clip: content-box, border-box;
+    mask-composite: exclude;
+    mask-origin: border-box;
+    transform: translateZ(0);
+    pointer-events: none;
+    animation:
+      widget-celebration-tint-in 600ms ease forwards,
+      widget-celebration-ring-spin var(--widget-celebration-ring-duration) linear infinite,
+      widget-celebration-tint-out var(--widget-celebration-exit-duration) ease var(--widget-celebration-hold-duration) forwards;
+  }
+
+  // Rendered inside the element it decorates. Room above and to the sides,
+  // almost none below, so sparkles never stray into text beneath.
+  .#{$prefix}-sparkles {
+    position: absolute;
+    // Decorative overhang around the decorated element, not layout spacing —
+    // no design token expresses a negative inset triple.
+    /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens, declaration-property-value-disallowed-list */
+    inset: -12px -8px -2px;
+    pointer-events: none;
+    overflow: visible;
+  }
+
+  .#{$prefix}-sparkle {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0;
+    transform-origin: 50% 50%;
+    /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens */
+    color: var(--widget-celebration-sparkle-color);
+    animation: widget-celebration-sparkle var(--widget-celebration-sparkle-duration)
+      cubic-bezier(0.22, 1, 0.36, 1) var(--sparkle-delay) forwards;
+
+    svg {
+      display: block;
+      height: 100%;
+      width: 100%;
+      fill: currentColor;
+    }
+
+    // Sparkle sizes are decorative glyph dimensions, not layout items; the
+    // two smaller steps have no matching size token.
+    &--lg {
+      height: var(--size-item-xsmall);
+      width: var(--size-item-xsmall);
+    }
+
+    /* stylelint-disable stylelint-plugin-mozilla/use-design-tokens */
+    &--md {
+      height: 9px;
+      width: 9px;
+    }
+
+    &--sm {
+      height: 7px;
+      width: 7px;
+    }
+    /* stylelint-enable stylelint-plugin-mozilla/use-design-tokens */
   }
 
   .#{$prefix}-copy {
@@ -186,9 +256,6 @@
     animation-delay: var(--widget-celebration-illustration-delay), var(--widget-celebration-hold-duration);
   }
 
-  // Optional confetti shower. Widgets opt in by passing `confettiColors` to
-  // <WidgetCelebration>; pieces are generated in JS (colors + randomized
-  // position/spin via CSS custom props) and fall through this clipped layer.
   .#{$prefix}-confetti {
     position: absolute;
     inset: 0;
@@ -197,15 +264,12 @@
     pointer-events: none;
   }
 
-  // Holds the <symbol> soccer-ball geometry; never painted itself.
   .#{$prefix}-confetti-defs {
     position: absolute;
     inline-size: 0;
     block-size: 0;
   }
 
-  // Shared faller: position, size, fall/spin animation. Per-piece values come
-  // from JS-set custom props, so design tokens don't apply.
   .#{$prefix}-confetti-piece {
     position: absolute;
     inset-block-start: -12%;
@@ -216,13 +280,14 @@
     /* stylelint-enable stylelint-plugin-mozilla/use-design-tokens */
     opacity: 0;
     animation-name: widget-celebration-confetti-fall;
-    animation-duration: var(--confetti-duration);
+    animation-duration: calc(
+      var(--confetti-duration) * var(--confetti-duration-scale, 1)
+    );
     animation-timing-function: cubic-bezier(0.3, 0.45, 0.55, 1);
-    animation-delay: var(--confetti-delay);
+    animation-delay: calc(var(--confetti-delay) * var(--confetti-delay-scale, 1));
     animation-fill-mode: forwards;
   }
 
-  // Flat shapes: solid color fill + border-radius/clip-path silhouette.
   i.#{$prefix}-confetti-piece {
     /* stylelint-disable stylelint-plugin-mozilla/use-design-tokens */
     background-color: var(--confetti-color);
@@ -231,10 +296,42 @@
     clip-path: var(--confetti-clip);
   }
 
-  // Soccer balls: the <use>d symbol tints its body via currentColor.
   svg.#{$prefix}-confetti-piece {
     /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens */
     color: var(--confetti-color);
+  }
+
+  .#{$prefix}-fireworks {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    border-radius: inherit;
+    pointer-events: none;
+  }
+
+  .#{$prefix}-firework {
+    position: absolute;
+    /* stylelint-disable stylelint-plugin-mozilla/use-design-tokens */
+    inset-block-start: var(--fw-top);
+    inset-inline-start: var(--fw-left);
+    /* stylelint-enable stylelint-plugin-mozilla/use-design-tokens */
+    inline-size: 0;
+    block-size: 0;
+    color: inherit;
+  }
+
+  .#{$prefix}-firework-spark {
+    position: absolute;
+    /* stylelint-disable stylelint-plugin-mozilla/use-design-tokens */
+    inline-size: calc(6px * var(--fw-scale, 1));
+    block-size: calc(6px * var(--fw-scale, 1));
+    box-shadow: 0 0 4px currentColor;
+    /* stylelint-enable stylelint-plugin-mozilla/use-design-tokens */
+    border-radius: var(--border-radius-circle);
+    background-color: currentColor;
+    opacity: 0;
+    animation: widget-celebration-firework 1000ms ease-out
+      calc(var(--fw-delay) + var(--firework-start-delay, 0ms)) forwards;
   }
 }
 
@@ -257,6 +354,24 @@
     opacity: 0;
     translate: var(--confetti-drift) var(--confetti-fall, 360px);
     rotate: var(--confetti-rotate);
+  }
+}
+
+@keyframes widget-celebration-firework {
+  0% {
+    opacity: 0;
+    translate: 0 0;
+    scale: 0.3;
+  }
+
+  12% {
+    opacity: 1;
+  }
+
+  100% {
+    opacity: 0;
+    translate: var(--fw-dx) calc(var(--fw-dy) + 14px);
+    scale: 1;
   }
 }
 
@@ -409,5 +524,36 @@
 
   to {
     opacity: 0;
+  }
+}
+
+@property --widget-celebration-spin {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@keyframes widget-celebration-ring-spin {
+  to {
+    --widget-celebration-spin: 360deg;
+  }
+}
+
+@keyframes widget-celebration-sparkle {
+  0% {
+    opacity: 0;
+    transform: scale(0.35) translate3d(0, 4px, 0) rotate(-4deg);
+  }
+
+  30% {
+    // Keyframe midpoint, no matching opacity token.
+    /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens */
+    opacity: 0.92;
+    transform: scale(1) translate3d(0, 0, 0) rotate(0deg);
+  }
+
+  100% {
+    opacity: 0;
+    transform: scale(0.65) translate3d(0, -8px, 0) rotate(3deg);
   }
 }

@@ -2,8 +2,6 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
-
 import { WindowGlobalBiDiModule } from "chrome://remote/content/webdriver-bidi/modules/WindowGlobalBiDiModule.sys.mjs";
 
 const lazy = {};
@@ -21,13 +19,6 @@ ChromeUtils.defineLazyGetter(lazy, "logger", () =>
   lazy.Log.get(lazy.Log.TYPES.WEBDRIVER_BIDI)
 );
 
-XPCOMUtils.defineLazyServiceGetter(
-  lazy,
-  "jsInspector",
-  "@mozilla.org/jsinspector;1",
-  Ci.nsIJSInspector
-);
-
 /**
  * An object that identifies a live breakpoint set on a script.
  *
@@ -43,7 +34,7 @@ class DebuggingModule extends WindowGlobalBiDiModule {
   #breakpointHandler;
   #breakpointLocationMap;
   #dbg;
-  #eventLoopEntered;
+  #paused;
   #previousPauseLocation;
 
   constructor(messageHandler) {
@@ -55,7 +46,7 @@ class DebuggingModule extends WindowGlobalBiDiModule {
     this.#breakpointLocationMap = new Map();
 
     // State flags.
-    this.#eventLoopEntered = false;
+    this.#paused = false;
 
     this.#dbg = null;
     this.#previousPauseLocation = null;
@@ -135,6 +126,33 @@ class DebuggingModule extends WindowGlobalBiDiModule {
     }
 
     return callFrames;
+  }
+
+  /**
+   * Recursively collect the provided script and all of its descendant scripts.
+   * A breakpoint line often belongs to an inner function, which is a distinct
+   * child script only reachable by walking the tree.
+   *
+   * @param {Debugger.Script} script
+   *     The root script to start the traversal from.
+   * @returns {Array<Debugger.Script>}
+   *     The script and all of its transitive child scripts.
+   */
+  #collectScriptTree(script) {
+    const scripts = [];
+    const stack = [script];
+    while (stack.length) {
+      const current = stack.pop();
+      scripts.push(current);
+      if (current.format === "js") {
+        try {
+          stack.push(...current.getChildScripts());
+        } catch (e) {
+          // Accessing child scripts can throw for optimized-out scripts.
+        }
+      }
+    }
+    return scripts;
   }
 
   #createDebugger() {
@@ -328,9 +346,12 @@ class DebuggingModule extends WindowGlobalBiDiModule {
    * for signature and return value.
    */
   #onNewScript = script => {
+    // onNewScript only delivers top-level scripts, expand the tree to reach
+    // inner function scripts.
+    const scripts = this.#collectScriptTree(script);
     for (const breakpointLocation of this.#breakpointLocationMap.values()) {
       if (breakpointLocation.url === script.url) {
-        this.#setBreakpointOnScript(script, breakpointLocation);
+        this.#setBreakpointOnScripts(scripts, breakpointLocation);
       }
     }
   };
@@ -347,8 +368,12 @@ class DebuggingModule extends WindowGlobalBiDiModule {
     // Save the current pause location for hasMoved() checks
     this.#previousPauseLocation = { line, column };
 
-    // Set the paused frame on the message handler so other modules can access it
-    this.messageHandler.setPausedDebuggerFrame(frame);
+    // Set the paused debugger environment on the message handler so other
+    // modules can access it.
+    this.messageHandler.debuggerEnvironment = {
+      frame,
+      global: this.#dbg.makeGlobalObjectReference(this.messageHandler.window),
+    };
 
     this.emitEvent("moz:debugging.paused", {
       context: this.messageHandler.context,
@@ -359,17 +384,16 @@ class DebuggingModule extends WindowGlobalBiDiModule {
     });
 
     try {
-      this.#eventLoopEntered = true;
-      // Bug 2041335: Consider using another approach to avoid conflicts with
-      // devtools debugger.
-      lazy.jsInspector.enterNestedEventLoop(this);
-      this.#eventLoopEntered = false;
+      this.#paused = true;
+      Services.tm.spinEventLoopUntil("webdriver-bidi-debugging", () => {
+        return !this.#paused;
+      });
     } catch (e) {
-      this.#eventLoopEntered = false;
+      this.#paused = false;
     }
 
-    // Clear the paused frame when resuming
-    this.messageHandler.setPausedDebuggerFrame(null);
+    // Clear the paused debugger environment when resuming.
+    this.messageHandler.debuggerEnvironment = null;
 
     return undefined;
   };
@@ -419,46 +443,83 @@ class DebuggingModule extends WindowGlobalBiDiModule {
   }
 
   /**
-   * Set a live breakpoint on the provided script for the provided BreakpointLocation.
+   * Set a live breakpoint for the provided BreakpointLocation on whichever of
+   * the provided candidate scripts owns the breakpoint line.
    *
-   * @param {Debugger.Script} script
-   *     The script where the breakpoint should be added.
+   * @param {Array<Debugger.Script>} scripts
+   *     The candidate scripts to consider for the breakpoint.
    * @param {BreakpointLocation} breakpointLocation
    *     The breakpoint location describing where (line, column) the breakpoint
    *     should be added.
    */
-  #setBreakpointOnScript(script, breakpointLocation) {
+  #setBreakpointOnScripts(scripts, breakpointLocation) {
     const { column, line, url } = breakpointLocation;
 
-    const offsets = script
-      .getPossibleBreakpoints()
-      .filter(offsetMetadata => offsetMetadata.lineNumber === line);
+    const lineMatches = [];
+    for (const candidate of scripts) {
+      let offsets;
+      try {
+        offsets = candidate.getPossibleBreakpoints({ line });
+      } catch (e) {
+        // Accessing breakpoints of an optimized-out script can throw.
+        continue;
+      }
+      for (const offsetMetadata of offsets) {
+        lineMatches.push({ script: candidate, offsetMetadata });
+      }
+    }
 
-    if (offsets.length === 0) {
+    if (lineMatches.length === 0) {
       lazy.logger.warn(
         `Unable to set a breakpoint for url: ${url} at line: ${line}`
       );
       return;
     }
 
-    let offsetMetadata = offsets[0];
+    let matches;
     if (column !== undefined) {
-      const columnOffset = offsets.find(o => o.columnNumber === column);
-      if (columnOffset) {
-        offsetMetadata = columnOffset;
-      } else {
+      matches = lineMatches.filter(
+        ({ offsetMetadata }) => offsetMetadata.columnNumber === column
+      );
+      if (matches.length === 0) {
         lazy.logger.warn(
           `Unable to set a column breakpoint for url: ${url}, line: ${line} and column: ${column}.`
         );
         return;
       }
+    } else {
+      // Use the first breakpoint position on the line, keeping all scripts
+      // which match that column (a source can have several scripts at the same
+      // position after multiple evaluations).
+      const firstColumn = Math.min(
+        ...lineMatches.map(({ offsetMetadata }) => offsetMetadata.columnNumber)
+      );
+      matches = lineMatches.filter(
+        ({ offsetMetadata }) => offsetMetadata.columnNumber === firstColumn
+      );
     }
 
-    script.setBreakpoint(offsetMetadata.offset, this.#breakpointHandler);
-    breakpointLocation.liveBreakpoints.add({
-      script,
-      offset: offsetMetadata.offset,
-    });
+    for (const { script: matchingScript, offsetMetadata } of matches) {
+      const { offset } = offsetMetadata;
+
+      // Avoid registering a breakpoint twice on the same script and offset.
+      let alreadySet = false;
+      for (const bp of breakpointLocation.liveBreakpoints) {
+        if (bp.script === matchingScript && bp.offset === offset) {
+          alreadySet = true;
+          break;
+        }
+      }
+      if (alreadySet) {
+        continue;
+      }
+
+      matchingScript.setBreakpoint(offset, this.#breakpointHandler);
+      breakpointLocation.liveBreakpoints.add({
+        script: matchingScript,
+        offset,
+      });
+    }
   }
 
   #toRawObject(maybeDebuggerObject) {
@@ -508,9 +569,7 @@ class DebuggingModule extends WindowGlobalBiDiModule {
           const scripts = this.#dbg.findScripts({
             url: breakpointLocation.url,
           });
-          for (const script of scripts) {
-            this.#setBreakpointOnScript(script, breakpointLocation);
-          }
+          this.#setBreakpointOnScripts(scripts, breakpointLocation);
         }
       } else if (!shouldEnable && isEnabled) {
         // Destroy the current debugger. This will clear live breakpoints and
@@ -536,9 +595,7 @@ class DebuggingModule extends WindowGlobalBiDiModule {
 
           if (this.#dbg) {
             const scripts = this.#dbg.findScripts({ url });
-            for (const script of scripts) {
-              this.#setBreakpointOnScript(script, breakpointLocation);
-            }
+            this.#setBreakpointOnScripts(scripts, breakpointLocation);
           }
         }
       }
@@ -606,17 +663,17 @@ class DebuggingModule extends WindowGlobalBiDiModule {
   }
 
   _resume() {
-    if (this.#eventLoopEntered && lazy.jsInspector.lastNestRequestor === this) {
-      const frame = this.messageHandler.getPausedDebuggerFrame();
-      if (frame) {
+    if (this.#paused) {
+      const debuggerEnvironment = this.messageHandler.debuggerEnvironment;
+      if (debuggerEnvironment) {
         // Clear any stepping hooks
-        frame.onStep = undefined;
-        frame.onPop = undefined;
+        debuggerEnvironment.frame.onStep = undefined;
+        debuggerEnvironment.frame.onPop = undefined;
       }
 
       this.#dbg.onEnterFrame = undefined;
 
-      lazy.jsInspector.exitNestedEventLoop();
+      this.#paused = false;
       this.emitEvent("moz:debugging.resumed", {
         context: this.messageHandler.context,
       });
@@ -624,56 +681,56 @@ class DebuggingModule extends WindowGlobalBiDiModule {
   }
 
   _stepInto() {
-    if (this.#eventLoopEntered && lazy.jsInspector.lastNestRequestor === this) {
-      const frame = this.messageHandler.getPausedDebuggerFrame();
-      if (frame) {
+    if (this.#paused) {
+      const debuggerEnvironment = this.messageHandler.debuggerEnvironment;
+      if (debuggerEnvironment) {
         const { onEnterFrame, onStep, onPop } = this.#makeSteppingHooks({
           steppingType: "step",
-          startFrame: frame,
+          startFrame: debuggerEnvironment.frame,
         });
 
         // Attach onEnterFrame globally to catch function calls
         this.#dbg.onEnterFrame = onEnterFrame;
 
         // Attach onStep and onPop to current frame
-        frame.onStep = onStep;
-        frame.onPop = onPop;
+        debuggerEnvironment.frame.onStep = onStep;
+        debuggerEnvironment.frame.onPop = onPop;
       }
 
-      lazy.jsInspector.exitNestedEventLoop();
+      this.#paused = false;
     }
   }
 
   _stepOut() {
-    if (this.#eventLoopEntered && lazy.jsInspector.lastNestRequestor === this) {
-      const frame = this.messageHandler.getPausedDebuggerFrame();
-      if (frame) {
+    if (this.#paused) {
+      const debuggerEnvironment = this.messageHandler.debuggerEnvironment;
+      if (debuggerEnvironment) {
         const { onPop } = this.#makeSteppingHooks({
           steppingType: "finish",
-          startFrame: frame,
+          startFrame: debuggerEnvironment.frame,
         });
 
-        frame.onPop = onPop;
+        debuggerEnvironment.frame.onPop = onPop;
       }
 
-      lazy.jsInspector.exitNestedEventLoop();
+      this.#paused = false;
     }
   }
 
   _stepOver() {
-    if (this.#eventLoopEntered && lazy.jsInspector.lastNestRequestor === this) {
-      const frame = this.messageHandler.getPausedDebuggerFrame();
-      if (frame) {
+    if (this.#paused) {
+      const debuggerEnvironment = this.messageHandler.debuggerEnvironment;
+      if (debuggerEnvironment) {
         const { onStep, onPop } = this.#makeSteppingHooks({
           steppingType: "next",
-          startFrame: frame,
+          startFrame: debuggerEnvironment.frame,
         });
 
-        frame.onStep = onStep;
-        frame.onPop = onPop;
+        debuggerEnvironment.frame.onStep = onStep;
+        debuggerEnvironment.frame.onPop = onPop;
       }
 
-      lazy.jsInspector.exitNestedEventLoop();
+      this.#paused = false;
     }
   }
 }

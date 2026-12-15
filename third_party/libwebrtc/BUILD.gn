@@ -23,7 +23,13 @@
 
 import("//chromium/build/config/linux/pkg_config.gni")
 import("//chromium/build/config/sanitizers/sanitizers.gni")
+import("//testing/test.gni")
 import("webrtc.gni")
+
+if (rtc_rust) {
+  import("//build/rust/rust_unit_tests_group.gni")
+}
+
 if (rtc_enable_protobuf) {
   import("//third_party/protobuf/proto_library.gni")
 }
@@ -88,11 +94,14 @@ if (!build_with_chromium && !build_with_mozilla) {
       }
 
       # TODO(bugs.webrtc.org/430260876): Remove once rust links with libwebrtc.
-      if (!is_asan && !rtc_rusty_base64) {
+      if (!is_asan) {
         # Do not build :webrtc_lib_link_test because lld complains on some OS
         # (e.g. when target_os = "mac") when is_asan=true. For more details,
         # see bugs.webrtc.org/11027#c5.
         deps += [ ":webrtc_lib_link_test" ]
+      }
+      if (rtc_rust) {
+        deps += [ ":rust_tests" ]
       }
       if (is_ios) {
         deps += [
@@ -104,6 +113,7 @@ if (!build_with_chromium && !build_with_mozilla) {
       if (is_android) {
         deps += [
           "examples:android_examples_junit_tests",
+          "modules/video_coding:videocodec_test_mediacodec",
           "sdk/android:android_instrumentation_test_apk",
           "sdk/android:android_sdk_junit_tests",
         ]
@@ -134,9 +144,13 @@ if (rtc_include_tests) {
       "//call:call_tests",
       "//call/adaptation:resource_adaptation_tests",
       "//pc:peerconnection_unittests",
+      "//test:test_support_unittests",
       "//video:video_tests",
       "//video/adaptation:video_adaptation_tests",
     ]
+    if (rtc_desktop_capture_supported) {
+      deps += [ "//modules/desktop_capture:xvfb_capture_tests" ]
+    }
   }
 }
 
@@ -202,10 +216,10 @@ config("common_inherited_config") {
   }
 
   if (!rtc_use_perfetto) {
-    # Some tests need to declare their own trace event handlers. If this define is
-    # not set, the first time TRACE_EVENT_* is called it will store the return
-    # value for the current handler in an static variable, so that subsequent
-    # changes to the handler for that TRACE_EVENT_* will be ignored.
+    # Some tests need to declare their own trace event handlers. If this define
+    # is not set, the first time TRACE_EVENT_* is called it will store the
+    # return value for the current handler in an static variable, so that
+    # subsequent changes to the handler for that TRACE_EVENT_* will be ignored.
     # So when tests are included, we set this define, making it possible to use
     # different event handlers in different tests.
     if (rtc_include_tests) {
@@ -565,8 +579,10 @@ if (!build_with_chromium) {
       "media",
       "modules",
       "modules/video_capture:video_capture_internal_impl",
-      "pc:libjingle_peerconnection",
+      "pc:peer_connection_factory",
       "pc:rtc_pc",
+      "pc:webrtc_sdp",
+      "stats",
       "video",
     ]
     if (build_with_mozilla) {
@@ -591,8 +607,10 @@ if (!build_with_chromium) {
         "api/video_codecs:video_encoder_factory_template_libvpx_vp9_adapter",
         "api/video_codecs:video_encoder_factory_template_open_h264_adapter",
         "logging:rtc_event_log_api",
-        "pc:libjingle_peerconnection",
+        "pc:peer_connection_factory",
         "pc:rtc_pc",
+        "pc:webrtc_sdp",
+        "stats",
       ]
     }
 
@@ -649,7 +667,7 @@ if (!build_with_chromium) {
 
   # TODO(bugs.webrtc.org/430260876): Compile webrtc lib with rust once toolchain
   # is working.
-  if (rtc_include_tests && !is_asan && !rtc_rusty_base64) {
+  if (rtc_include_tests && !is_asan) {
     rtc_executable("webrtc_lib_link_test") {
       testonly = true
 
@@ -747,14 +765,10 @@ if (rtc_include_tests && !build_with_chromium) {
     }
 
     if (is_android) {
-      # Do not use Chromium's launcher. native_unittests defines its own JNI_OnLoad.
-      use_default_launcher = false
-
       deps += [
         "sdk/android:native_unittests",
         "sdk/android:native_unittests_java",
       ]
-      shard_timeout = 900
     }
   }
 
@@ -780,7 +794,6 @@ if (rtc_include_tests && !build_with_chromium) {
     deps = [ "audio:audio_tests" ]
 
     if (is_android) {
-      use_default_launcher = false
       deps += [ "//build/android/gtest_apk:native_test_instrumentation_test_runner_java" ]
     }
   }
@@ -799,9 +812,7 @@ if (rtc_include_tests && !build_with_chromium) {
     data_deps = [ "resources:webrtc_perf_tests_data" ]
 
     if (is_android) {
-      use_default_launcher = false
       deps += [ "//build/android/gtest_apk:native_test_instrumentation_test_runner_java" ]
-      shard_timeout = 4500
     }
     if (is_ios) {
       deps += [ "resources:webrtc_perf_tests_bundle_data" ]
@@ -809,7 +820,6 @@ if (rtc_include_tests && !build_with_chromium) {
   }
 
   rtc_test_suite("webrtc_nonparallel_tests") {
-    testonly = true
     tests = [
       "rtc_base:cpu_time_unittest",
       "rtc_base:file_rotating_stream_unittest",
@@ -817,9 +827,6 @@ if (rtc_include_tests && !build_with_chromium) {
       "rtc_base:physical_socket_server_unittest",
       "rtc_base:socket_address_unittest",
     ]
-    if (is_android) {
-      shard_timeout = 900
-    }
   }
 
   rtc_test("voip_unittests") {
@@ -832,6 +839,16 @@ if (rtc_include_tests && !build_with_chromium) {
       "audio/voip/test:audio_ingress_unittests",
       "audio/voip/test:voip_core_unittests",
     ]
+  }
+
+  if (rtc_rust) {
+    rtc_rust_test_suite("rust_tests") {
+      testonly = true
+      deps = [
+        "api/units:units_rust_unit_tests",
+        "rust/webrtc_import:tests",
+      ]
+    }
   }
 }
 

@@ -36,7 +36,6 @@ import mozilla.components.browser.state.state.recover.RecoverableTab
 import mozilla.components.browser.state.state.recover.TabState
 import mozilla.components.concept.engine.Engine
 import mozilla.components.concept.engine.EngineSession
-import mozilla.components.concept.engine.EngineSession.CookieBannerHandlingStatus
 import mozilla.components.concept.engine.EngineSessionState
 import mozilla.components.concept.engine.HitResult
 import mozilla.components.concept.engine.content.blocking.Tracker
@@ -1249,18 +1248,6 @@ sealed class TrackingProtectionAction : BrowserAction() {
 }
 
 /**
- * [BrowserAction] implementations related to updating the [SessionState.cookieBanner] of a single [SessionState] inside
- * [BrowserState].
- */
-sealed class CookieBannerAction : BrowserAction() {
-    /**
-     * Updates the [SessionState.cookieBanner] state or a a single [SessionState].
-     */
-    data class UpdateStatusAction(val tabId: String, val status: CookieBannerHandlingStatus) :
-        CookieBannerAction()
-}
-
-/**
  * [BrowserAction] implementations related to updating [BrowserState.extensions] and
  * [TabSessionState.extensionState].
  */
@@ -1742,6 +1729,14 @@ sealed class MediaSessionAction : BrowserAction() {
         val tabId: String,
         val fullScreen: Boolean,
         val elementMetadata: MediaSession.ElementMetadata?,
+    ) : MediaSessionAction()
+
+    /**
+     * Updates the [MediaSession.AudioSessionType] claimed by the tab with id [tabId].
+     */
+    data class UpdateMediaAudioSessionTypeAction(
+        val tabId: String,
+        val audioSessionType: MediaSession.AudioSessionType,
     ) : MediaSessionAction()
 }
 

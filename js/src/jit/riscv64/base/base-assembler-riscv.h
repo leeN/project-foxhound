@@ -42,9 +42,8 @@
 #include "jit/riscv64/base/Instruction.h"
 #include "jit/riscv64/constant/Constant-riscv64.h"
 #include "jit/riscv64/Register-riscv64.h"
+#include "jit/shared/Disassembler-shared.h"
 #include "jit/shared/IonAssemblerBuffer.h"
-
-#define xlen (uint8_t(sizeof(void*) * 8))
 
 namespace js {
 namespace jit {
@@ -85,9 +84,10 @@ constexpr auto ToHigh20Low12(int32_t imm) {
 
 class AssemblerRiscvBase {
  protected:
-  virtual int32_t branchOffsetHelper(Label* L, OffsetSize bits) = 0;
+  using LabelDoc = DisassemblerSpew::LabelDoc;
 
   virtual BufferOffset emit(Instr x) = 0;
+  virtual BufferOffset emit(Instr x, LabelDoc doc) = 0;
   virtual BufferOffset emit(ShortInstr x) = 0;
   virtual BufferOffset emit(uint64_t x) = 0;
   virtual uint32_t currentOffset() = 0;
@@ -117,10 +117,12 @@ class AssemblerRiscvBase {
                        Register rd, Register rs1, Register rs2);
   void GenInstrRFrm(uint8_t funct7, BaseOpcode opcode, Register rd,
                     Register rs1, Register rs2, FPURoundingMode frm);
+  void GenInstrI(uint8_t funct3, BaseOpcode opcode, Register rd, Register rs1,
+                 int16_t imm12);
   BufferOffset GenInstrI(uint8_t funct3, BaseOpcode opcode, Register rd,
-                         Register rs1, int16_t imm12);
-  BufferOffset GenInstrI(uint8_t funct3, BaseOpcode opcode, FPURegister rd,
-                         Register rs1, int16_t imm12);
+                         Register rs1, int16_t imm12, LabelDoc doc);
+  void GenInstrI(uint8_t funct3, BaseOpcode opcode, FPURegister rd,
+                 Register rs1, int16_t imm12);
   void GenInstrIShift(uint8_t funct7, uint8_t funct3, BaseOpcode opcode,
                       Register rd, Register rs1, uint8_t shamt);
   void GenInstrIShiftW(uint8_t funct7, uint8_t funct3, BaseOpcode opcode,
@@ -129,10 +131,11 @@ class AssemblerRiscvBase {
                  int16_t imm12);
   void GenInstrS(uint8_t funct3, BaseOpcode opcode, Register rs1,
                  FPURegister rs2, int16_t imm12);
-  void GenInstrB(uint8_t funct3, BaseOpcode opcode, Register rs1, Register rs2,
-                 int16_t imm12);
+  BufferOffset GenInstrB(uint8_t funct3, BaseOpcode opcode, Register rs1,
+                         Register rs2, int16_t imm12, LabelDoc doc);
   void GenInstrU(BaseOpcode opcode, Register rd, int32_t imm20);
-  void GenInstrJ(BaseOpcode opcode, Register rd, int32_t imm20);
+  BufferOffset GenInstrJ(BaseOpcode opcode, Register rd, int32_t imm20,
+                         LabelDoc doc);
   void GenInstrCR(uint8_t funct4, BaseOpcode opcode, Register rd, Register rs2);
   void GenInstrCA(uint8_t funct6, BaseOpcode opcode, Register rd, uint8_t funct,
                   Register rs2);
@@ -162,8 +165,8 @@ class AssemblerRiscvBase {
                    Register rs1, int8_t imm6);
 
   // ----- Instruction class templates match those in LLVM's RISCVInstrInfo.td
-  void GenInstrBranchCC_rri(uint8_t funct3, Register rs1, Register rs2,
-                            int16_t imm12);
+  BufferOffset GenInstrBranchCC_rri(uint8_t funct3, Register rs1, Register rs2,
+                                    int16_t imm12, LabelDoc doc);
   void GenInstrLoad_ri(uint8_t funct3, Register rd, Register rs1,
                        int16_t imm12);
   void GenInstrStore_rri(uint8_t funct3, Register rs1, Register rs2,

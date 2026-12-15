@@ -1663,18 +1663,14 @@ void ArrayMemoryView::visitSetInitializedLength(MSetInitializedLength* ins) {
     return;
   }
 
-  // Replace by the new initialized length.  Note that the argument of
-  // MSetInitializedLength is the last index and not the initialized length.
-  // To obtain the length, we need to add 1 to it, and thus we need to create
-  // a new constant that we register in the ArrayState.
+  // Replace by the new initialized length.
   state_ = BlockState::Copy(alloc_, state_);
   if (!state_) {
     oom_ = true;
     return;
   }
 
-  int32_t initLengthValue = ins->index()->maybeConstantValue()->toInt32() + 1;
-  MConstant* initLength = MConstant::NewInt32(alloc_, initLengthValue);
+  MConstant* initLength = MConstant::NewInt32(alloc_, ins->length());
   ins->block()->insertBefore(ins, initLength);
   ins->block()->insertBefore(ins, state_);
   state_->setInitializedLength(initLength);
@@ -1965,7 +1961,7 @@ bool ArgumentsReplacer::escapes(MInstruction* ins, bool guardedForMapped) {
         MLoadFixedSlot* load = def->toLoadFixedSlot();
 
         // We can replace arguments.callee.
-        if (load->slot() == ArgumentsObject::CALLEE_SLOT) {
+        if (load->slot() == ArgumentsObject::CALLEE_SLOT.index()) {
           MOZ_ASSERT(guardedForMapped);
           continue;
         }
@@ -2424,9 +2420,8 @@ MNewArrayObject* ArgumentsReplacer::inlineArgsArray(MInstruction* ins,
     auto* elements = MElements::New(alloc(), newArray);
     ins->block()->insertBefore(ins, elements);
 
-    MConstant* index = nullptr;
     for (uint32_t i = 0; i < count; i++) {
-      index = MConstant::NewInt32(alloc(), i);
+      auto* index = MConstant::NewInt32(alloc(), i);
       ins->block()->insertBefore(ins, index);
 
       MDefinition* arg = actualArgs->getArg(begin + i);
@@ -2438,7 +2433,9 @@ MNewArrayObject* ArgumentsReplacer::inlineArgsArray(MInstruction* ins,
       ins->block()->insertBefore(ins, barrier);
     }
 
-    auto* initLength = MSetInitializedLength::New(alloc(), elements, index);
+    auto* initLength =
+        MSetInitializedLength::New(alloc(), elements, count,
+                                   /* needsPreBarrier = */ false);
     ins->block()->insertBefore(ins, initLength);
   }
 
@@ -2615,7 +2612,7 @@ void ArgumentsReplacer::visitLoadFixedSlot(MLoadFixedSlot* ins) {
     return;
   }
 
-  MOZ_ASSERT(ins->slot() == ArgumentsObject::CALLEE_SLOT);
+  MOZ_ASSERT(ins->slot() == ArgumentsObject::CALLEE_SLOT.index());
 
   MDefinition* replacement;
   if (isInlinedArguments()) {
@@ -3022,6 +3019,7 @@ class SubarrayReplacer : public MDefinitionVisitorDefaultNoop {
   }
 
   bool escapes(MArrayBufferViewElements* ins) const;
+  bool escapes(MGuardHasAttachedArrayBuffer* ins) const;
 
   void visitArrayBufferViewByteOffset(MArrayBufferViewByteOffset* ins);
   void visitArrayBufferViewElements(MArrayBufferViewElements* ins);
@@ -3041,11 +3039,7 @@ class SubarrayReplacer : public MDefinitionVisitorDefaultNoop {
     return ins->id() >= initialNumInstrIds_;
   }
 
-  bool isSubarrayOrGuard(MDefinition* ins) const {
-    if (ins == subarray_) {
-      return true;
-    }
-
+  bool isNewGuardHasAttachedArrayBuffer(MDefinition* ins) const {
     // GuardHasAttachedArrayBuffer is replaced with a guard on the subarray's
     // object.
     if (ins->isGuardHasAttachedArrayBuffer() && isNewInstruction(ins)) {
@@ -3053,8 +3047,18 @@ class SubarrayReplacer : public MDefinitionVisitorDefaultNoop {
                  subarray()->object());
       return true;
     }
-
     return false;
+  }
+
+  bool isSubarray(MDefinition* ins) const {
+    // New MGuardHasAttachedArrayBuffer instructions aren't expected to flow
+    // into |isSubarray()| callers.
+    MOZ_ASSERT(!isNewGuardHasAttachedArrayBuffer(ins));
+    return ins == subarray_;
+  }
+
+  bool isSubarrayOrGuard(MDefinition* ins) const {
+    return ins == subarray_ || isNewGuardHasAttachedArrayBuffer(ins);
   }
 
   MDefinition* toSubarrayObject(MDefinition* ins) const {
@@ -3113,7 +3117,7 @@ class SubarrayReplacer : public MDefinitionVisitorDefaultNoop {
 
 void SubarrayReplacer::visitUnbox(MUnbox* ins) {
   // Skip unbox on other objects.
-  if (ins->input() != subarray_) {
+  if (!isSubarray(ins->input())) {
     return;
   }
   MOZ_ASSERT(ins->type() == MIRType::Object);
@@ -3127,7 +3131,7 @@ void SubarrayReplacer::visitUnbox(MUnbox* ins) {
 
 void SubarrayReplacer::visitGuardShape(MGuardShape* ins) {
   // Skip guards on other objects.
-  if (ins->object() != subarray_) {
+  if (!isSubarray(ins->object())) {
     return;
   }
 
@@ -3141,7 +3145,7 @@ void SubarrayReplacer::visitGuardShape(MGuardShape* ins) {
 void SubarrayReplacer::visitGuardHasAttachedArrayBuffer(
     MGuardHasAttachedArrayBuffer* ins) {
   // Skip guards on other objects.
-  if (ins->object() != subarray_) {
+  if (!isSubarray(ins->object())) {
     return;
   }
 
@@ -3483,6 +3487,58 @@ bool SubarrayReplacer::escapes(MArrayBufferViewElements* ins) const {
   return false;
 }
 
+// Returns false if the subarray guard-has-attached-buffer does not escape.
+bool SubarrayReplacer::escapes(MGuardHasAttachedArrayBuffer* ins) const {
+  MOZ_ASSERT(ins->type() == MIRType::Object);
+
+  JitSpewDef(JitSpew_Escape, "Check subarray typed array guard\n", ins);
+  JitSpewIndent spewIndent(JitSpew_Escape);
+
+  // Check all uses to see whether they can be supported without allocating an
+  // TypedArrayObject for the `%TypedArray%.prototype.subarray` call.
+  for (MUseIterator i(ins->usesBegin()); i != ins->usesEnd(); i++) {
+    MNode* consumer = (*i)->consumer();
+
+    // If a resume point can observe this instruction, we can only optimize if
+    // it is recoverable.
+    if (consumer->isResumePoint()) {
+      if (!consumer->toResumePoint()->isRecoverableOperand(*i)) {
+        JitSpew(JitSpew_Escape, "Observable guard cannot be recovered");
+        return true;
+      }
+      continue;
+    }
+
+    MDefinition* def = consumer->toDefinition();
+    switch (def->op()) {
+      case MDefinition::Opcode::ArrayBufferViewElements: {
+        auto* elements = def->toArrayBufferViewElements();
+        if (escapes(elements)) {
+          JitSpewDef(JitSpew_Escape, "is indirectly escaped by\n", def);
+          return true;
+        }
+        break;
+      }
+
+      // Replacable instructions.
+      case MDefinition::Opcode::ArrayBufferViewByteOffset:
+      case MDefinition::Opcode::ArrayBufferViewLength:
+      case MDefinition::Opcode::TypedArrayElementSize:
+      case MDefinition::Opcode::TypedArrayFill:
+      case MDefinition::Opcode::TypedArraySet:
+      case MDefinition::Opcode::TypedArraySubarray:
+        break;
+
+      default:
+        JitSpewDef(JitSpew_Escape, "is escaped by\n", def);
+        return true;
+    }
+  }
+
+  JitSpew(JitSpew_Escape, "Subarray guard-has-attached-buffer is not escaped");
+  return false;
+}
+
 // Returns false if the subarray typed array object does not escape.
 bool SubarrayReplacer::escapes(MInstruction* ins) const {
   MOZ_ASSERT(ins->type() == MIRType::Object);
@@ -3689,24 +3745,24 @@ void DateObjectReplacer::visitLoadFixedSlot(MLoadFixedSlot* ins) {
 
   MDefinition* replacement;
   switch (ins->slot()) {
-    case DateObject::UTC_TIME_SLOT: {
+    case DateObject::UTC_TIME_SLOT.index(): {
       // Replace load with the UTC time argument.
       replacement = utcTime;
       break;
     }
-    case DateObject::LOCAL_YEAR_SLOT: {
+    case DateObject::LOCAL_YEAR_SLOT.index(): {
       auto* yearFromTime = MYearFromTime::New(alloc(), utcTime);
       ins->block()->insertBefore(ins, yearFromTime);
       replacement = yearFromTime;
       break;
     }
-    case DateObject::LOCAL_MONTH_SLOT: {
+    case DateObject::LOCAL_MONTH_SLOT.index(): {
       auto* monthFromTime = MMonthFromTime::New(alloc(), utcTime);
       ins->block()->insertBefore(ins, monthFromTime);
       replacement = monthFromTime;
       break;
     }
-    case DateObject::LOCAL_DATE_SLOT: {
+    case DateObject::LOCAL_DATE_SLOT.index(): {
       auto* dateFromTime = MDateFromTime::New(alloc(), utcTime);
       ins->block()->insertBefore(ins, dateFromTime);
       replacement = dateFromTime;
@@ -3787,12 +3843,12 @@ bool DateObjectReplacer::escapes(MInstruction* ins) {
         auto* load = def->toLoadFixedSlot();
 
         switch (load->slot()) {
-          case DateObject::UTC_TIME_SLOT:
+          case DateObject::UTC_TIME_SLOT.index():
             // We can replace loading the UTC time slot.
             break;
-          case DateObject::LOCAL_YEAR_SLOT:
-          case DateObject::LOCAL_MONTH_SLOT:
-          case DateObject::LOCAL_DATE_SLOT:
+          case DateObject::LOCAL_YEAR_SLOT.index():
+          case DateObject::LOCAL_MONTH_SLOT.index():
+          case DateObject::LOCAL_DATE_SLOT.index():
             // We can replace loading these date component slots. Only allow a
             // single load, because it's probably more efficient to use the
             // cached components in the Date object if multiple loads happen.

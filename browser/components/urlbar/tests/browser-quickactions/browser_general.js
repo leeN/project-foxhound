@@ -25,7 +25,7 @@ const DUMMY_PAGE =
 let testActionCalled = 0;
 
 const assertAction = async name => {
-  await BrowserTestUtils.waitForCondition(() =>
+  await TestUtils.waitForCondition(() =>
     window.document.querySelector(`.urlbarView-action-btn[data-action=${name}]`)
   );
   Assert.ok(true, `We found action "${name}`);
@@ -55,7 +55,7 @@ async function enterActionsMode() {
   });
   EventUtils.synthesizeKey("KEY_Tab");
   await UrlbarTestUtils.assertSearchMode(window, {
-    source: UrlbarUtils.RESULT_SOURCE.ACTIONS,
+    source: UrlbarShared.RESULT_SOURCE.ACTIONS,
     entry: "keywordoffer",
     restrictType: "keyword",
   });
@@ -115,9 +115,11 @@ add_task(async function basic() {
   await assertAction("testaction");
 
   info("The callback of the action is fired when selected");
+  let engaged = UrlbarTestUtils.promiseProviderEngagement(window);
   EventUtils.synthesizeKey("KEY_Tab", {}, window);
   assertAccessibilityWhenSelected("testaction");
   EventUtils.synthesizeKey("KEY_Enter", {}, window);
+  await engaged;
   Assert.equal(testActionCalled, 1, "Test action was called");
 });
 
@@ -202,9 +204,11 @@ add_task(async function testAfterTabSwitch() {
 
   await BrowserTestUtils.switchTab(gBrowser, tab1);
   info("Testing if quick action in tab 1 still works.");
+  let engaged = UrlbarTestUtils.promiseProviderEngagement(window);
   EventUtils.synthesizeKey("KEY_Tab", {}, window);
   assertAccessibilityWhenSelected("testaction");
   EventUtils.synthesizeKey("KEY_Enter", {}, window);
+  await engaged;
   Assert.equal(testActionCalled, 2, "Test action was called");
 
   BrowserTestUtils.removeTab(tab2);
@@ -282,6 +286,10 @@ add_task(async function test_update() {
 
   const sandbox = sinon.createSandbox();
   try {
+    // Updates are disabled for testing, so pretend this build can update.
+    sandbox
+      .stub(UpdateService.prototype, "canUsuallyCheckForUpdates")
+      .get(() => true);
     sandbox
       .stub(UpdateService.prototype, "currentState")
       .get(() => Ci.nsIApplicationUpdateService.STATE_IDLE);
@@ -309,6 +317,10 @@ add_task(async function test_update_in_actions_mode() {
   const sandbox = sinon.createSandbox();
   let currentState = Ci.nsIApplicationUpdateService.STATE_IDLE;
   sandbox.stub(UpdateService.prototype, "currentState").get(() => currentState);
+  // Updates are disabled for testing, so pretend this build can update.
+  sandbox
+    .stub(UpdateService.prototype, "canUsuallyCheckForUpdates")
+    .get(() => true);
 
   try {
     await enterActionsMode();
@@ -316,7 +328,7 @@ add_task(async function test_update_in_actions_mode() {
       window,
       value: "update",
     });
-    let updateButton = await BrowserTestUtils.waitForCondition(() =>
+    let updateButton = await TestUtils.waitForCondition(() =>
       window.document.querySelector(
         `.urlbarView-action-btn[data-action=update]`
       )
@@ -333,7 +345,7 @@ add_task(async function test_update_in_actions_mode() {
       window,
       value: "update",
     });
-    updateButton = await BrowserTestUtils.waitForCondition(() =>
+    updateButton = await TestUtils.waitForCondition(() =>
       window.document.querySelector(
         `.urlbarView-action-btn[data-action=update]`
       )
@@ -398,7 +410,7 @@ async function clickQuickActionOneoffButton() {
 
   EventUtils.synthesizeMouseAtCenter(oneOffButton, {}, window);
   await UrlbarTestUtils.assertSearchMode(window, {
-    source: UrlbarUtils.RESULT_SOURCE.ACTIONS,
+    source: UrlbarShared.RESULT_SOURCE.ACTIONS,
     entry: "oneoff",
   });
 }
@@ -418,7 +430,7 @@ add_task(async function test_searchMode() {
   EventUtils.synthesizeKey("KEY_Tab");
 
   await UrlbarTestUtils.assertSearchMode(window, {
-    source: UrlbarUtils.RESULT_SOURCE.ACTIONS,
+    source: UrlbarShared.RESULT_SOURCE.ACTIONS,
     entry: "keywordoffer",
     restrictType: "keyword",
   });
@@ -442,6 +454,68 @@ add_task(async function test_searchMode() {
 
   BrowserTestUtils.removeTab(tab);
   BrowserTestUtils.removeTab(viewSourceTab);
+});
+
+add_task(async function test_searchMode_unsupported_action() {
+  ActionsProviderQuickActions.addAction("unsupportedsearchaction", {
+    commands: ["unsupportedsearch"],
+    label: "quickactions-downloads2",
+    isUnsupported: () => true,
+    onPick: () => {},
+  });
+  ActionsProviderQuickActions.addAction("supportedsearchaction", {
+    commands: ["unsupportedsearchsupported"],
+    label: "quickactions-downloads2",
+    onPick: () => {},
+  });
+
+  await enterActionsMode();
+
+  await UrlbarTestUtils.promiseAutocompleteResultPopup({
+    window,
+    value: "unsupportedsearch",
+  });
+
+  await assertAction("supportedsearchaction");
+  Assert.ok(
+    !window.document.querySelector(
+      `.urlbarView-action-btn[data-action=unsupportedsearchaction]`
+    ),
+    "Unsupported action is not shown in the actions search mode list"
+  );
+
+  await exitActionsMode();
+
+  ActionsProviderQuickActions.removeAction("unsupportedsearchaction");
+  ActionsProviderQuickActions.removeAction("supportedsearchaction");
+});
+
+add_task(async function test_searchMode_inactive_action() {
+  ActionsProviderQuickActions.addAction("inactivesearchaction", {
+    commands: ["inactivesearch"],
+    label: "quickactions-downloads2",
+    isInactive: () => true,
+    onPick: () => {},
+  });
+
+  await enterActionsMode();
+
+  await UrlbarTestUtils.promiseAutocompleteResultPopup({
+    window,
+    value: "inactivesearch",
+  });
+
+  await assertAction("inactivesearchaction");
+  Assert.ok(
+    window.document
+      .querySelector(`.urlbarView-action-btn[data-action=inactivesearchaction]`)
+      .hasAttribute("disabled"),
+    "Inactive action is shown but disabled in the actions search mode list"
+  );
+
+  await exitActionsMode();
+
+  ActionsProviderQuickActions.removeAction("inactivesearchaction");
 });
 
 let showAction = async testFun => {

@@ -504,7 +504,6 @@ existing_tasks:
   fetch-windowsappsdk-redist: Y_2e3LejT-u0v5VoZxdNPA
   fetch-wine: QlgCKCDcSzu_AnjJxdMOkw
   fetch-wix-3.14.0: HpkuCv-nRsOxR3Cz8GwafQ
-  fetch-wllama.wasm: NMcbVVq-SveMbvPGEVkzyA
   fetch-xar: OkgFqRhfTgmKRudOgRWP2A
   fetch-xenova-all-minilm-l6-v2: HCHS6VELTki0k8C3mmcTXQ
   fetch-xmlstarlet-1.6.1: EC7R9MQXS1WTfJQWMqlwmA
@@ -5218,6 +5217,7 @@ files_changed:
   - toolkit/components/translations/tests/unit/xpcshell.toml
 filters:
   - target_tasks_method
+head_git_repository: https://github.com/mozilla-firefox/firefox
 head_git_rev: 88121de0ccd1a6e364645b9971f36c5eb00f4317
 head_ref: 9a81a01d61b6342b237a6431865eef20ee487c20
 head_repository: https://hg.mozilla.org/mozilla-central

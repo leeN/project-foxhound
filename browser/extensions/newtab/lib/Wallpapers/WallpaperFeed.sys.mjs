@@ -33,9 +33,6 @@ const PREF_SELECTED_WALLPAPER =
 const PREF_WALLPAPERS_USER_ENABLED_MIGRATED =
   "browser.newtabpage.activity-stream.newtabWallpapers.user.enabled.migrated";
 
-const RS_FALLBACK_BASE_URL =
-  "https://firefox-settings-attachments.cdn.mozilla.net/";
-
 export class WallpaperFeed {
   constructor() {
     this.loaded = false;
@@ -79,10 +76,11 @@ export class WallpaperFeed {
       // startup and on Remote Settings sync) would re-run the check every time,
       // undoing any explicit toggle-off the user makes.
       //
-      // @backward-compat { version 152 }
-      // This migration block and PREF_WALLPAPERS_USER_ENABLED_MIGRATED can be
-      // removed once Firefox 152 is on Release, at which point all users will
-      // have run this migration.
+      // This is a one-time data migration, not a train-hop compatibility shim,
+      // so it is intentionally not gated on a release version: a profile can
+      // update directly from a pre-migration version to a much later one
+      // (Firefox updates may skip intermediate major versions), and must still
+      // run this check the first time the new code executes.
       if (
         !Services.prefs.getBoolPref(
           PREF_WALLPAPERS_USER_ENABLED_MIGRATED,
@@ -157,23 +155,25 @@ export class WallpaperFeed {
     }
 
     // retrieving all records in collection
-    const records = await this.wallpaperClient.get();
-    if (!records?.length) {
-      return;
+    let records;
+    try {
+      records = await this.wallpaperClient.get();
+    } catch (error) {
+      // Fall through so the custom-wallpaper upload entry is still surfaced.
+      console.error(
+        "Error fetching wallpaper records from remote settings",
+        error
+      );
+      records = [];
     }
 
     const customWallpaperEnabled = Services.prefs.getBoolPref(
       PREF_WALLPAPERS_CUSTOM_WALLPAPER_ENABLED
     );
 
-    let baseAttachmentURL = RS_FALLBACK_BASE_URL;
-    try {
+    let baseAttachmentURL = "";
+    if (records.length) {
       baseAttachmentURL = await lazy.Utils.baseAttachmentsURL();
-    } catch (error) {
-      console.error(
-        `Error fetching remote settings base url from CDN. Falling back to ${RS_FALLBACK_BASE_URL}`,
-        error
-      );
     }
 
     const wallpapers = [
@@ -368,6 +368,8 @@ export class WallpaperFeed {
           action.data.name === "newtabWallpapers.customColor.enabled" ||
           action.data.name === "newtabWallpapers.customWallpaper.enabled" ||
           action.data.name === "newtabWallpapers.enabled" ||
+          // @nova-cleanup(remove-conditional): Drop this case; the wallpaper
+          // setup no longer depends on the pref.
           action.data.name === "nova.enabled"
         ) {
           this.wallpaperTeardown();

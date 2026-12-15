@@ -8,10 +8,10 @@
 #include <utility>
 
 #include "js/Debug.h"
-#include "js/friend/DumpFunctions.h"
-#include "js/friend/MicroTask.h"
 #include "js/GCAPI.h"
 #include "js/Utility.h"
+#include "js/friend/DumpFunctions.h"
+#include "js/friend/MicroTask.h"
 #include "jsapi.h"
 #include "mozilla/AsyncEventDispatcher.h"
 #include "mozilla/AutoRestore.h"
@@ -23,11 +23,13 @@
 #include "mozilla/ProfilerRunnable.h"
 #include "mozilla/Sprintf.h"
 #include "mozilla/StaticPrefs_javascript.h"
+#include "mozilla/dom/CallbackObject.h"
 #include "mozilla/dom/DOMException.h"
 #include "mozilla/dom/DOMJSClass.h"
 #include "mozilla/dom/FinalizationRegistryBinding.h"
-#include "mozilla/dom/CallbackObject.h"
+#include "mozilla/dom/Promise.h"
 #include "mozilla/dom/PromiseDebugging.h"
+#include "mozilla/dom/PromiseDebuggingBinding.h"
 #include "mozilla/dom/PromiseRejectionEvent.h"
 #include "mozilla/dom/PromiseRejectionEventBinding.h"
 #include "mozilla/dom/RootedDictionary.h"
@@ -96,6 +98,7 @@ CycleCollectedJSContext::~CycleCollectedJSContext() {
   mPendingException = nullptr;
 
   mUncaughtRejections.reset();
+  mUncaughtRejectionIndices.Clear();
   mConsumedRejections.reset();
 
   mAboutToBeNotifiedRejectedPromises.Clear();
@@ -386,30 +389,29 @@ void CycleCollectedJSContext::PromiseRejectionTrackerCallback(
   uint64_t promiseID = JS::GetPromiseID(aPromise);
 
   if (state == JS::PromiseRejectionHandlingState::Unhandled) {
-    PromiseDebugging::AddUncaughtRejection(aPromise);
+    PromiseDebugging::AddUncaughtRejection(aPromise, promiseID);
     if (!aMutedErrors) {
       RefPtr<Promise> promise =
           Promise::CreateFromExisting(xpc::NativeGlobal(aPromise), aPromise);
+      size_t index = aboutToBeNotified.Length();
       aboutToBeNotified.AppendElement(promise);
-      unhandled.InsertOrUpdate(promiseID, std::move(promise));
+      unhandled.InsertOrUpdate(promiseID,
+                               PendingRejection{std::move(promise), index});
     }
   } else {
-    PromiseDebugging::AddConsumedRejection(aPromise);
-    for (size_t i = 0; i < aboutToBeNotified.Length(); i++) {
-      if (aboutToBeNotified[i] &&
-          aboutToBeNotified[i]->PromiseObj() == aPromise) {
-        // To avoid large amounts of memmoves, we don't shrink the vector
-        // here. Instead, we filter out nullptrs when iterating over the
-        // vector later.
-        aboutToBeNotified[i] = nullptr;
-        DebugOnly<bool> isFound = unhandled.Remove(promiseID);
-        MOZ_ASSERT(isFound);
-        return;
+    PromiseDebugging::AddConsumedRejection(aPromise, promiseID);
+    if (Maybe<PendingRejection> pending = unhandled.Extract(promiseID)) {
+      // The stored index outlives the array whenever AfterProcessMicrotasks
+      // hands it off, so only clear the slot if it still holds this promise.
+      // To avoid large amounts of memmoves, we don't shrink the vector here.
+      // Instead, we filter out nullptrs when iterating over the vector later.
+      if (pending->mIndex < aboutToBeNotified.Length() &&
+          aboutToBeNotified[pending->mIndex] == pending->mPromise) {
+        aboutToBeNotified[pending->mIndex] = nullptr;
       }
+      return;
     }
-    RefPtr<Promise> promise;
-    unhandled.Remove(promiseID, getter_AddRefs(promise));
-    if (!promise && !aMutedErrors) {
+    if (!aMutedErrors) {
       nsIGlobalObject* global = xpc::NativeGlobal(aPromise);
       if (nsCOMPtr<EventTarget> owner = do_QueryInterface(global)) {
         RootedDictionary<PromiseRejectionEventInit> init(aCx);
@@ -849,7 +851,7 @@ static bool ExtractTaskData(
 static bool CanRunJSCallback(nsIGlobalObject* aGlobalObject,
                              JSObject* aCallbackGlobal,
                              nsIGlobalObject* aIncumbentGlobal) {
-  if (aGlobalObject->IsScriptForbidden(aCallbackGlobal, false)) {
+  if (!aGlobalObject->CanRunJSMicroTask(aCallbackGlobal)) {
     return false;
   }
 
@@ -988,16 +990,18 @@ void RunJSMicroTask(JSContext* aCx, CycleCollectedJSContext* aCCJS,
       asyncStackSetter.emplace(aCx, allocStack, reason);
     }
 
+    // Inform the profiler about the flow for this microtask.
+    mozilla::Maybe<AutoProfilerTerminatingFlowMarkerFlowOnly> terminatingMarker;
+    MaybeGetFlowMarker(aMicroTask, terminatingMarker);
+
     {
+      mozilla::Maybe<AutoHandlingUserInputStatePusher> userInputStateSwitcher;
       // A new scope is used to make sure the UserInputState is reset before
       // potentially draining more microtasks.
-      bool propagate = ShouldPropagateUserInputEventHandlingState(aMicroTask);
-      AutoHandlingUserInputStatePusher userInputStateSwitcher(propagate);
-
-      // Inform the profiler about the flow for this microtask.
-      mozilla::Maybe<AutoProfilerTerminatingFlowMarkerFlowOnly>
-          terminatingMarker;
-      MaybeGetFlowMarker(aMicroTask, terminatingMarker);
+      if (NS_IsMainThread()) {
+        bool propagate = ShouldPropagateUserInputEventHandlingState(aMicroTask);
+        userInputStateSwitcher.emplace(propagate);
+      }
 
       if (incumbentGlobal) {
         // https://wicg.github.io/scheduling-apis/#sec-patches-html-hostcalljobcallback
@@ -1101,8 +1105,11 @@ void RunJSMicroTask(JSContext* aCx, CycleCollectedJSContext* aCCJS,
         incumbentGlobal->SetWebTaskSchedulingState(peekedSchedulingState);
       }
 
-      bool propagate = ShouldPropagateUserInputEventHandlingState(aMicroTask);
-      AutoHandlingUserInputStatePusher userInputStateSwitcher(propagate);
+      mozilla::Maybe<AutoHandlingUserInputStatePusher> userInputStateSwitcher;
+      if (NS_IsMainThread()) {
+        bool propagate = ShouldPropagateUserInputEventHandlingState(aMicroTask);
+        userInputStateSwitcher.emplace(propagate);
+      }
 
       // If this task fails we need cleanup code, which is in AutoJSAPI's
       // destructor to run, so abort execution.
@@ -1317,6 +1324,7 @@ NS_IMETHODIMP CycleCollectedJSContext::NotifyUnhandledRejections::Run() {
 
     // Only fire unhandledrejection if the promise is still not handled;
     uint64_t promiseID = JS::GetPromiseID(promiseObj);
+    bool defaultPrevented = false;
     if (!JS::GetPromiseIsHandled(promiseObj)) {
       if (nsCOMPtr<EventTarget> target =
               do_QueryInterface(promise->GetParentObject())) {
@@ -1328,24 +1336,42 @@ NS_IMETHODIMP CycleCollectedJSContext::NotifyUnhandledRejections::Run() {
         RefPtr<PromiseRejectionEvent> event =
             PromiseRejectionEvent::Constructor(target, u"unhandledrejection"_ns,
                                                init);
-        // We don't use the result of dispatching event here to check whether
-        // to report the Promise to console.
         target->DispatchEvent(*event);
+        defaultPrevented = event->DefaultPrevented();
       }
     }
 
     cccx = CycleCollectedJSContext::Get();
     NS_ENSURE_STATE(cccx);
+
+    // Notify observers only if still unhandled (matches old
+    // FlushUncaughtRejectionsInternal behavior for observer consumers
+    // like PromiseTestUtils). An observer returning true takes ownership of
+    // the rejection and suppresses the console report, as on the
+    // FlushUncaughtRejectionsInternal and Cancel() paths.
+    bool suppressReporting = false;
     if (!JS::GetPromiseIsHandled(promiseObj)) {
-      DebugOnly<bool> isFound =
-          cccx->mPendingUnhandledRejections.Remove(promiseID);
-      MOZ_ASSERT(isFound);
+      auto& observers = cccx->mUncaughtRejectionObservers;
+      for (size_t j = 0; j < observers.Length(); ++j) {
+        RefPtr<UncaughtRejectionObserver> obs =
+            static_cast<UncaughtRejectionObserver*>(observers[j].get());
+        if (obs->OnLeftUncaught(promiseObj, IgnoreErrors())) {
+          suppressReporting = true;
+        }
+      }
     }
 
-    // If a rejected promise is being handled in "unhandledrejection" event
-    // handler, it should be removed from the table in
-    // PromiseRejectionTrackerCallback.
-    MOZ_ASSERT(!cccx->mPendingUnhandledRejections.Lookup(promiseID));
+    // Report to console regardless of handled state — this matches the
+    // pre-existing behavior where FlushRejections reported before handling
+    // could occur. Only preventDefault() suppresses the console report.
+    if (!defaultPrevented && !suppressReporting) {
+      JSAutoRealm ar(cccx->Context(), promiseObj);
+      Promise::ReportRejectedPromise(cccx->Context(), promiseObj);
+    }
+
+    // Remove from the pending table. May already be removed if the
+    // promise was handled between tracking and now.
+    cccx->mPendingUnhandledRejections.Remove(promiseID);
   }
   return NS_OK;
 }
@@ -1354,6 +1380,10 @@ nsresult CycleCollectedJSContext::NotifyUnhandledRejections::Cancel() {
   CycleCollectedJSContext* cccx = CycleCollectedJSContext::Get();
   NS_ENSURE_STATE(cccx);
 
+  // The runnable was canceled, so the unhandledrejection event will never
+  // fire. Report any still-unhandled rejections directly to observers and
+  // the console, since the deferred path in FlushUncaughtRejectionsInternal
+  // already skipped them.
   for (size_t i = 0; i < mUnhandledRejections.Length(); ++i) {
     RefPtr<Promise>& promise = mUnhandledRejections[i];
     if (!promise) {
@@ -1361,6 +1391,24 @@ nsresult CycleCollectedJSContext::NotifyUnhandledRejections::Cancel() {
     }
 
     JS::RootedObject promiseObj(cccx->RootingCx(), promise->PromiseObj());
+
+    if (!JS::GetPromiseIsHandled(promiseObj)) {
+      bool suppressReporting = false;
+      auto& observers = cccx->mUncaughtRejectionObservers;
+      for (size_t j = 0; j < observers.Length(); ++j) {
+        RefPtr<UncaughtRejectionObserver> obs =
+            static_cast<UncaughtRejectionObserver*>(observers[j].get());
+        if (obs->OnLeftUncaught(promiseObj, IgnoreErrors())) {
+          suppressReporting = true;
+        }
+      }
+
+      if (!suppressReporting) {
+        JSAutoRealm ar(cccx->Context(), promiseObj);
+        Promise::ReportRejectedPromise(cccx->Context(), promiseObj);
+      }
+    }
+
     cccx->mPendingUnhandledRejections.Remove(JS::GetPromiseID(promiseObj));
   }
   return NS_OK;

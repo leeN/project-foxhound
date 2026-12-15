@@ -70,7 +70,13 @@ Example:
 }
 ```
 
-Opens a given about page
+Opens a given about page.
+
+Only pages in the `ALLOWED_ABOUT_PAGES` allowlist are permitted; any other
+page throws an error. As of writing, the allowed pages are: `addons`,
+`profiles`, `translations`, `keyboard`, `logins`, `preferences`,
+`privatebrowsing`, `protections`, `referrals`, `settings`, `welcome`,
+`newtab`, `home`, and `robots`.
 
 Example:
 
@@ -84,12 +90,19 @@ Example:
 ### `OPEN_PREFERENCES_PAGE`
 
 * args:
-```
+```ts
 {
-  args?: string, // (a category accessible via a `#`)
-  entrypoint?: string // URL search param used to referrals
+  // Top-level category, optionally with a "-subcategory" (e.g.
+  // "general-cfrfeatures"). Passed as `category` (preferred) or `args`.
+  category?: string,
+  entrypoint?: string, // URL search param used for referrals
+}
+```
 
 Opens `about:preferences` with an optional category accessible via a `#` in the URL (e.g. `about:preferences#home`).
+
+Only real top-level categories and subcategories that map to a named pane will
+route; unknown values silently fall back to the default pane.
 
 Example:
 
@@ -241,13 +254,32 @@ Action for configuring the user homepage and restoring defaults.
 
 Action for pinning Firefox to the user's taskbar.
 
-* args: (none)
+- args:
+
+```ts
+{
+  privatePin?: boolean; // Pin private browsing mode
+  fireAndForget?: boolean; // Don't wait for user confirmation before resolving the action
+}
+```
 
 ### `PIN_FIREFOX_TO_START_MENU`
 
 Action for pinning Firefox to the user's Windows Start Menu in Windows MSIX builds only.
 
 - args: (none)
+
+### `PIN_AND_DEFAULT`
+Action for pinning Firefox to the user's taskbar and setting it as the default browser.
+
+- args:
+
+```ts
+{
+  privatePin?: boolean; // Pin private browsing mode
+  fireAndForget?: boolean; // Don't wait for user confirmation before resolving the action
+}
+```
 
 ### `SET_DEFAULT_BROWSER`
 
@@ -282,6 +314,26 @@ system. Prevents the user from being asked again about this.
 Windows only.
 
 - args: (none)
+
+### `SET_DEFAULT_PROTOCOL_HANDLER`
+
+Action for setting Firefox as the default handler for a protocol (scheme), such
+as `mailto`, on the user's system.
+
+Windows only.
+
+- args:
+```ts
+{
+  // The protocol to claim, e.g. "mailto".
+  protocol: string;
+  // URL passed to the OS default-app picker.
+  url?: string;
+  // If the OS hands the URL back to Firefox after the user picks Firefox in the
+  // open-with dialog, open the protocol's default URL in a new tab.
+  openInFirefox?: boolean;
+}
+```
 
 ### `SHOW_SPOTLIGHT`
 
@@ -360,6 +412,17 @@ Example:
       "name": "browser.startup.homepage"
     }
   }
+}
+```
+
+### `DESTROY_UIWIDGET`
+
+Destroys a customizable UI widget by ID. Only widgets in the allowlist are permitted.
+
+- args:
+```ts
+{
+  widget_id: string; // The id of the widget to destroy (e.g. "fxms-bmb-button")
 }
 ```
 
@@ -479,11 +542,11 @@ interface SearchMode {
   // The name of the search engine to restrict to. Can be left empty to use source
   // restriction instead.
   engineName?: string;
-  // A result source to restrict to. One of the values in UrlbarUtils.RESULT_SOURCE.
+  // A result source to restrict to. One of the values in UrlbarShared.RESULT_SOURCE.
   // Defaults to 3 (SEARCH).
   source?: number;
   // How search mode was entered. This is recorded in event telemetry. One of the
-  // values in UrlbarUtils.SEARCH_MODE_ENTRY. Defaults to "other".
+  // values in UrlbarShared.SEARCH_MODE_ENTRY. Defaults to "other".
   entry?: string;
   // If true, we will preview search mode. Search mode preview does not record
   // telemetry and has slighly different UI behavior. The preview is exited in
@@ -513,6 +576,22 @@ interface SearchMode {
 Summarize current page content.
 
 * args: optional `string` entry value to identify initiator default "message"
+
+### `OPEN_ORGANIZE_TABS_PANEL`
+
+Opens the Smart Window "Organize Tabs" panel. Unlike `OPEN_PANEL`, the panel is
+built on demand rather than already present in the DOM.
+
+- args:
+```ts
+{
+  data?: {
+    // Identifies the surface that opened the panel, recorded as the `source`
+    // extra key on the panel's telemetry. Defaults to "message".
+    source?: string;
+  }
+}
+```
 
 ### `OPEN_PANEL`
 
@@ -587,3 +666,18 @@ Configures Firefox to launch on Windows login.
 Removes Firefox from Windows login items.
 
 - args: (none)
+
+### `SET_BROWSER_ICON`
+
+Changes the browser icon to the one identified by `id` using `CustomIconManager`. Icon ids that are not present in the catalog are ignored. The `"default"` id reverts to the browser's own icon. Windows only, and not supported on MSIX (packaged) builds.
+
+- args:
+```ts
+{
+  id: string;  // The id of the icon to switch to, as listed in the CustomIconManager ICON_CATALOG
+}
+```
+
+### `GET_REFERRAL_CODE`
+
+Gets the user's referral code (or generates one if it doesn't exist), and opens about:referrals with the code as a param. Throws an error if referrals are not enabled.

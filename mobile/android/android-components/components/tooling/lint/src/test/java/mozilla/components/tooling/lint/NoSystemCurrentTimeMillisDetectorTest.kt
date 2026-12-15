@@ -35,11 +35,16 @@ class NoSystemCurrentTimeMillisDetectorTest : LintDetectorTest() {
         ).indented()
 
         lint()
-            .allowMissingSdk()
             .files(code)
             .run()
             .expectWarningCount(1)
             .expectContains("System.currentTimeMillis() must be injectable.")
+            .expectFixDiffs(
+                """
+                Show URL for src/my/pkg/MyClass.kt line 5: See DateTimeProvider for one way to make this injectable:
+                https://searchfox.org/mozilla-central/source/mobile/android/android-components/components/support/utils/src/main/java/mozilla/components/support/utils/DateTimeProvider.kt
+                """.trimIndent(),
+            )
     }
 
     @Test
@@ -55,7 +60,6 @@ class NoSystemCurrentTimeMillisDetectorTest : LintDetectorTest() {
         ).indented()
 
         lint()
-            .allowMissingSdk()
             .files(code)
             .run()
             .expectWarningCount(1)
@@ -75,7 +79,6 @@ class NoSystemCurrentTimeMillisDetectorTest : LintDetectorTest() {
         ).indented()
 
         lint()
-            .allowMissingSdk()
             .files(code)
             .run()
             .expectWarningCount(1)
@@ -93,7 +96,6 @@ class NoSystemCurrentTimeMillisDetectorTest : LintDetectorTest() {
         ).indented()
 
         lint()
-            .allowMissingSdk()
             .files(code)
             .run()
             .expectClean()
@@ -110,7 +112,6 @@ class NoSystemCurrentTimeMillisDetectorTest : LintDetectorTest() {
         ).indented()
 
         lint()
-            .allowMissingSdk()
             .files(code)
             .run()
             .expectClean()
@@ -132,7 +133,6 @@ class NoSystemCurrentTimeMillisDetectorTest : LintDetectorTest() {
         ).indented()
 
         lint()
-            .allowMissingSdk()
             .files(code)
             .run()
             .expectClean()
@@ -151,7 +151,6 @@ class NoSystemCurrentTimeMillisDetectorTest : LintDetectorTest() {
         ).indented()
 
         lint()
-            .allowMissingSdk()
             .files(code)
             .run()
             .expectClean()
@@ -170,7 +169,6 @@ class NoSystemCurrentTimeMillisDetectorTest : LintDetectorTest() {
         ).indented()
 
         lint()
-            .allowMissingSdk()
             .files(code)
             .run()
             .expectClean()
@@ -187,7 +185,6 @@ class NoSystemCurrentTimeMillisDetectorTest : LintDetectorTest() {
         ).indented()
 
         lint()
-            .allowMissingSdk()
             .files(code)
             .run()
             .expectClean()
@@ -204,7 +201,6 @@ class NoSystemCurrentTimeMillisDetectorTest : LintDetectorTest() {
         ).indented()
 
         lint()
-            .allowMissingSdk()
             .files(code)
             .run()
             .expectClean()
@@ -223,7 +219,6 @@ class NoSystemCurrentTimeMillisDetectorTest : LintDetectorTest() {
         ).indented()
 
         lint()
-            .allowMissingSdk()
             .files(code)
             .run()
             .expectWarningCount(1)
@@ -244,7 +239,6 @@ class NoSystemCurrentTimeMillisDetectorTest : LintDetectorTest() {
         ).indented()
 
         lint()
-            .allowMissingSdk()
             .files(code)
             .run()
             .expectWarningCount(1)
@@ -266,7 +260,6 @@ class NoSystemCurrentTimeMillisDetectorTest : LintDetectorTest() {
         ).indented()
 
         lint()
-            .allowMissingSdk()
             .files(code)
             .run()
             .expectWarningCount(1)
@@ -286,7 +279,6 @@ class NoSystemCurrentTimeMillisDetectorTest : LintDetectorTest() {
         ).indented()
 
         lint()
-            .allowMissingSdk()
             .files(code)
             .run()
             .expectWarningCount(1)
@@ -306,7 +298,6 @@ class NoSystemCurrentTimeMillisDetectorTest : LintDetectorTest() {
         ).indented()
 
         lint()
-            .allowMissingSdk()
             .files(code)
             .run()
             .expectWarningCount(1)
@@ -340,7 +331,6 @@ class NoSystemCurrentTimeMillisDetectorTest : LintDetectorTest() {
         ).indented()
 
         lint()
-            .allowMissingSdk()
             .files(provider, code)
             .run()
             .expectClean()
@@ -361,7 +351,6 @@ class NoSystemCurrentTimeMillisDetectorTest : LintDetectorTest() {
         ).indented()
 
         lint()
-            .allowMissingSdk()
             .files(code)
             .run()
             .expectClean()

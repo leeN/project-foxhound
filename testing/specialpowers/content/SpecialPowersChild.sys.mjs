@@ -871,6 +871,13 @@ export class SpecialPowersChild extends JSWindowActorChild {
     }
   }
 
+  async prefEnv(inPrefs) {
+    await this.pushPrefEnv(inPrefs);
+    return {
+      [Symbol.asyncDispose]: () => this.popPrefEnv(),
+    };
+  }
+
   /*
     Collect a snapshot of all preferences in Firefox (i.e. about:prefs).
     From this, store the results within specialpowers for later reference.
@@ -2138,12 +2145,19 @@ export class SpecialPowersChild extends JSWindowActorChild {
       case "cmd_fontColor":
       case "cmd_fontFace":
       case "cmd_fontSize":
+      case "cmd_formatBlock":
       case "cmd_highlight":
       case "cmd_insertImageNoUI":
       case "cmd_insertLinkNoUI":
       case "cmd_paragraphState": {
         const params = Cu.createCommandParams();
         params.setStringValue("state_attribute", param);
+        return window.docShell.doCommandWithParams(cmd, params);
+      }
+      case "cmd_insertHTML":
+      case "cmd_insertText": {
+        const params = Cu.createCommandParams();
+        params.setStringValue("state_data", param);
         return window.docShell.doCommandWithParams(cmd, params);
       }
       case "cmd_pasteTransferable": {

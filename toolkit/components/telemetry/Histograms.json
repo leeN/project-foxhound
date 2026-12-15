@@ -274,109 +274,6 @@
     "releaseChannelCollection": "opt-out",
     "description": "Whether a content process was launched synchronously (unnecessarily delaying UI response)."
   },
-  "CYCLE_COLLECTOR_FINISH_IGC": {
-    "record_in_processes": ["main", "content"],
-    "products": ["firefox", "fennec"],
-    "alert_emails": ["dev-telemetry-gc-alerts@mozilla.org"],
-    "expires_in_version": "never",
-    "kind": "boolean",
-    "description": "Cycle collection finished an incremental GC"
-  },
-  "CYCLE_COLLECTOR_SYNC_SKIPPABLE": {
-    "record_in_processes": ["main", "content"],
-    "products": ["firefox", "fennec"],
-    "alert_emails": ["dev-telemetry-gc-alerts@mozilla.org"],
-    "expires_in_version": "never",
-    "kind": "boolean",
-    "description": "Cycle collection synchronously ran forget skippable"
-  },
-  "CYCLE_COLLECTOR_VISITED_REF_COUNTED": {
-    "record_in_processes": ["main", "content"],
-    "products": ["firefox", "fennec"],
-    "alert_emails": ["dev-telemetry-gc-alerts@mozilla.org"],
-    "expires_in_version": "never",
-    "kind": "exponential",
-    "high": 300000,
-    "n_buckets": 50,
-    "description": "Number of ref counted objects visited by the cycle collector"
-  },
-  "CYCLE_COLLECTOR_WORKER_VISITED_REF_COUNTED": {
-    "record_in_processes": ["main", "content"],
-    "products": ["firefox", "fennec"],
-    "alert_emails": ["dev-telemetry-gc-alerts@mozilla.org"],
-    "expires_in_version": "never",
-    "kind": "exponential",
-    "high": 300000,
-    "n_buckets": 50,
-    "description": "Number of ref counted objects visited by the cycle collector in a worker"
-  },
-  "CYCLE_COLLECTOR_VISITED_GCED": {
-    "record_in_processes": ["main", "content"],
-    "products": ["firefox", "fennec"],
-    "alert_emails": ["dev-telemetry-gc-alerts@mozilla.org"],
-    "expires_in_version": "never",
-    "kind": "exponential",
-    "high": 300000,
-    "n_buckets": 50,
-    "description": "Number of JS objects visited by the cycle collector"
-  },
-  "CYCLE_COLLECTOR_WORKER_VISITED_GCED": {
-    "record_in_processes": ["main", "content"],
-    "products": ["firefox", "fennec"],
-    "alert_emails": ["dev-telemetry-gc-alerts@mozilla.org"],
-    "expires_in_version": "never",
-    "kind": "exponential",
-    "high": 300000,
-    "n_buckets": 50,
-    "description": "Number of JS objects visited by the cycle collector in a worker"
-  },
-  "CYCLE_COLLECTOR_COLLECTED": {
-    "record_in_processes": ["main", "content"],
-    "products": ["firefox", "fennec"],
-    "alert_emails": ["dev-telemetry-gc-alerts@mozilla.org"],
-    "expires_in_version": "never",
-    "kind": "exponential",
-    "high": 100000,
-    "n_buckets": 50,
-    "description": "Number of objects collected by the cycle collector"
-  },
-  "CYCLE_COLLECTOR_WORKER_COLLECTED": {
-    "record_in_processes": ["main", "content"],
-    "products": ["firefox", "fennec"],
-    "alert_emails": ["dev-telemetry-gc-alerts@mozilla.org"],
-    "expires_in_version": "never",
-    "kind": "exponential",
-    "high": 100000,
-    "n_buckets": 50,
-    "description": "Number of objects collected by the cycle collector in a worker"
-  },
-  "CYCLE_COLLECTOR_NEED_GC": {
-    "record_in_processes": ["main", "content"],
-    "products": ["firefox", "fennec"],
-    "alert_emails": ["dev-telemetry-gc-alerts@mozilla.org"],
-    "expires_in_version": "never",
-    "kind": "boolean",
-    "description": "Needed garbage collection before cycle collection."
-  },
-  "CYCLE_COLLECTOR_WORKER_NEED_GC": {
-    "record_in_processes": ["main", "content"],
-    "products": ["firefox", "fennec"],
-    "alert_emails": ["dev-telemetry-gc-alerts@mozilla.org"],
-    "expires_in_version": "never",
-    "kind": "boolean",
-    "description": "Needed garbage collection before cycle collection in a worker."
-  },
-  "CYCLE_COLLECTOR_SLICE_DURING_IDLE": {
-    "record_in_processes": ["main", "content"],
-    "products": ["firefox", "fennec"],
-    "alert_emails": ["dev-telemetry-gc-alerts@mozilla.org"],
-    "expires_in_version": "never",
-    "kind": "linear",
-    "high": 100,
-    "n_buckets": 50,
-    "bug_numbers": [1372042],
-    "description": "Percent of cycle collector slice done during idle time"
-  },
   "DEVICE_RESET_REASON": {
     "record_in_processes": ["main", "content", "gpu"],
     "products": ["firefox", "fennec"],
@@ -447,17 +344,6 @@
     "n_buckets": 50,
     "bug_numbers": [1271160],
     "description": "The time content uses to enter/exit fullscreen regardless of fullscreen transition timeout"
-  },
-  "GC_SLICE_DURING_IDLE": {
-    "record_in_processes": ["main", "content"],
-    "products": ["firefox"],
-    "alert_emails": ["dev-telemetry-gc-alerts@mozilla.org"],
-    "expires_in_version": "never",
-    "kind": "linear",
-    "high": 100,
-    "n_buckets": 50,
-    "bug_numbers": [1372042],
-    "description": "Percent of GC slice done during idle time"
   },
   "GPU_PROCESS_LAUNCH_TIME_MS_2": {
     "record_in_processes": ["main", "content"],
@@ -767,29 +653,6 @@
     "description": "WebGL2 creation success",
     "bug_numbers": [1247327]
   },
-  "CANVAS_FINGERPRINTING_PER_TAB": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec"],
-    "alert_emails": ["seceng-telemetry@mozilla.com"],
-    "expires_in_version": "160",
-    "keyed": true,
-    "keys": ["known_text", "unknown", "unknown_matched", "known_text_matched"],
-    "kind": "enumerated",
-    "n_values": 8,
-    "releaseChannelCollection": "opt-out",
-    "description": "Type of canvas fingerprinter detected (keyed by known_fingerprinting_text or unknown), 0 = none",
-    "bug_numbers": [1847990, 1912169, 1946406]
-  },
-  "FONT_FINGERPRINTING_PER_TAB": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec"],
-    "alert_emails": ["seceng-telemetry@mozilla.com"],
-    "expires_in_version": "160",
-    "kind": "boolean",
-    "releaseChannelCollection": "opt-out",
-    "description": "Whether a probable font fingerprinting attempt was detected",
-    "bug_numbers": [1847990, 1912169, 1946406]
-  },
   "HTTP_PAGE_DNS_ISSUE_TIME": {
     "record_in_processes": ["main", "content"],
     "products": ["firefox", "fennec"],
@@ -947,30 +810,6 @@
     "kind": "boolean",
     "description": "Whether or not a new alt-svc mapping would change the target hostname of the existing mapping"
   },
-  "NETWORKING_DOWNLOAD_THROUGHPUT_HTTP_2": {
-    "record_in_processes": ["main"],
-    "products": ["firefox"],
-    "alert_emails": ["necko@mozilla.com", "acreskey@mozilla.com"],
-    "expires_in_version": "never",
-    "releaseChannelCollection": "opt-out",
-    "kind": "exponential",
-    "high": 10000,
-    "n_buckets": 100,
-    "bug_numbers": [1846798],
-    "description": "The download throughput for http/2 requests larger than 10MB. Measured in megabits per second, Mbps."
-  },
-  "NETWORKING_DOWNLOAD_THROUGHPUT_HTTP_3": {
-    "record_in_processes": ["main"],
-    "products": ["firefox"],
-    "alert_emails": ["necko@mozilla.com", "acreskey@mozilla.com"],
-    "expires_in_version": "never",
-    "releaseChannelCollection": "opt-out",
-    "kind": "exponential",
-    "high": 10000,
-    "n_buckets": 100,
-    "bug_numbers": [1846798],
-    "description": "The download throughput for http/3 requests larger than 10MB. Measured in megabits per second, Mbps."
-  },
   "NETWORK_BACK_PRESSURE_SUSPENSION_RATE_V2": {
     "record_in_processes": ["main"],
     "products": ["firefox", "fennec"],
@@ -1049,17 +888,6 @@
     "n_buckets": 50,
     "description": "DNS Cache Entry Age for by-type queries at Removal Time (minutes)"
   },
-  "DNS_LOOKUP_TIME": {
-    "record_in_processes": ["main", "socket"],
-    "products": ["firefox", "fennec"],
-    "expires_in_version": "never",
-    "kind": "exponential",
-    "high": 60000,
-    "releaseChannelCollection": "opt-out",
-    "alert_emails": ["necko@mozilla.com"],
-    "n_buckets": 50,
-    "description": "Time for a successful DNS resolution (msec)"
-  },
   "TAB_COUNT": {
     "record_in_processes": ["main"],
     "products": ["firefox", "fennec"],
@@ -1083,17 +911,6 @@
     "releaseChannelCollection": "opt-out",
     "description": "Record hits and misses to the startup cache, with categories."
   },
-  "SCRIPT_PRELOADER_REQUESTS": {
-    "record_in_processes": ["main", "content"],
-    "products": ["firefox", "fennec"],
-    "alert_emails": ["dothayer@mozilla.com", "plawless@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "categorical",
-    "labels": ["Hit", "HitChild", "Miss"],
-    "bug_numbers": [1364235, 1590385, 1623098, 1649954, 1689257, 1754639],
-    "releaseChannelCollection": "opt-out",
-    "description": "Record hits and misses to the script preloader, with categories."
-  },
   "SCRIPT_PRELOADER_WAIT_TIME": {
     "record_in_processes": ["main", "content"],
     "products": ["firefox", "fennec"],
@@ -1105,17 +922,6 @@
     "bug_numbers": [1364235, 1590385, 1623098, 1649954, 1689257, 1754639],
     "releaseChannelCollection": "opt-out",
     "description": "Time spent waiting for off-thread compiles in the script preloader."
-  },
-  "NETWORK_ID_ONLINE": {
-    "record_in_processes": ["main", "socket"],
-    "products": ["firefox", "fennec"],
-    "alert_emails": ["necko@mozilla.com"],
-    "bug_numbers": [1580130],
-    "expires_in_version": "never",
-    "kind": "categorical",
-    "releaseChannelCollection": "opt-out",
-    "labels": ["absent", "present"],
-    "description": "Network ID presence when the network connectivity checker reports that we have connectivity"
   },
   "IDLE_NOTIFY_IDLE_MS": {
     "record_in_processes": ["main", "content"],
@@ -2845,428 +2651,6 @@
     "bug_numbers": [1334615],
     "description": "The input method the user used to select a result in the searchbar. 'enter' => The user hit the Enter key without choosing a result in the popup. 'enterSelection' => The user chose a result and then hit the Enter key. 'click' => The user clicked a result with the mouse."
   },
-  "HTMLEDITORS_WITH_BEFOREINPUT_LISTENERS": {
-    "record_in_processes": ["content"],
-    "products": ["firefox", "fennec"],
-    "alert_emails": ["mnakano.birchill@mozilla.com"],
-    "bug_numbers": [1668134, 1665530],
-    "expires_in_version": "never",
-    "kind": "boolean",
-    "releaseChannelCollection": "opt-out",
-    "description": "Number of HTML editors whose window or a node in it has had beforeinput event listeners"
-  },
-  "HTMLEDITORS_OVERRIDDEN_BY_BEFOREINPUT_LISTENERS": {
-    "record_in_processes": ["content"],
-    "products": ["firefox", "fennec"],
-    "alert_emails": ["mnakano.birchill@mozilla.com"],
-    "bug_numbers": [1668134, 1665530],
-    "expires_in_version": "never",
-    "kind": "boolean",
-    "releaseChannelCollection": "opt-out",
-    "description": "Number of HTML editors whose dispatching beforeinput events are canceled"
-  },
-  "HTMLEDITORS_WITH_MUTATION_OBSERVERS_WITHOUT_BEFOREINPUT_LISTENERS": {
-    "record_in_processes": ["content"],
-    "products": ["firefox", "fennec"],
-    "alert_emails": ["mnakano.birchill@mozilla.com"],
-    "bug_numbers": [1668134, 1665530],
-    "expires_in_version": "never",
-    "kind": "boolean",
-    "releaseChannelCollection": "opt-out",
-    "description": "Number of HTML editors a node in the window has been observed by mutation observers, but has not had beforeinput event listeners"
-  },
-  "XMLHTTPREQUEST_ASYNC_OR_SYNC": {
-    "record_in_processes": ["main", "content"],
-    "products": ["firefox", "fennec"],
-    "expires_in_version": "never",
-    "kind": "boolean",
-    "description": "Type of XMLHttpRequest, async or sync"
-  },
-  "TELEMETRY_ARCHIVE_DIRECTORIES_COUNT": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "linear",
-    "high": 13,
-    "n_buckets": 12,
-    "bug_numbers": [1162538],
-    "description": "Number of directories in the archive at scan"
-  },
-  "TELEMETRY_ARCHIVE_OLDEST_DIRECTORY_AGE": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "linear",
-    "high": 13,
-    "n_buckets": 12,
-    "bug_numbers": [1162538],
-    "description": "The age of the oldest Telemetry archive directory in months"
-  },
-  "TELEMETRY_ARCHIVE_SCAN_PING_COUNT": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "exponential",
-    "high": 100000,
-    "n_buckets": 100,
-    "bug_numbers": [1162538],
-    "description": "Number of Telemetry pings in the archive at scan"
-  },
-  "TELEMETRY_ARCHIVE_SESSION_PING_COUNT": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "count",
-    "bug_numbers": [1162538],
-    "description": "Number of Telemetry pings added to the archive during the session"
-  },
-  "TELEMETRY_ARCHIVE_SIZE_MB": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "linear",
-    "high": 300,
-    "n_buckets": 60,
-    "bug_numbers": [1162538],
-    "description": "The size of the Telemetry archive (MB)"
-  },
-  "TELEMETRY_ARCHIVE_EVICTED_OVER_QUOTA": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "exponential",
-    "high": 100000,
-    "n_buckets": 100,
-    "bug_numbers": [1162538],
-    "description": "Number of Telemetry pings evicted from the archive during cleanup, because they were over the quota"
-  },
-  "TELEMETRY_ARCHIVE_EVICTED_OLD_DIRS": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "linear",
-    "high": 13,
-    "n_buckets": 12,
-    "bug_numbers": [1162538],
-    "description": "Number of Telemetry directories evicted from the archive during cleanup, because they were too old"
-  },
-  "TELEMETRY_ARCHIVE_EVICTING_DIRS_MS": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "exponential",
-    "high": 300000,
-    "n_buckets": 20,
-    "bug_numbers": [1162538],
-    "description": "Time (ms) it takes for evicting old directories"
-  },
-  "TELEMETRY_ARCHIVE_CHECKING_OVER_QUOTA_MS": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "exponential",
-    "high": 300000,
-    "n_buckets": 20,
-    "bug_numbers": [1162538],
-    "description": "Time (ms) it takes for checking if the archive is over-quota"
-  },
-  "TELEMETRY_ARCHIVE_EVICTING_OVER_QUOTA_MS": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "exponential",
-    "high": 300000,
-    "n_buckets": 20,
-    "bug_numbers": [1162538],
-    "description": "Time (ms) it takes for evicting over-quota pings"
-  },
-  "TELEMETRY_PENDING_LOAD_FAILURE_READ": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "count",
-    "description": "Number of pending Telemetry pings that failed to load from the disk"
-  },
-  "TELEMETRY_PENDING_LOAD_FAILURE_PARSE": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "count",
-    "description": "Number of pending Telemetry pings that failed to parse once loaded from the disk"
-  },
-  "TELEMETRY_PENDING_PINGS_SIZE_MB": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "linear",
-    "high": 17,
-    "n_buckets": 16,
-    "description": "The size of the Telemetry pending pings directory (MB). The special value 17 is used to indicate over quota pings."
-  },
-  "TELEMETRY_PENDING_PINGS_AGE": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "exponential",
-    "high": 365,
-    "n_buckets": 30,
-    "description": "The age, in days, of the pending pings."
-  },
-  "TELEMETRY_PENDING_PINGS_EVICTED_OVER_QUOTA": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "exponential",
-    "high": 100000,
-    "n_buckets": 100,
-    "description": "Number of Telemetry pings evicted from the pending pings directory during cleanup, because they were over the quota"
-  },
-  "TELEMETRY_PENDING_EVICTING_OVER_QUOTA_MS": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "exponential",
-    "high": 300000,
-    "n_buckets": 20,
-    "description": "Time (ms) it takes for evicting over-quota pending pings"
-  },
-  "TELEMETRY_PENDING_CHECKING_OVER_QUOTA_MS": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "exponential",
-    "high": 300000,
-    "n_buckets": 20,
-    "description": "Time (ms) it takes for checking if the pending pings are over-quota"
-  },
-  "TELEMETRY_PING_SIZE_EXCEEDED_SEND": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "count",
-    "description": "Number of Telemetry pings discarded before sending because they exceeded the maximum size"
-  },
-  "TELEMETRY_PING_SIZE_EXCEEDED_PENDING": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "count",
-    "description": "Number of Telemetry pending pings discarded because they exceeded the maximum size"
-  },
-  "TELEMETRY_PING_SIZE_EXCEEDED_ARCHIVED": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "count",
-    "description": "Number of archived Telemetry pings discarded because they exceeded the maximum size"
-  },
-  "TELEMETRY_PING_SUBMISSION_WAITING_CLIENTID": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "count",
-    "releaseChannelCollection": "opt-out",
-    "bug_numbers": [1233986],
-    "description": "The number of pings that were submitted and had to wait for a client id (i.e. before it was cached or loaded from disk)"
-  },
-  "TELEMETRY_DISCARDED_PENDING_PINGS_SIZE_MB": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "linear",
-    "high": 30,
-    "n_buckets": 29,
-    "description": "The size (MB) of the Telemetry pending pings exceeding the maximum file size"
-  },
-  "TELEMETRY_DISCARDED_ARCHIVED_PINGS_SIZE_MB": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "linear",
-    "high": 30,
-    "n_buckets": 29,
-    "description": "The size (MB) of the Telemetry archived, compressed, pings exceeding the maximum file size"
-  },
-  "TELEMETRY_DISCARDED_SEND_PINGS_SIZE_MB": {
-    "record_in_processes": ["main", "content"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "linear",
-    "high": 30,
-    "n_buckets": 29,
-    "description": "The size (MB) of the ping data submitted to Telemetry exceeding the maximum size"
-  },
-  "TELEMETRY_COMPRESS": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "exponential",
-    "high": 3000,
-    "n_buckets": 10,
-    "description": "Time taken to compress telemetry object (ms)"
-  },
-  "TELEMETRY_SEND_SUCCESS": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "bug_numbers": [1318284],
-    "expires_in_version": "never",
-    "kind": "exponential",
-    "high": 120000,
-    "n_buckets": 20,
-    "description": "Time needed (in ms) for a successful send of a Telemetry ping to the servers and getting a reply back."
-  },
-  "TELEMETRY_SEND_FAILURE": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "bug_numbers": [1318284],
-    "expires_in_version": "never",
-    "kind": "exponential",
-    "high": 120000,
-    "n_buckets": 20,
-    "description": "Time needed (in ms) for a failed send of a Telemetry ping to the servers and getting a reply back."
-  },
-  "TELEMETRY_SEND_FAILURE_TYPE": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com", "chutten@mozilla.com"],
-    "bug_numbers": [1367110, 1501303],
-    "expires_in_version": "never",
-    "kind": "categorical",
-    "labels": [
-      "eOK",
-      "eRequest",
-      "eUnreachable",
-      "eChannelOpen",
-      "eRedirect",
-      "abort",
-      "timeout",
-      "eTooLate",
-      "eTerminated"
-    ],
-    "description": "Counts of the different ways sending a Telemetry ping can fail."
-  },
-  "TELEMETRY_SEND_FAILURE_TYPE_PER_PING": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com", "chutten@mozilla.com"],
-    "bug_numbers": [1438896],
-    "expires_in_version": "never",
-    "kind": "categorical",
-    "keyed": true,
-    "labels": [
-      "eOK",
-      "eRequest",
-      "eUnreachable",
-      "eChannelOpen",
-      "eRedirect",
-      "abort",
-      "timeout",
-      "eTooLate",
-      "eTerminated"
-    ],
-    "description": "Counts of the different ways sending a Telemetry ping can fail per ping type."
-  },
-  "TELEMETRY_STRINGIFY": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "exponential",
-    "high": 3000,
-    "n_buckets": 10,
-    "description": "Time to stringify telemetry object (ms)"
-  },
-  "TELEMETRY_SUCCESS": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "boolean",
-    "description": "Successful telemetry submission"
-  },
-  "TELEMETRY_INVALID_PING_TYPE_SUBMITTED": {
-    "record_in_processes": ["main", "content"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "count",
-    "keyed": true,
-    "description": "Count of individual invalid ping types that were submitted to Telemetry."
-  },
-  "TELEMETRY_INVALID_PAYLOAD_SUBMITTED": {
-    "record_in_processes": ["main", "content"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "bug_numbers": [1292226],
-    "kind": "count",
-    "description": "Count of individual invalid payloads that were submitted to Telemetry."
-  },
-  "TELEMETRY_PING_EVICTED_FOR_SERVER_ERRORS": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "count",
-    "description": "Number of Telemetry ping files evicted due to server errors (4XX HTTP code received)"
-  },
-  "TELEMETRY_EVENT_PING_SENT": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com", "chutten@mozilla.com"],
-    "bug_numbers": [1460595],
-    "expires_in_version": "never",
-    "kind": "categorical",
-    "labels": ["periodic", "max", "shutdown"],
-    "description": "Number of 'event' pings sent, by reason"
-  },
-  "TELEMETRY_EVENT_REGISTRATION_ERROR": {
-    "record_in_processes": ["main"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com", "chutten@mozilla.com"],
-    "bug_numbers": [1480204],
-    "expires_in_version": "never",
-    "kind": "categorical",
-    "labels": ["Other", "Name", "Category", "Method", "Object", "ExtraKeys"],
-    "description": "Number of event registration failures, by field causing the failure"
-  },
-  "TELEMETRY_EVENT_RECORDING_ERROR": {
-    "record_in_processes": ["all"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["telemetry-client-dev@mozilla.com", "chutten@mozilla.com"],
-    "bug_numbers": [1480204],
-    "expires_in_version": "never",
-    "kind": "categorical",
-    "labels": ["UnknownEvent", "Expired", "ExtraKey", "Value", "Extra"],
-    "description": "Number of event recording failures, by type of failure"
-  },
   "TELEMETRY_TEST_COUNT": {
     "record_in_processes": ["main", "content"],
     "products": ["firefox", "fennec", "thunderbird"],
@@ -3820,25 +3204,6 @@
     ],
     "description": "Records search counts for search access points. The format is: <engine-name>.<search-access-point>. For the urlbar when in search mode, the format is <engine name>.urlbar-searchmode. For the urlbar when an internal @engine shortcut is used, the format is: <engine-name>.alias.",
     "record_into_store": ["main", "account-ecosystem"]
-  },
-  "SEARCH_SERVICE_COUNTRY_FETCH_TIME_MS": {
-    "record_in_processes": ["main", "content"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["fx-search-telemetry@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "exponential",
-    "n_buckets": 30,
-    "high": 100000,
-    "description": "Time (ms) it takes to fetch the country code"
-  },
-  "SEARCH_SERVICE_COUNTRY_FETCH_RESULT": {
-    "record_in_processes": ["main", "content"],
-    "products": ["firefox", "fennec", "thunderbird"],
-    "alert_emails": ["fx-search-telemetry@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "enumerated",
-    "n_values": 8,
-    "description": "Result of XHR request fetching the country-code. 0=SUCCESS, 1=SUCCESS_WITHOUT_DATA, 2=XHRTIMEOUT, 3=ERROR (rest reserved for finer-grained error codes later)"
   },
   "SEARCH_SUGGESTIONS_LATENCY_MS": {
     "record_in_processes": ["main"],
@@ -4471,54 +3836,6 @@
     "kind": "enumerated",
     "n_values": 10,
     "description": "How often would blocked mixed content be allowed if HSTS upgrades were allowed? 0=display/no-HSTS, 1=display/HSTS, 2=active/no-HSTS, 3=active/HSTS"
-  },
-  "MIXED_CONTENT_IMAGES": {
-    "record_in_processes": ["main", "content"],
-    "products": ["firefox", "fennec"],
-    "bug_numbers": [1819336],
-    "alert_emails": ["seceng-telemetry@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "categorical",
-    "releaseChannelCollection": "opt-out",
-    "labels": [
-      "ImgUpSuccess",
-      "ImgUpFailure",
-      "ImgNoUpSuccess",
-      "ImgNoUpFailure"
-    ],
-    "description": "How often image loads fail in regular mode and in upgrading mode?"
-  },
-  "MIXED_CONTENT_VIDEO": {
-    "record_in_processes": ["main", "content"],
-    "products": ["firefox", "fennec"],
-    "bug_numbers": [1819336],
-    "alert_emails": ["seceng-telemetry@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "categorical",
-    "releaseChannelCollection": "opt-out",
-    "labels": [
-      "VideoUpSuccess",
-      "VideoUpFailure",
-      "VideoNoUpSuccess",
-      "VideoNoUpFailure"
-    ],
-    "description": "How often video loads fail in regular mode and in upgrading mode?"
-  },
-  "MIXED_CONTENT_AUDIO": {
-    "record_in_processes": ["main", "content"],
-    "products": ["firefox", "fennec"],
-    "bug_numbers": [1819336],
-    "alert_emails": ["seceng-telemetry@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "categorical",
-    "releaseChannelCollection": "opt-out",
-    "labels": [
-      "AudioUpSuccess",
-      "AudioUpFailure",
-      "AudioNoUpSuccess",
-      "AudioNoUpFailure"
-    ],
-    "description": "How often audio loads fail in regular mode and in upgrading mode?"
   },
   "FX_THUMBNAILS_BG_QUEUE_SIZE_ON_CAPTURE": {
     "record_in_processes": ["main", "content"],
@@ -5792,30 +5109,6 @@
       "FailEnqueue"
     ]
   },
-  "BFCACHE_COMBO": {
-    "record_in_processes": ["main", "content"],
-    "products": ["firefox", "fennec"],
-    "alert_emails": ["sefeng@mozilla.com"],
-    "bug_numbers": [1531917],
-    "expires_in_version": "never",
-    "kind": "categorical",
-    "releaseChannelCollection": "opt-out",
-    "labels": [
-      "BFCache_Success",
-      "Success_Not_Toplevel",
-      "Unload",
-      "Unload_Req",
-      "Req",
-      "Unload_Req_Peer",
-      "Unload_Req_Peer_MSE",
-      "Unload_Req_MSE",
-      "SPD_Unload_Req_Peer",
-      "Remote_Subframes",
-      "Beforeunload",
-      "Other"
-    ],
-    "description": "The common combinations of BFCacheStatus when we determine whether the page can be BFCached or not; If it's BFCached, we record BFCache_Success; Success_Not_Toplevel represents the number of not the only top level document in BrowsingContextGroup's documents that are BFCached, and BFCache_Success includes Success_Not_Toplevel; If it's not and it falls under common failure reasons combinations, we record the corresponding combination; Otherwise, we record Other to indicate this is not a common failure"
-  },
   "QM_QUOTA_INFO_LOAD_TIME_V0": {
     "record_in_processes": ["main"],
     "products": ["firefox", "fennec"],
@@ -6043,28 +5336,6 @@
     "description": "Input device that triggered the zoom gesture (InputData::PinchGestureSource)",
     "releaseChannelCollection": "opt-out"
   },
-  "REL_PRELOAD_MISS_RATIO": {
-    "record_in_processes": ["content"],
-    "products": ["firefox"],
-    "alert_emails": ["necko@mozilla.com", "kershaw@mozilla.com"],
-    "bug_numbers": [1658532, 1583604, 1666981, 1700831, 1736687, 1777403],
-    "expires_in_version": "never",
-    "kind": "categorical",
-    "labels": [
-      "TYPE_SCRIPT_USED",
-      "TYPE_SCRIPT_UNUSED",
-      "TYPE_STYLE_USED",
-      "TYPE_STYLE_UNUSED",
-      "TYPE_IMAGE_USED",
-      "TYPE_IMAGE_UNUSED",
-      "TYPE_FONT_USED",
-      "TYPE_FONT_UNUSED",
-      "TYPE_FETCH_USED",
-      "TYPE_FETCH_UNUSED"
-    ],
-    "releaseChannelCollection": "opt-out",
-    "description": "Ratio of used and unused resources preloaded with link rel=preload tag or response header, broken down by supported resource type."
-  },
   "TEXT_RECOGNITION_API_PERFORMANCE": {
     "record_in_processes": ["main"],
     "products": ["firefox"],
@@ -6151,65 +5422,6 @@
     "bug_numbers": [1812051],
     "description": "If any opaque response was blocked for a given top-level window context."
   },
-  "ORB_BLOCK_REASON": {
-    "record_in_processes": ["main"],
-    "products": ["firefox"],
-    "alert_emails": ["sefeng@mozilla.com", "afarre@mozilla.com"],
-    "releaseChannelCollection": "opt-out",
-    "expires_in_version": "never",
-    "kind": "categorical",
-    "labels": [
-      "MIME_NEVER_SNIFFED",
-      "RESP_206_BLCLISTED",
-      "NOSNIFF_BLC_OR_TEXTP",
-      "RESP_206_NO_FIRST",
-      "AFTER_SNIFF_MEDIA",
-      "AFTER_SNIFF_NOSNIFF",
-      "AFTER_SNIFF_STA_CODE",
-      "AFTER_SNIFF_CT_FAIL",
-      "MEDIA_NOT_INITIAL",
-      "MEDIA_INCORRECT_RESP",
-      "JS_VALIDATION_FAILED"
-    ],
-    "bug_numbers": [1833216],
-    "description": "The reason of why this request was blocked by ORB"
-  },
-  "ORB_BLOCK_INITIATOR": {
-    "record_in_processes": ["main"],
-    "products": ["firefox"],
-    "alert_emails": ["sefeng@mozilla.com", "afarre@mozilla.com"],
-    "releaseChannelCollection": "opt-out",
-    "expires_in_version": "never",
-    "kind": "categorical",
-    "labels": [
-      "INVALID",
-      "OTHER",
-      "FILTERED_FETCH",
-      "BLOCKED_FETCH",
-      "JSON",
-      "SCRIPT",
-      "IMAGE",
-      "STYLESHEET",
-      "XMLHTTPREQUEST",
-      "DTD",
-      "FONT",
-      "MEDIA",
-      "CSP_REPORT",
-      "XSLT",
-      "IMAGESET",
-      "WEB_MANIFEST",
-      "SPECULATIVE",
-      "UA_FONT",
-      "PROXIED_WEBRTC_MEDIA",
-      "PING",
-      "BEACON",
-      "WEB_TRANSPORT",
-      "EXCLUDED",
-      "TEXT"
-    ],
-    "bug_numbers": [1833216],
-    "description": "The initiator of this ORB blocked request."
-  },
   "STRIP_ON_SHARE_PARAMS_REMOVED": {
     "record_in_processes": ["main"],
     "products": ["firefox"],
@@ -6233,29 +5445,5 @@
     "alert_emails": ["amadan@mozilla.com", "emz@mozilla.com"],
     "bug_numbers": [1833105],
     "description": "The decrease in the length of the URL when strip on share is used, only if at least one parameter is stripped"
-  },
-  "SCREENWAKELOCK_HELD_DURATION_MS": {
-    "record_in_processes": ["content"],
-    "products": ["firefox"],
-    "alert_emails": ["vhilla@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "exponential",
-    "low": 240000,
-    "high": 28800000,
-    "n_buckets": 50,
-    "bug_numbers": [1589554],
-    "description": "How long a screen wake lock was held in ms"
-  },
-  "SCREENWAKELOCK_RELEASE_BATTERY_LEVEL_DISCHARGING": {
-    "record_in_processes": ["content"],
-    "products": ["firefox"],
-    "alert_emails": ["vhilla@mozilla.com"],
-    "expires_in_version": "never",
-    "kind": "linear",
-    "low": 1,
-    "high": 100,
-    "n_buckets": 50,
-    "bug_numbers": [1589554],
-    "description": "Battery level when discharging and the wake lock was released"
   }
 }

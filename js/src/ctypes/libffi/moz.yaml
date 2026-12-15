@@ -9,8 +9,8 @@ origin:
   description: A portable foreign-function interface library
   url: http://sourceware.org/libffi
 
-  release: v3.5.2 (2025-08-02T07:01:00Z).
-  revision: 11141fba1dcc69bdb98a8d63e7eb2c8109507c34
+  release: v3.7.1 (2026-07-10T13:50:53Z).
+  revision: 5c1c43091ed611fdea774374355eb938c73a9157
 
   license: MIT
   license-file: LICENSE
@@ -31,6 +31,3 @@ vendoring:
     - LICENSE
     - README.md
     - fficonfig.h.in
-
-  patches:
-    - '../libffi-patches/*'

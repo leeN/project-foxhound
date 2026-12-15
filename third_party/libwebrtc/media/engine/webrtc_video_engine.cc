@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "absl/algorithm/container.h"
+#include "absl/base/nullability.h"
 #include "absl/functional/any_invocable.h"
 #include "absl/functional/bind_front.h"
 #include "absl/strings/match.h"
@@ -41,6 +42,7 @@
 #include "api/payload_type.h"
 #include "api/priority.h"
 #include "api/rtc_error.h"
+#include "api/rtp_header_extension_id.h"
 #include "api/rtp_headers.h"
 #include "api/rtp_parameters.h"
 #include "api/rtp_sender_interface.h"
@@ -127,24 +129,6 @@ const char* StreamTypeToString(VideoSendStream::StreamStats::StreamType type) {
   return nullptr;
 }
 
-void AddDefaultFeedbackParams(Codec* codec, const FieldTrialsView& trials) {
-  // Don't add any feedback params for RED and ULPFEC.
-  if (codec->name == kRedCodecName || codec->name == kUlpfecCodecName)
-    return;
-  codec->AddFeedbackParam(FeedbackParam(kRtcpFbParamRemb, kParamValueEmpty));
-  codec->AddFeedbackParam(
-      FeedbackParam(kRtcpFbParamTransportCc, kParamValueEmpty));
-  // Don't add any more feedback params for FLEXFEC.
-  if (codec->name == kFlexfecCodecName)
-    return;
-  codec->AddFeedbackParam(FeedbackParam(kRtcpFbParamCcm, kRtcpFbCcmParamFir));
-  codec->AddFeedbackParam(FeedbackParam(kRtcpFbParamNack, kParamValueEmpty));
-  codec->AddFeedbackParam(FeedbackParam(kRtcpFbParamNack, kRtcpFbNackParamPli));
-  if (codec->name == kVp8CodecName &&
-      trials.IsEnabled("WebRTC-RtcpLossNotification")) {
-    codec->AddFeedbackParam(FeedbackParam(kRtcpFbParamLntf, kParamValueEmpty));
-  }
-}
 
 // Get the default set of supported codecs.
 // is_decoder_factory is needed to keep track of the implict assumption that any
@@ -153,7 +137,7 @@ void AddDefaultFeedbackParams(Codec* codec, const FieldTrialsView& trials) {
 // should be advertised as supported.
 template <class T>
 std::vector<SdpVideoFormat> GetDefaultSupportedFormats(
-    const T* factory,
+    const T* absl_nullable factory,
     bool is_decoder_factory,
     const FieldTrialsView& trials) {
   if (!factory) {
@@ -179,7 +163,8 @@ std::vector<SdpVideoFormat> GetDefaultSupportedFormats(
     // is microseconds.) This parameter MUST be present in the SDP, but
     // we never use the actual value anywhere in our code however.
     // TODO(brandtr): Consider honouring this value in the sender and receiver.
-    flexfec_format.parameters = {{kFlexfecFmtpRepairWindow, "10000000"}};
+    flexfec_format.parameters = {
+        {std::string(kFlexfecFmtpRepairWindow), "10000000"}};
     supported_formats.push_back(flexfec_format);
   }
   return supported_formats;
@@ -220,7 +205,7 @@ RTCErrorOr<Codec> AddRtx(const Codec& primary_codec,
 // where codecs are negotiated.
 template <class T>
 std::vector<Codec> GetPayloadTypesAndDefaultCodecs(
-    const T* factory,
+    const T* absl_nullable factory,
     bool is_decoder_factory,
     bool include_rtx,
     const FieldTrialsView& trials) {
@@ -831,20 +816,21 @@ WebRtcVideoEngine::CreateSendChannel(
     const CryptoOptions& crypto_options,
     VideoBitrateAllocatorFactory* video_bitrate_allocator_factory,
     VideoMediaSendChannelInterface::EncoderSwitchRequestCallback
-        video_encoder_switch_request_callback) {
+        video_encoder_switch_request_callback,
+    absl::AnyInvocable<void()> parameters_changed_callback) {
   return std::make_unique<WebRtcVideoSendChannel>(
       env, call, config, options, crypto_options, encoder_factory_.get(),
       video_bitrate_allocator_factory,
-      std::move(video_encoder_switch_request_callback));
+      std::move(video_encoder_switch_request_callback),
+      std::move(parameters_changed_callback));
 }
 std::unique_ptr<VideoMediaReceiveChannelInterface>
 WebRtcVideoEngine::CreateReceiveChannel(const Environment& env,
                                         Call* call,
                                         const MediaConfig& config,
-                                        const VideoOptions& options,
                                         const CryptoOptions& crypto_options) {
   return std::make_unique<WebRtcVideoReceiveChannel>(
-      env, call, config, options, crypto_options, decoder_factory_.get());
+      env, call, config, crypto_options, decoder_factory_.get());
 }
 
 std::vector<Codec> WebRtcVideoEngine::LegacySendCodecs(bool include_rtx) const {
@@ -859,6 +845,22 @@ std::vector<Codec> WebRtcVideoEngine::LegacyRecvCodecs(bool include_rtx) const {
                                          include_rtx, trials_);
 }
 
+std::vector<SdpVideoFormat> WebRtcVideoEngine::GetSupportedFormats(
+    bool is_decoder) const {
+  std::vector<SdpVideoFormat> formats;
+  if (is_decoder) {
+    formats = GetDefaultSupportedFormats(decoder_factory_.get(),
+                                         /*is_decoder_factory=*/true, trials_);
+  } else {
+    formats = GetDefaultSupportedFormats(encoder_factory_.get(),
+                                         /*is_decoder_factory=*/false, trials_);
+  }
+  if (!formats.empty()) {
+    formats.push_back(SdpVideoFormat(kRtxCodecName));
+  }
+  return formats;
+}
+
 std::vector<RtpHeaderExtensionCapability>
 WebRtcVideoEngine::GetRtpHeaderExtensions(
     const FieldTrialsView* field_trials) const {
@@ -868,9 +870,9 @@ WebRtcVideoEngine::GetRtpHeaderExtensions(
       (field_trials != nullptr ? *field_trials : trials_);
 
   std::vector<RtpHeaderExtensionCapability> result;
-  // id is *not* incremented for non-default extensions, UsedIds needs to
-  // resolve conflicts.
-  int id = 1;
+  // id is *not* incremented for non-default extensions. Conflicting IDs
+  // need to be resolved.
+  RtpHeaderExtensionId id(1);
   for (const auto& uri :
        {RtpExtension::kTimestampOffsetUri, RtpExtension::kAbsSendTimeUri,
         RtpExtension::kVideoRotationUri,
@@ -879,11 +881,13 @@ WebRtcVideoEngine::GetRtpHeaderExtensions(
         RtpExtension::kVideoTimingUri, RtpExtension::kColorSpaceUri,
         RtpExtension::kMidUri, RtpExtension::kRidUri,
         RtpExtension::kRepairedRidUri}) {
-    result.emplace_back(uri, id++, RtpTransceiverDirection::kSendRecv);
+    result.emplace_back(uri, id, RtpTransceiverDirection::kSendRecv);
+    id = RtpHeaderExtensionId(id.value() + 1);
   }
-  result.emplace_back(RtpExtension::kCorruptionDetectionUri, id++,
+  result.emplace_back(RtpExtension::kCorruptionDetectionUri, id,
                       /*preferred_encrypt=*/true,
                       RtpTransceiverDirection::kStopped);
+  id = RtpHeaderExtensionId(id.value() + 1);
   for (const auto& uri : {RtpExtension::kAbsoluteCaptureTimeUri}) {
     result.emplace_back(uri, id, RtpTransceiverDirection::kStopped);
   }
@@ -925,7 +929,8 @@ WebRtcVideoSendChannel::WebRtcVideoSendChannel(
     VideoEncoderFactory* encoder_factory,
     VideoBitrateAllocatorFactory* bitrate_allocator_factory,
     VideoMediaSendChannelInterface::EncoderSwitchRequestCallback
-        video_encoder_switch_request_callback)
+        video_encoder_switch_request_callback,
+    absl::AnyInvocable<void()> parameters_changed_callback)
     : MediaChannelUtil(call->network_thread(), config.enable_dscp),
       env_(env),
       worker_thread_(call->worker_thread()),
@@ -937,10 +942,9 @@ WebRtcVideoSendChannel::WebRtcVideoSendChannel(
       default_send_options_(options),
       last_send_stats_log_ms_(-1),
       crypto_options_(crypto_options),
+      parameters_changed_callback_(std::move(parameters_changed_callback)),
       encoder_switch_request_callback_(
-          std::move(video_encoder_switch_request_callback)) {
-  RTC_DCHECK_RUN_ON(&thread_checker_);
-}
+          std::move(video_encoder_switch_request_callback)) {}
 
 WebRtcVideoSendChannel::~WebRtcVideoSendChannel() {
   for (auto& kv : send_streams_)
@@ -1227,7 +1231,7 @@ bool WebRtcVideoSendChannel::GetChangedSenderParameters(
 
 bool WebRtcVideoSendChannel::SetSenderParameters(
     const VideoSenderParameters& params) {
-  RTC_DCHECK_RUN_ON(&thread_checker_);
+  RTC_DCHECK_RUN_ON(worker_thread_);
   TRACE_EVENT0("webrtc", "WebRtcVideoSendChannel::SetSenderParameters");
   RTC_LOG(LS_INFO) << "SetSenderParameters: " << params.ToString();
   ChangedSenderParameters changed_params;
@@ -1249,7 +1253,7 @@ void WebRtcVideoSendChannel::RequestEncoderSwitch(
     bool allow_default_fallback) {
   auto task =
       SafeTask(task_safety_.flag(), [this, format, allow_default_fallback] {
-        RTC_DCHECK_RUN_ON(&thread_checker_);
+        RTC_DCHECK_RUN_ON(worker_thread_);
         ApplyEncoderSwitch(std::move(format), allow_default_fallback);
       });
   if (encoder_switch_request_callback_) {
@@ -1262,7 +1266,7 @@ void WebRtcVideoSendChannel::RequestEncoderSwitch(
 void WebRtcVideoSendChannel::ApplyEncoderSwitch(
     std::optional<SdpVideoFormat> format,
     bool allow_default_fallback) {
-  RTC_DCHECK_RUN_ON(&thread_checker_);
+  RTC_DCHECK_RUN_ON(worker_thread_);
   RTC_DCHECK(format.has_value() || allow_default_fallback);
 
   ChangedSenderParameters params;
@@ -1313,7 +1317,7 @@ void WebRtcVideoSendChannel::ApplyEncoderSwitch(
 
 bool WebRtcVideoSendChannel::ApplyChangedParams(
     const ChangedSenderParameters& changed_params) {
-  RTC_DCHECK_RUN_ON(&thread_checker_);
+  RTC_DCHECK_RUN_ON(worker_thread_);
   if (changed_params.negotiated_codecs)
     negotiated_codecs_ = *changed_params.negotiated_codecs;
 
@@ -1380,7 +1384,7 @@ bool WebRtcVideoSendChannel::ApplyChangedParams(
 
 RtpParameters WebRtcVideoSendChannel::GetRtpSendParameters(
     uint32_t ssrc) const {
-  RTC_DCHECK_RUN_ON(&thread_checker_);
+  RTC_DCHECK_RUN_ON(worker_thread_);
   auto it = send_streams_.find(ssrc);
   if (it == send_streams_.end()) {
     RTC_LOG(LS_WARNING) << "Attempting to get RTP send parameters for stream "
@@ -1416,36 +1420,11 @@ WebRtcVideoSendChannel::GetRtpSendParametersCallback() const {
   };
 }
 
-bool WebRtcVideoSendChannel::SetOptions(const VideoOptions& options) {
-  RTC_DCHECK_RUN_ON(&thread_checker_);
-  default_send_options_ = options;
-  for (auto& kv : send_streams_) {
-    kv.second->SetOptions(options);
-  }
-  return true;
-}
-
-void WebRtcVideoSendChannel::WebRtcVideoSendStream::SetOptions(
-    const VideoOptions& options) {
-  RTC_DCHECK_RUN_ON(&thread_checker_);
-  VideoOptions old_options = parameters_.options;
-  parameters_.options.SetAll(options);
-  if (parameters_.options.is_screencast.value_or(false) !=
-          old_options.is_screencast.value_or(false) &&
-      parameters_.codec_settings) {
-    SetCodec(*parameters_.codec_settings, parameters_.codec_settings_list);
-    old_options.is_screencast = options.is_screencast;
-  }
-  if (parameters_.options != old_options) {
-    ReconfigureEncoder(nullptr);
-  }
-}
-
 RTCError WebRtcVideoSendChannel::SetRtpSendParameters(
     uint32_t ssrc,
     const RtpParameters& parameters,
     SetParametersCallback callback) {
-  RTC_DCHECK_RUN_ON(&thread_checker_);
+  RTC_DCHECK_RUN_ON(worker_thread_);
   TRACE_EVENT0("webrtc", "WebRtcVideoSendChannel::SetRtpSendParameters");
   auto it = send_streams_.find(ssrc);
   if (it == send_streams_.end()) {
@@ -1515,7 +1494,7 @@ RTCError WebRtcVideoSendChannel::SetRtpSendParameters(
 }
 
 std::optional<Codec> WebRtcVideoSendChannel::GetSendCodec() const {
-  RTC_DCHECK_RUN_ON(&thread_checker_);
+  RTC_DCHECK_RUN_ON(worker_thread_);
   if (!send_codec()) {
     RTC_LOG(LS_VERBOSE) << "GetSendCodec: No send codec set.";
     return std::nullopt;
@@ -1524,7 +1503,7 @@ std::optional<Codec> WebRtcVideoSendChannel::GetSendCodec() const {
 }
 
 bool WebRtcVideoSendChannel::SetSend(bool send) {
-  RTC_DCHECK_RUN_ON(&thread_checker_);
+  RTC_DCHECK_RUN_ON(worker_thread_);
   TRACE_EVENT0("webrtc", "WebRtcVideoSendChannel::SetSend");
   RTC_LOG(LS_VERBOSE) << "SetSend: " << (send ? "true" : "false");
   if (send && !send_codec()) {
@@ -1542,7 +1521,7 @@ bool WebRtcVideoSendChannel::SetVideoSend(
     uint32_t ssrc,
     const VideoOptions* options,
     VideoSourceInterface<VideoFrame>* source) {
-  RTC_DCHECK_RUN_ON(&thread_checker_);
+  RTC_DCHECK_RUN_ON(worker_thread_);
   TRACE_EVENT0("webrtc", "SetVideoSend");
   RTC_DCHECK(ssrc != 0);
   RTC_LOG(LS_INFO) << "SetVideoSend (ssrc= " << ssrc << ", options: "
@@ -1572,7 +1551,7 @@ bool WebRtcVideoSendChannel::ValidateSendSsrcAvailability(
   return true;
 }
 bool WebRtcVideoSendChannel::AddSendStream(const StreamParams& sp) {
-  RTC_DCHECK_RUN_ON(&thread_checker_);
+  RTC_DCHECK_RUN_ON(worker_thread_);
 
   RTC_LOG(LS_INFO) << "AddSendStream: " << sp.ToString();
   if (!ValidateStreamParams(sp))
@@ -1626,7 +1605,7 @@ bool WebRtcVideoSendChannel::AddSendStream(const StreamParams& sp) {
 }
 
 bool WebRtcVideoSendChannel::RemoveSendStream(uint32_t ssrc) {
-  RTC_DCHECK_RUN_ON(&thread_checker_);
+  RTC_DCHECK_RUN_ON(worker_thread_);
   RTC_LOG(LS_INFO) << "RemoveSendStream: " << ssrc;
 
   WebRtcVideoSendStream* removed_stream;
@@ -1652,7 +1631,7 @@ bool WebRtcVideoSendChannel::RemoveSendStream(uint32_t ssrc) {
 }
 
 bool WebRtcVideoSendChannel::GetStats(VideoMediaSendInfo* info) {
-  RTC_DCHECK_RUN_ON(&thread_checker_);
+  RTC_DCHECK_RUN_ON(worker_thread_);
   TRACE_EVENT0("webrtc", "WebRtcVideoSendChannel::GetSendStats");
 
   info->Clear();
@@ -1706,7 +1685,7 @@ void WebRtcVideoSendChannel::FillSenderStats(
 
 void WebRtcVideoSendChannel::FillBitrateInfo(
     BandwidthEstimationInfo* bwe_info) {
-  RTC_DCHECK_RUN_ON(&thread_checker_);
+  RTC_DCHECK_RUN_ON(worker_thread_);
   for (const auto& it : send_streams_) {
     it.second->FillBitrateInfo(bwe_info);
   }
@@ -1714,7 +1693,7 @@ void WebRtcVideoSendChannel::FillBitrateInfo(
 
 void WebRtcVideoSendChannel::FillSendCodecStats(
     VideoMediaSendInfo* video_media_info) {
-  RTC_DCHECK_RUN_ON(&thread_checker_);
+  RTC_DCHECK_RUN_ON(worker_thread_);
   if (!send_codec()) {
     return;
   }
@@ -1775,7 +1754,7 @@ void WebRtcVideoSendChannel::OnNetworkRouteChanged(
   worker_thread_->PostTask(SafeTask(
       task_safety_.flag(),
       [this, name = std::string(transport_name), route = network_route] {
-        RTC_DCHECK_RUN_ON(&thread_checker_);
+        RTC_DCHECK_RUN_ON(worker_thread_);
         RtpTransportControllerSendInterface* transport =
             call_->GetTransportControllerSend();
         transport->OnNetworkRouteChanged(name, route);
@@ -1809,7 +1788,7 @@ void WebRtcVideoSendChannel::SetInterface(MediaChannelNetworkInterface* iface) {
 void WebRtcVideoSendChannel::SetFrameEncryptor(
     uint32_t ssrc,
     scoped_refptr<FrameEncryptorInterface> frame_encryptor) {
-  RTC_DCHECK_RUN_ON(&thread_checker_);
+  RTC_DCHECK_RUN_ON(worker_thread_);
   auto matching_stream = send_streams_.find(ssrc);
   if (matching_stream != send_streams_.end()) {
     matching_stream->second->SetFrameEncryptor(frame_encryptor);
@@ -1822,7 +1801,7 @@ void WebRtcVideoSendChannel::SetEncoderSelector(
     uint32_t ssrc,
     scoped_refptr<VideoEncoderFactory::EncoderSelectorInterface>
         encoder_selector) {
-  RTC_DCHECK_RUN_ON(&thread_checker_);
+  RTC_DCHECK_RUN_ON(worker_thread_);
   auto matching_stream = send_streams_.find(ssrc);
   if (matching_stream != send_streams_.end()) {
     matching_stream->second->SetEncoderSelector(std::move(encoder_selector));
@@ -1862,7 +1841,7 @@ WebRtcVideoSendChannel::WebRtcVideoSendStream::WebRtcVideoSendStream(
     const VideoSenderParameters& send_params)
     : send_channel_(send_channel),
       env_(env),
-      worker_thread_(call->worker_thread()),
+      thread_checker_(call->worker_thread()),
       ssrcs_(sp.ssrcs),
       ssrc_groups_(sp.ssrc_groups),
       call_(call),
@@ -2316,6 +2295,8 @@ WebRtcVideoSendChannel::WebRtcVideoSendStream::CreateVideoEncoderConfig(
   VideoEncoderConfig encoder_config;
   encoder_config.codec_type = PayloadStringToCodecType(codec.name);
   encoder_config.video_format = SdpVideoFormat(codec.name, codec.params);
+  encoder_config.allow_zero_hertz_video =
+      parameters_.options.allow_zero_hertz_video.value_or(false);
 
   bool is_screencast = parameters_.options.is_screencast.value_or(false);
   if (is_screencast) {
@@ -2754,6 +2735,9 @@ void WebRtcVideoSendChannel::WebRtcVideoSendStream::RecreateWebRtcStream() {
     // SVC is used instead of simulcast. Remove unnecessary SSRCs.
     if (config.rtp.ssrcs.size() > 1) {
       config.rtp.ssrcs.resize(1);
+      if (config.rtp.rids.size() > 1) {
+        config.rtp.rids.resize(1);
+      }
       if (config.rtp.rtx.ssrcs.size() > 1) {
         config.rtp.rtx.ssrcs.resize(1);
       }
@@ -2821,7 +2805,7 @@ void WebRtcVideoSendChannel::WebRtcVideoSendStream::GenerateKeyFrame(
 void WebRtcVideoSendChannel::GenerateSendKeyFrame(
     uint32_t ssrc,
     const std::vector<std::string>& rids) {
-  RTC_DCHECK_RUN_ON(&thread_checker_);
+  RTC_DCHECK_RUN_ON(worker_thread_);
   auto it = send_streams_.find(ssrc);
   if (it != send_streams_.end()) {
     it->second->GenerateKeyFrame(rids);
@@ -2835,7 +2819,7 @@ void WebRtcVideoSendChannel::GenerateSendKeyFrame(
 void WebRtcVideoSendChannel::SetEncoderToPacketizerFrameTransformer(
     uint32_t ssrc,
     scoped_refptr<FrameTransformerInterface> frame_transformer) {
-  RTC_DCHECK_RUN_ON(&thread_checker_);
+  RTC_DCHECK_RUN_ON(worker_thread_);
   auto matching_stream = send_streams_.find(ssrc);
   if (matching_stream != send_streams_.end()) {
     matching_stream->second->SetEncoderToPacketizerFrameTransformer(
@@ -2846,17 +2830,16 @@ void WebRtcVideoSendChannel::SetEncoderToPacketizerFrameTransformer(
 // ------------------------ WebRtcVideoReceiveChannel ---------------------
 WebRtcVideoReceiveChannel::WebRtcVideoReceiveChannel(
     const Environment& env,
-    Call* call,
+    Call* absl_nonnull call,
     const MediaConfig& config,
-    const VideoOptions& options,
     const CryptoOptions& crypto_options,
-    VideoDecoderFactory* decoder_factory)
+    VideoDecoderFactory* absl_nullable decoder_factory)
     : MediaChannelUtil(call->network_thread(), config.enable_dscp),
       env_(env),
-      worker_thread_(call->worker_thread()),
       network_thread_safety_(PendingTaskSafetyFlag::CreateAttachedToTaskQueue(
           /*alive=*/true,
           call->network_thread())),
+      thread_checker_(call->worker_thread()),
       receiving_(false),
       call_(call),
       default_sink_(nullptr),
@@ -2867,7 +2850,6 @@ WebRtcVideoReceiveChannel::WebRtcVideoReceiveChannel(
           "WebRTC-Video-DiscardPacketsWithUnknownSsrc")),
       crypto_options_(crypto_options),
       receive_buffer_size_(ParseReceiveBufferSize(env_.field_trials())) {
-  RTC_DCHECK_RUN_ON(&thread_checker_);
   // Crash if MapCodecs fails.
   recv_codecs_ = MapCodecs(GetPayloadTypesAndDefaultCodecs(
                                decoder_factory_, /*is_decoder_factory=*/true,
@@ -3181,6 +3163,17 @@ std::optional<uint32_t> WebRtcVideoReceiveChannel::GetUnsignaledSsrc() const {
   return ssrc;
 }
 
+std::vector<uint32_t> WebRtcVideoReceiveChannel::GetUnsignaledSsrcs() const {
+  RTC_DCHECK_RUN_ON(&thread_checker_);
+  std::vector<uint32_t> ssrcs;
+  for (const auto& [ssrc, stream] : receive_streams_) {
+    if (stream->IsDefaultStream()) {
+      ssrcs.push_back(ssrc);
+    }
+  }
+  return ssrcs;
+}
+
 void WebRtcVideoReceiveChannel::OnDemuxerCriteriaUpdatePending() {
   RTC_DCHECK_RUN_ON(&thread_checker_);
   ++demuxer_criteria_id_;
@@ -3211,6 +3204,9 @@ void WebRtcVideoReceiveChannel::SetDefaultSink(
   RTC_DCHECK_RUN_ON(&thread_checker_);
   RTC_LOG(LS_INFO) << "SetDefaultSink: " << (sink ? "(ptr)" : "nullptr");
   default_sink_ = sink;
+  if (std::optional<uint32_t> ssrc = GetUnsignaledSsrc()) {
+    SetSink(*ssrc, default_sink_);
+  }
 }
 
 bool WebRtcVideoReceiveChannel::GetStats(VideoMediaReceiveInfo* info) {
@@ -3496,6 +3492,7 @@ WebRtcVideoReceiveChannel::WebRtcVideoReceiveStream::WebRtcVideoReceiveStream(
       sink_(nullptr),
       first_frame_timestamp_(-1),
       estimated_remote_start_ntp_time_ms_(0),
+      thread_checker_(call_->worker_thread()),
       receiving_(false) {
   RTC_DCHECK(config_.decoder_factory);
   RTC_DCHECK(config_.decoders.empty())
@@ -3534,16 +3531,7 @@ WebRtcVideoReceiveChannel::WebRtcVideoReceiveStream::
     call_->DestroyFlexfecReceiveStream(flexfec_stream_);
 }
 
-VideoReceiveStreamInterface&
-WebRtcVideoReceiveChannel::WebRtcVideoReceiveStream::stream() {
-  RTC_DCHECK(stream_);
-  return *stream_;
-}
 
-FlexfecReceiveStream*
-WebRtcVideoReceiveChannel::WebRtcVideoReceiveStream::flexfec_stream() {
-  return flexfec_stream_;
-}
 
 const std::vector<uint32_t>&
 WebRtcVideoReceiveChannel::WebRtcVideoReceiveStream::GetSsrcs() const {

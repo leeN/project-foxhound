@@ -16,7 +16,7 @@
 const PDFJS_EVENT_ID = "pdf.js.message";
 const PDF_VIEWER_ORIGIN = "resource://pdf.js";
 const PDF_VIEWER_WEB_PAGE = "resource://pdf.js/web/viewer.html";
-const MAX_NUMBER_OF_PREFS = 50;
+const MAX_NUMBER_OF_PREFS = 60;
 const PDF_CONTENT_TYPE = "application/pdf";
 const SUMO_URL = "https://support.mozilla.org/";
 
@@ -187,6 +187,9 @@ class PrefObserver {
   #domWindow;
 
   #prefs = new Map([
+    // [pref-trie-audit] "accessibility.browsewithcaret" is an ambiguous prefix of
+    // "accessibility.browsewithcaret_shortcut.enabled"; triggers only for the exact pref
+    // (sibling is not in this Map so the observe() handler returns early for it).
     [
       caretBrowsingModePref,
       {
@@ -223,6 +226,9 @@ class PrefObserver {
       });
 
       // Once the experiment for new alt-text stuff is removed, we can remove this.
+      // [pref-trie-audit] "pdfjs.enableAltText" is an ambiguous prefix of
+      // "pdfjs.enableAltTextForEnglish", "pdfjs.enableAltTextModelDownload"; triggers only for
+      // the exact pref ("enableAltTextModelDownload" has its own entry in this Map above).
       this.#prefs.set("pdfjs.enableAltText", {
         name: "enableAltText",
         type: "bool",
@@ -391,6 +397,28 @@ class ChromeActions {
       return;
     }
     sendResponse(await actor.sendQuery("PDFJS:Parent:loadAIEngine", data));
+  }
+
+  async verifyPdfSignature(data, sendResponse) {
+    const actor = getActor(this.domWindow);
+    if (!actor) {
+      sendResponse({ error: "no-actor" });
+      return;
+    }
+    sendResponse(
+      await actor.sendQuery("PDFJS:Parent:verifyPdfSignature", data)
+    );
+  }
+
+  async viewPdfCertificate(data, sendResponse) {
+    const actor = getActor(this.domWindow);
+    if (!actor) {
+      sendResponse(false);
+      return;
+    }
+    sendResponse(
+      await actor.sendQuery("PDFJS:Parent:viewPdfCertificate", data)
+    );
   }
 
   download(data) {

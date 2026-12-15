@@ -15,6 +15,7 @@
 #include "mozilla/dom/BlobURLProtocolHandler.h"
 #include "mozilla/dom/FunctionBinding.h"
 #include "mozilla/dom/Report.h"
+#include "mozilla/dom/ReportDeliver.h"
 #include "mozilla/dom/ReportingObserver.h"
 #include "mozilla/dom/ServiceWorker.h"
 #include "mozilla/dom/ServiceWorkerContainer.h"
@@ -66,6 +67,20 @@ bool nsIGlobalObject::IsScriptForbidden(JSObject* aCallback,
   }
 
   return false;
+}
+
+bool nsIGlobalObject::CanRunJSMicroTask(JSObject* aCallbackGlobal) const {
+  auto* principal = PrincipalOrNull();
+  if (principal && principal->IsSystemPrincipal()) {
+    return !IsScriptForbidden(aCallbackGlobal, false);
+  }
+
+  if (NS_IsMainThread()) {
+    return xpc::Scriptability::AllowedIfExists(aCallbackGlobal);
+  }
+
+  // For Workers continue skipping tasks when the worker is dying.
+  return !mIsDying;
 }
 
 nsIGlobalObject::~nsIGlobalObject() {
@@ -131,6 +146,10 @@ void nsIGlobalObject::UnlinkObjectsInGlobal() {
       }
     }
   }
+
+  // Will queue a task if not on main thread, as should be the case for workers.
+  mozilla::dom::ReportDeliver::RemoveGlobalEndpoints(
+      reinterpret_cast<uintptr_t>(this));
 
   ClearReports();
   mReportingObservers.Clear();

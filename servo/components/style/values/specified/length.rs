@@ -13,7 +13,7 @@ use crate::font_metrics::{FontMetrics, FontMetricsOrientation};
 #[cfg(feature = "gecko")]
 use crate::gecko_bindings::structs::GeckoFontMetrics;
 use crate::parser::{Parse, ParserContext};
-use crate::typed_om::{NumericValue, ToTyped, TypedValue, UnitValue};
+use crate::typed_om::{NumericType, NumericValue, ToTyped, TypedValue, UnitValue};
 use crate::values::computed::{self, CSSPixelLength, Context, FontSize};
 use crate::values::generics::length as generics;
 use crate::values::generics::length::{
@@ -22,7 +22,7 @@ use crate::values::generics::length::{
 };
 use crate::values::generics::NonNegative;
 use crate::values::specified::calc::{
-    AllowAnchorPositioningFunctions, CalcLengthPercentage, CalcNode,
+    AllowAnchorPositioningFunctions, CalcLengthPercentage, CalcNode, PercentageContext,
 };
 use crate::values::specified::font::QueryFontMetricsFlags;
 use crate::values::specified::percentage::NoCalcPercentage;
@@ -760,7 +760,7 @@ impl NoCalcLength {
 
         context
             .builder
-            .add_flags(ComputedValueFlags::USES_FONT_RELATIVE_UNITS);
+            .add_flags(ComputedValueFlags::USES_FONT_OR_WM_RELATIVE_UNITS);
 
         let reference_font_size = base_size.resolve(context);
         let length = self.value;
@@ -932,6 +932,9 @@ impl NoCalcLength {
             ViewportUnit::Vmax => cmp::max(size.width, size.height),
             ViewportUnit::Vi | ViewportUnit::Vb => {
                 context
+                    .builder
+                    .add_flags(ComputedValueFlags::USES_FONT_OR_WM_RELATIVE_UNITS);
+                context
                     .rule_cache_conditions
                     .borrow_mut()
                     .set_writing_mode_dependency(context.builder.writing_mode);
@@ -1058,9 +1061,11 @@ impl ToCss for NoCalcLength {
 
 impl ToTyped for NoCalcLength {
     fn to_typed(&self, dest: &mut ThinVec<TypedValue>) -> Result<(), ()> {
+        let numeric_type = NumericType::length();
         let value = self.unitless_value();
         let unit = CssString::from(self.unit());
         dest.push(TypedValue::Numeric(NumericValue::Unit(UnitValue {
+            numeric_type,
             value,
             unit,
         })));
@@ -1181,7 +1186,13 @@ impl Length {
             },
             Token::Function(ref name) => {
                 let function = CalcNode::math_function(context, name, location)?;
-                let calc = CalcNode::parse_length(context, input, num_context, function)?;
+                let calc = CalcNode::parse_length(
+                    context,
+                    input,
+                    num_context,
+                    function,
+                    PercentageContext::not_allowed(),
+                )?;
                 Ok(Self::new_calc(Box::new(calc)))
             },
             ref token => return Err(location.new_unexpected_token_error(token.clone())),
@@ -1561,7 +1572,10 @@ impl LengthPercentage {
         )
     }
 
-    /// Computes this specified value without style context. This fails for calc and non-px units.
+    /// Computes this specified value without style context. This succeeds for
+    /// absolute lengths, percentages, and calc() expressions combining only
+    /// those; it fails (returns None) for anything that needs a context to
+    /// resolve, e.g. font- or viewport-relative units.
     pub fn compute_without_context(&self) -> Option<computed::LengthPercentage> {
         use crate::values::normalize;
         match self {
@@ -1572,7 +1586,7 @@ impl LengthPercentage {
             Self::Percentage(ref pc) => Some(computed::LengthPercentage::new_percent(
                 computed::Percentage(normalize(pc.get())),
             )),
-            _ => None,
+            Self::Calc(ref calc) => calc.compute_without_context(),
         }
     }
 }
@@ -1870,8 +1884,7 @@ impl Size {
                                "auto" => Auto);
         parse_fit_content_function!(Size, input, context, allow_quirks);
 
-        let allow_anchor = allow_anchor_functions == ParseAnchorFunctions::Yes
-            && static_prefs::pref!("layout.css.anchor-positioning.enabled");
+        let allow_anchor = allow_anchor_functions == ParseAnchorFunctions::Yes;
         match input
             .try_parse(|i| NonNegativeLengthPercentage::parse_quirky(context, i, allow_quirks))
         {
@@ -1963,15 +1976,11 @@ impl MaxSize {
                                "none" => None);
         parse_fit_content_function!(MaxSize, input, context, allow_quirks);
 
-        match input
-            .try_parse(|i| NonNegativeLengthPercentage::parse_quirky(context, i, allow_quirks))
+        if let Ok(length) =
+            input.try_parse(|i| NonNegativeLengthPercentage::parse_quirky(context, i, allow_quirks))
         {
-            Ok(length) => return Ok(GenericMaxSize::LengthPercentage(length)),
-            Err(e) if !static_prefs::pref!("layout.css.anchor-positioning.enabled") => {
-                return Err(e.into())
-            },
-            Err(_) => (),
-        };
+            return Ok(GenericMaxSize::LengthPercentage(length));
+        }
         if let Ok(length) = input.try_parse(|i| {
             NonNegativeLengthPercentage::parse_non_negative_with_anchor_size(
                 context,
@@ -2006,13 +2015,9 @@ impl Margin {
         {
             return Ok(Self::LengthPercentage(l));
         }
-        match input.try_parse(|i| i.expect_ident_matching("auto")) {
-            Ok(_) => return Ok(Self::Auto),
-            Err(e) if !static_prefs::pref!("layout.css.anchor-positioning.enabled") => {
-                return Err(e.into())
-            },
-            Err(_) => (),
-        };
+        if input.try_parse(|i| i.expect_ident_matching("auto")).is_ok() {
+            return Ok(Self::Auto);
+        }
         if let Ok(l) = input.try_parse(|i| {
             LengthPercentage::parse_quirky_with_anchor_size_function(context, i, allow_quirks)
         }) {

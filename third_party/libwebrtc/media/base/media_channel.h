@@ -59,6 +59,7 @@
 #include "modules/rtp_rtcp/include/report_block_data.h"
 #include "modules/rtp_rtcp/source/rtp_packet_received.h"
 #include "rtc_base/async_packet_socket.h"
+#include "rtc_base/containers/flat_set.h"
 #include "rtc_base/copy_on_write_buffer.h"
 #include "rtc_base/network/sent_packet.h"
 #include "rtc_base/network_route.h"
@@ -114,12 +115,14 @@ struct VideoOptions {
     SetFrom(&video_noise_reduction, change.video_noise_reduction);
     SetFrom(&screencast_min_bitrate_kbps, change.screencast_min_bitrate_kbps);
     SetFrom(&is_screencast, change.is_screencast);
+    SetFrom(&allow_zero_hertz_video, change.allow_zero_hertz_video);
   }
 
   bool operator==(const VideoOptions& o) const {
     return video_noise_reduction == o.video_noise_reduction &&
            screencast_min_bitrate_kbps == o.screencast_min_bitrate_kbps &&
-           is_screencast == o.is_screencast;
+           is_screencast == o.is_screencast &&
+           allow_zero_hertz_video == o.allow_zero_hertz_video;
   }
   bool operator!=(const VideoOptions& o) const { return !(*this == o); }
 
@@ -130,6 +133,7 @@ struct VideoOptions {
     ost << ToStringIfSet("screencast min bitrate kbps",
                          screencast_min_bitrate_kbps);
     ost << ToStringIfSet("is_screencast ", is_screencast);
+    ost << ToStringIfSet("allow_zero_hertz_video ", allow_zero_hertz_video);
     ost << "}";
     return ost.Release();
   }
@@ -150,6 +154,9 @@ struct VideoOptions {
   // youtube video have different needs.
   std::optional<bool> is_screencast;
   VideoTrackInterface::ContentHint content_hint;
+  // Allows the zero-hertz feature to be enabled for regular video, false by
+  // default.
+  std::optional<bool> allow_zero_hertz_video;
 
  private:
   template <typename T>
@@ -211,7 +218,6 @@ class MediaSendChannelInterface {
   // in the same stream. The setter and getter must only be called from
   // worker_thread.
   virtual void SetExtmapAllowMixed(bool extmap_allow_mixed) = 0;
-  virtual bool ExtmapAllowMixed() const = 0;
 
   // Starts or stops transmission (and potentially capture) of local media.
   virtual bool SetSend(bool send) = 0;
@@ -249,14 +255,9 @@ class MediaSendChannelInterface {
   // thread state may be torn down asynchronously.
   virtual absl::AnyInvocable<RtpParameters(uint32_t)>
   GetRtpSendParametersCallback() const = 0;
-  virtual bool SendCodecHasNack() const = 0;
   // Called whenever the list of sending SSRCs changes.
   virtual void SetSsrcListChangedCallback(
       absl::AnyInvocable<void(const std::set<uint32_t>&)> callback) = 0;
-  // Called whenever the parameters change autonomously on the worker thread.
-  // This is used for cache invalidation on the signaling thread.
-  virtual void SetParametersChangedCallback(
-      absl::AnyInvocable<void()> callback) {}
 };
 
 class MediaReceiveChannelInterface {
@@ -286,10 +287,17 @@ class MediaReceiveChannelInterface {
   virtual absl::AnyInvocable<void() &&> GetResetUnsignaledRecvStreamTask() = 0;
   // Sets the abstract interface class for sending RTP/RTCP data.
   virtual void SetInterface(MediaChannelNetworkInterface* iface) = 0;
+  virtual void SetReceiveSsrcs_n(const flat_set<uint32_t>& ssrcs) {}
+  // Clears receive sinks on the network thread.
+  // If `ssrcs` is std::nullopt, all receive sinks are cleared (permanent
+  // teardown). Otherwise, only the specified `ssrcs` are cleared.
+  virtual void ClearReceiveSinks_n(std::optional<std::vector<uint32_t>> ssrcs) {
+  }
   // Called on the network when an RTP packet is received.
   virtual void OnPacketReceived(RtpPacketReceived packet) = 0;
   // Gets the current unsignaled receive stream's SSRC, if there is one.
   virtual std::optional<uint32_t> GetUnsignaledSsrc() const = 0;
+  virtual std::vector<uint32_t> GetUnsignaledSsrcs() const = 0;
   // This is currently a workaround because of the demuxer state being managed
   // across two separate threads. Once the state is consistently managed on
   // the same thread (network), this workaround can be removed.
@@ -936,7 +944,6 @@ class VoiceMediaSendChannelInterface : public MediaSendChannelInterface {
   GetStatsTask() = 0;
   virtual bool SenderNackEnabled() const = 0;
   virtual bool SenderNonSenderRttEnabled() const = 0;
-  virtual bool SetOptions(const AudioOptions& options) = 0;
 };
 
 class VoiceMediaReceiveChannelInterface : public MediaReceiveChannelInterface {
@@ -965,11 +972,9 @@ class VoiceMediaReceiveChannelInterface : public MediaReceiveChannelInterface {
   // may be torn down asynchronously.
   virtual absl::AnyInvocable<std::optional<VoiceMediaReceiveInfo>()>
   GetStatsTask(bool reset_legacy) = 0;
-  virtual enum RtcpMode RtcpMode() const = 0;
   virtual void SetRtcpMode(enum RtcpMode mode) = 0;
   virtual void SetReceiveNackEnabled(bool enabled) = 0;
   virtual void SetReceiveNonSenderRttEnabled(bool enabled) = 0;
-  virtual bool SetOptions(const AudioOptions& options) = 0;
 };
 
 struct VideoSenderParameters : SenderParameters {
@@ -1002,7 +1007,6 @@ class VideoMediaSendChannelInterface : public MediaSendChannelInterface {
   virtual bool SetVideoSend(uint32_t ssrc,
                             const VideoOptions* options,
                             VideoSourceInterface<VideoFrame>* source) = 0;
-  virtual bool SetOptions(const VideoOptions& options) = 0;
   // Cause generation of a keyframe for `ssrc` on a sending channel.
   virtual void GenerateSendKeyFrame(uint32_t ssrc,
                                     const std::vector<std::string>& rids) = 0;

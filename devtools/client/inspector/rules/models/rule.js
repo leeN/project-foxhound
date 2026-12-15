@@ -82,6 +82,9 @@ class Rule {
     this.isSystem = appliedStyle.isSystem;
     this.isUnmatched = appliedStyle.isUnmatched || false;
     this.darkColorScheme = appliedStyle.darkColorScheme;
+    this.siblingCount = appliedStyle.siblingCount;
+    this.siblingIndex = appliedStyle.siblingIndex;
+
     this.inherited = appliedStyle.inherited || null;
     this.pseudoElement = appliedStyle.pseudoElement || "";
     this.keyframes = appliedStyle.keyframes || null;
@@ -124,7 +127,15 @@ class Rule {
       if (this.inherited.id) {
         eltText += "#" + this.inherited.id;
       }
-      if (CssLogic.ELEMENT_BACKED_PSEUDO_ELEMENTS.has(this.pseudoElement)) {
+      let pseudo = this.pseudoElement;
+      // In some cases, the pseudo element is a function (e.g. `::picker(select)`),
+      // but in ELEMENT_BACKED_PSEUDO_ELEMENTS, we store the "short" version (e.g. `::picker`).
+      // So drop anything after the opening parenthesis to check if the pseudo element
+      // is a backed pseudo element.
+      if (pseudo.includes("(")) {
+        pseudo = pseudo.substring(0, pseudo.indexOf("("));
+      }
+      if (CssLogic.ELEMENT_BACKED_PSEUDO_ELEMENTS.has(pseudo)) {
         eltText += this.pseudoElement;
       }
       this.#inheritedSectionLabel = STYLE_INSPECTOR_L10N.getFormatStr(
@@ -388,6 +399,8 @@ class Rule {
         prop.updateEditor();
       }
     }
+
+    this.elementStyle.onRuleUpdated();
   }
 
   /**
@@ -418,8 +431,6 @@ class Rule {
         return this.#applyPropertiesNoAuthored(modifications);
       })
       .then(() => {
-        this.elementStyle.onRuleUpdated();
-
         if (resultPromise === this.applyingModifications) {
           this.applyingModifications = null;
           this.elementStyle.notifyChanged();
@@ -614,6 +625,11 @@ class Rule {
     const colorSchemeChanged =
       this.darkColorScheme !== appliedStyle.darkColorScheme;
     this.darkColorScheme = appliedStyle.darkColorScheme;
+    const siblingCountChanged = this.siblingCount !== appliedStyle.siblingCount;
+    this.siblingCountChanged = appliedStyle.siblingCountChanged;
+    const siblingIndexChanged =
+      this.siblingIndexChanged !== appliedStyle.siblingIndexChanged;
+    this.siblingIndexChanged = appliedStyle.siblingIndexChanged;
 
     // The `domRule`'s StyleRule actor doesn't change (this.domRule == appliedStyle.rule)
     // but the appliedStyle may object may update any of its other attributes.
@@ -664,7 +680,9 @@ class Rule {
           // - it's using attr() (we don't check if the attribute changed as it would be
           //   cumbersome and this is unlikely to be perf sensitive as the function might
           //   not be used that much)
-          prop.value.includes("attr("))
+          prop.value.includes("attr(") ||
+          (siblingCountChanged && prop.value.includes("sibling-count(")) ||
+          (siblingIndexChanged && prop.value.includes("sibling-index(")))
       ) {
         prop.updateEditor();
       }

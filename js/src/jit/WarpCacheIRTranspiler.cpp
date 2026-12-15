@@ -2562,6 +2562,10 @@ bool WarpCacheIRTranspiler::emitLoadTypedArrayElementResult(
     result = MInt64ToBigInt::New(alloc(), load,
                                  Scalar::isSignedIntType(elementType));
     add(result);
+  } else if (Scalar::isFloatingType(elementType) &&
+             JitOptions.disableCanonicalizeNaNAtUses) {
+    result = MCanonicalizeNaN::New(alloc(), load);
+    add(result);
   }
 
   pushResult(result);
@@ -3332,6 +3336,10 @@ bool WarpCacheIRTranspiler::emitLoadDataViewValueResult(
   if (Scalar::isBigIntType(elementType)) {
     result = MInt64ToBigInt::New(alloc(), load,
                                  Scalar::isSignedIntType(elementType));
+    add(result);
+  } else if (Scalar::isFloatingType(elementType) &&
+             JitOptions.disableCanonicalizeNaNAtUses) {
+    result = MCanonicalizeNaN::New(alloc(), load);
     add(result);
   }
 
@@ -4679,6 +4687,14 @@ bool WarpCacheIRTranspiler::emitIsObjectResult(ValOperandId inputId) {
     pushResult(isObject);
   }
 
+  return true;
+}
+
+bool WarpCacheIRTranspiler::emitIsSuspendedGeneratorResult(ObjOperandId objId) {
+  MDefinition* obj = getOperand(objId);
+  auto* ins = MIsSuspendedGenerator::New(alloc(), obj);
+  add(ins);
+  pushResult(ins);
   return true;
 }
 

@@ -55,6 +55,34 @@ Services.ppmm.addMessageListener("AutoComplete:SelectBy", message => {
   }
 });
 
+Services.ppmm.addMessageListener(
+  "AutoComplete:NavigateSecondaryAction",
+  message => {
+    if (compareContext(message)) {
+      let actor = currentActor;
+      if (actor && actor.openedPopup) {
+        return actor.openedPopup.navigateSecondaryAction(message.data.reverse);
+      }
+    }
+
+    return false;
+  }
+);
+
+Services.ppmm.addMessageListener(
+  "AutoComplete:MaybeActivateSecondaryAction",
+  message => {
+    if (compareContext(message)) {
+      let actor = currentActor;
+      if (actor && actor.openedPopup) {
+        return actor.openedPopup.maybeActivateSecondaryAction();
+      }
+    }
+
+    return false;
+  }
+);
+
 // AutoCompleteResultView is an abstraction around a list of results.
 // It implements enough of nsIAutoCompleteController and
 // nsIAutoCompleteInput to make the richlistbox popup work. Since only
@@ -364,6 +392,17 @@ export class AutoCompleteParent extends JSWindowActorParent {
   }
 
   async receiveMessage(message) {
+    // Handled before the browser/popup guard below because the delegated
+    // GeckoView prompt must be torn down even when its document (and browser)
+    // is going away. Only sent on GeckoView (see the actor registration).
+    if (
+      AppConstants.MOZ_GECKOVIEW &&
+      message.name == "AutoComplete:DocumentHidden"
+    ) {
+      lazy.GeckoViewAutocomplete.reset(this.manager?.innerWindowId);
+      return false;
+    }
+
     let browser = this.browsingContext.top.embedderElement;
 
     if (
@@ -388,7 +427,7 @@ export class AutoCompleteParent extends JSWindowActorParent {
       // to the parent to indicate that an autocomplete entry is selected.
       case "AutoComplete:SelectEntry": {
         if (this.openedPopup) {
-          this.selectAutoCompleteEntry(this.openedPopup.selectedIndex);
+          this.selectAutoCompleteEntry();
         }
         break;
       }
@@ -645,18 +684,25 @@ export class AutoCompleteParent extends JSWindowActorParent {
   }
 
   /**
-   * When an autocomplete entry is selected, notify the actor that provides the entry
+   * When an autocomplete entry is selected, notify the actor that provides the
+   * entry. The same path handles an entry's secondary action (such as the edit
+   * button shown next to a saved login): when `secondary` is true we dispatch
+   * the message declared by the entry's `secondaryAction` instead of its
+   * primary fill message.
+   *
+   * @param {boolean} secondary Whether to dispatch the entry's secondary action.
    */
-  selectAutoCompleteEntry() {
+  selectAutoCompleteEntry(secondary = false) {
     const selectedIndex = this.openedPopup?.selectedIndex;
     const result = AutoCompleteResultView.results[selectedIndex];
     if (!result) {
       return;
     }
 
-    const { fillMessageName, fillMessageData } = JSON.parse(
-      result.comment || "{}"
-    );
+    const parsedComment = JSON.parse(result.comment || "{}");
+    const { fillMessageName, fillMessageData } = secondary
+      ? (parsedComment.secondaryAction ?? {})
+      : parsedComment;
     if (!fillMessageName) {
       return;
     }

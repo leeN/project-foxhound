@@ -14,6 +14,8 @@ ChromeUtils.defineESModuleGetters(this, {
   NewTabUtils: "resource://gre/modules/NewTabUtils.sys.mjs",
   PanelMultiView:
     "moz-src:///browser/components/customizableui/PanelMultiView.sys.mjs",
+  ReportBrokenSite:
+    "moz-src:///browser/components/reportbrokensite/ReportBrokenSite.sys.mjs",
   updateZoomUI: "resource:///modules/ZoomUI.sys.mjs",
 });
 
@@ -51,8 +53,7 @@ const PanelUI = {
   _notifications: null,
   _notificationPanel: null,
 
-  init(shouldSuppress) {
-    this._shouldSuppress = shouldSuppress;
+  init() {
     this._initElements();
 
     this.menuButton.addEventListener("mousedown", this);
@@ -129,6 +130,16 @@ const PanelUI = {
       }
     );
 
+    XPCOMUtils.defineLazyPreferenceGetter(
+      this,
+      "referralsEnabled",
+      "browser.referrals.enabled",
+      false,
+      (_pref, _previousValue, _newValue) => {
+        this._showReferralsMenuItem();
+      }
+    );
+
     if (this.autoHideToolbarInFullScreen) {
       window.addEventListener("fullscreen", this);
     } else {
@@ -158,6 +169,7 @@ const PanelUI = {
 
     this._showAIMenuItem();
     this._showTabGroupsMenuItem();
+    this._showReferralsMenuItem();
     this._initialized = true;
   },
 
@@ -195,6 +207,7 @@ const PanelUI = {
       "appMenu-libraryView"
     ).addEventListener("command", this._onLibraryCommand);
     this.mainView.addEventListener("command", this);
+    this.mainView.addEventListener("click", this);
     this.mainView.addEventListener("ViewShowing", this._onMainViewShow);
     this._eventListenersAdded = true;
   },
@@ -211,6 +224,7 @@ const PanelUI = {
       "appMenu-libraryView"
     ).removeEventListener("command", this._onLibraryCommand);
     this.mainView.removeEventListener("command", this);
+    this.mainView.removeEventListener("click", this);
     this._eventListenersAdded = false;
   },
 
@@ -386,6 +400,13 @@ const PanelUI = {
       case "activate":
         this.updateNotifications();
         break;
+      case "click": {
+        let novaFxaButton = aEvent.target.closest("#appMenu-nova-fxa-label");
+        if (novaFxaButton) {
+          gSync.toggleAccountPanel(novaFxaButton, aEvent);
+        }
+        break;
+      }
       case "command":
         this.onCommand(aEvent);
         break;
@@ -776,6 +797,12 @@ const PanelUI = {
         button.id = "appMenu_" + node.id;
       }
 
+      if (node.id == "help_reportBrokenSite") {
+        button.removeAttribute("command");
+        button.classList.add("subviewbutton-nav");
+        button.setAttribute("closemenu", "none");
+      }
+
       button.classList.add("subviewbutton");
       fragment.appendChild(button);
     }
@@ -794,10 +821,41 @@ const PanelUI = {
     }
 
     items.appendChild(fragment);
+
+    if (Services.prefs.getBoolPref("browser.nova.enabled", false)) {
+      let switchDeviceButton = items.querySelector("#appMenu_helpSwitchDevice");
+      if (switchDeviceButton) {
+        const HTML_NS = "http://www.w3.org/1999/xhtml";
+        let novaPromo = document.createElementNS(HTML_NS, "moz-promo");
+        novaPromo.id = "appMenu-nova-switch-device-promo";
+        novaPromo.setAttribute("type", "vibrant");
+        novaPromo.setAttribute(
+          "data-l10n-id",
+          "appmenu-nova-switch-device-promo"
+        );
+        novaPromo.setAttribute("data-l10n-attrs", "message");
+
+        let link = document.createElementNS(HTML_NS, "a");
+        link.id = "appMenu-nova-switch-device-link";
+        link.slot = "support-link";
+        link.href = "#";
+        link.setAttribute("data-l10n-id", "appmenu-nova-switch-device-link");
+        link.addEventListener("click", e => {
+          e.preventDefault();
+          openSwitchingDevicesPage();
+        });
+        novaPromo.appendChild(link);
+
+        switchDeviceButton.replaceWith(novaPromo);
+      }
+    }
   },
 
   _onHelpCommand(aEvent) {
     switch (aEvent.target.id) {
+      case "appMenu_help_reportBrokenSite":
+        ReportBrokenSite.handleParentMenuButtonCommand(aEvent.target);
+        break;
       case "appMenu_menu_openHelp":
         openHelpLink("firefox-help");
         break;
@@ -957,7 +1015,7 @@ const PanelUI = {
     if (
       (window.fullScreen && FullScreen.navToolboxHidden) ||
       document.fullscreenElement ||
-      this._shouldSuppress()
+      shouldSuppressPopupNotifications()
     ) {
       this._hidePopup();
       return;
@@ -1155,6 +1213,20 @@ const PanelUI = {
     button.hidden = !this.tabGroupsAlternateMenu;
   },
 
+  _showReferralsMenuItem() {
+    const button = PanelMultiView.getViewNode(
+      document,
+      "appMenu-referrals-button"
+    );
+    const separator = PanelMultiView.getViewNode(
+      document,
+      "appMenu-referrals-separator"
+    );
+    const hidden = !this.referralsEnabled;
+    button.hidden = hidden;
+    separator.hidden = hidden;
+  },
+
   _showBadge(notification) {
     let badgeStatus = this._getBadgeStatus(notification);
     this.menuButton.setAttribute("badge-status", badgeStatus);
@@ -1190,6 +1262,19 @@ const PanelUI = {
       this._panelBannerItem,
       messageIDs[notification.id]
     );
+
+    const isNovaUpdateRestart =
+      notification.id === "update-restart" &&
+      Services.prefs.getBoolPref("browser.nova.enabled", false);
+
+    if (isNovaUpdateRestart) {
+      this._panelBannerItem.setAttribute(
+        "aria-labelledby",
+        "appMenu-update-banner-title appMenu-update-banner-description"
+      );
+    } else {
+      this._panelBannerItem.removeAttribute("aria-labelledby");
+    }
 
     this._panelBannerItem.setAttribute("notificationid", notification.id);
     this._panelBannerItem.hidden = false;

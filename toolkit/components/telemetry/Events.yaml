@@ -28,95 +28,6 @@ partner_link:
       - "dao@mozilla.com"
     expiry_version: never
 
-activity_stream:
-  event:
-    objects: [
-      "BLOCK",
-      "BOOKMARK_ADD",
-      "BOOKMARK_DELETE",
-      "CLICK",
-      "CLICK_PRIVACY_INFO",
-      "CLOSE_NEWTAB_PREFS",
-      "SHOW_PERSONALIZE",
-      "HIDE_PERSONALIZE",
-      "DELETE",
-      "DELETE_CONFIRM",
-      "DIALOG_CANCEL",
-      "DIALOG_OPEN",
-      "DRAG",
-      "DROP",
-      "IMPRESSION",
-      "MIGRATION_CANCEL",
-      "MIGRATION_START",
-      "OPEN_NEWTAB_PREFS",
-      "OPEN_NEW_WINDOW",
-      "OPEN_PRIVATE_WINDOW",
-      "PIN",
-      "POCKET_THUMBS_DOWN",
-      "POCKET_THUMBS_UP",
-      "PREF_CHANGED",
-      "PREVIEW_REQUEST",
-      "SEARCH",
-      "SEARCH_EDIT_ADD",
-      "SEARCH_EDIT_CLOSE",
-      "SEARCH_EDIT_DELETE",
-      "SEARCH_HANDOFF",
-      "SHOW_PRIVACY_INFO",
-      "SKIPPED_SIGNIN",
-      "SUBMIT_EMAIL",
-      "DISCLAIMER_ACKED",
-      "MENU_ADD_SEARCH",
-      "MENU_ADD_TOPSITE",
-      "MENU_COLLAPSE",
-      "MENU_EXPAND",
-      "MENU_MANAGE",
-      "MENU_MOVE_DOWN",
-      "MENU_MOVE_UP",
-      "MENU_PRIVACY_NOTICE",
-      "MENU_REMOVE",
-      "TOP_SITES_EDIT",
-      "TOP_SITES_EDIT_CLOSE",
-      "TOPSITE_SPONSOR_INFO",
-      "UNPIN"]
-    release_channel_collection: opt-out
-    products:
-      - "firefox"
-      - "fennec"
-    record_in_processes: ["main"]
-    description: >
-      This is recorded with every user interaction on Activity Stream elements.
-    bug_numbers: [1429497, 1429489, 1514732]
-    notification_emails:
-      - "najiang@mozilla.com"
-      - "msamuel@mozilla.com"
-      - "rrosario@mozilla.com"
-    expiry_version: never
-    extra_keys:
-      addon_version: The Activity Stream addon version.
-      session_id: The ID of the Activity Stream session in which the event occurred
-      page: about:home or about_newtab - the page where the event occurred
-      user_prefs: An integer representaing a user's A-S settings.
-      action_position: The index of card receiving interactions.
-  end:
-    objects: ["session"]
-    release_channel_collection: opt-out
-    products:
-      - "firefox"
-      - "fennec"
-    record_in_processes: ["main"]
-    description: >
-      This is recorded with every session ended in Activity Stream.
-    bug_numbers: [1429497, 1429489]
-    notification_emails:
-      - "najiang@mozilla.com"
-      - "msamuel@mozilla.com"
-    expiry_version: never
-    extra_keys:
-      addon_version: The Activity Stream addon version.
-      session_id: The ID of the Activity Stream session in which the event occurred
-      page: about:home or about_newtab - the page where the event occurred
-      user_prefs: An integer representaing a user's A-S settings.
-
 readermode:
   view:
     objects: ["on", "off"]
@@ -150,156 +61,6 @@ readermode:
       label: The type of button clicked.
     products:
       - "firefox"
-
-addonsManager:
-  install:
-    description: >
-      These events are recorded during the install and update flow for extensions and themes,
-      the value of the event is an install_id shared by the events related to the same install
-      or update flow.
-    objects:
-      - "extension"
-      - "theme"
-      - "locale"
-      - "dictionary"
-      - "sitepermission"
-      - "siteperm_deprecated"
-      - "other"
-      - "unknown"
-    methods: ["install", "update"]
-    extra_keys:
-      addon_id: A string which identify the extension (when available)
-      download_time: The number of ms needed to complete the download
-      error: The AddonManager error related to an install or update failure.
-      source: >
-        The source that originally triggered the add-on installation, one of "about:addons",
-        "about:debugging", "about:preferences", "amo", "browser-import", "disco", "distribution",
-        "extension", "enterprise-policy", "file-url", "geckoview-app", "gmp-plugin",
-        "internal", "plugin", "rtamo", "siteperm-addon-provider" "sync", "system-addon",
-        "temporary-addon", "unknown", "about:editprofile", "about:newprofile", "nimbus-newtabTrainhopAddon".
-        For events with method set to "sideload", the source value is derived from the XPIProvider
-        location name (e.g. possible values are "app-builtin", "app-global", "app-profile",
-        "app-system-addons", "app-system-defaults", "app-system-local", "app-system-profile",
-        "app-system-share", "app-system-user", "winreg-app-user", "winreg-app-gobal")
-      method: >
-        The method used by the source to install the add-on (included when the source can use more than one,
-        e.g. install events with source "about:addons" may have "install-from-file" or "url" as method),
-        one of "amWebAPI", "drag-and-drop", "installTrigger", "install-from-file", "link",
-        "management-webext-api", "sideload", "onboarding", "rtamo", "synthetic-install", "url", "product-updates".
-        e.g. install events with source "about:addons" may have "install-from-file" or "drag-and-drop" as method),
-        one of "amWebAPI", "drag-and-drop", "installTrigger", "install-from-file", "link", "management-webext-api",
-        "sideload", "synthetic-install", "url", "product-updates", "manager".
-      num_strings: The number of permission description strings in the extension permission doorhanger
-      updated_from: Determine if an update has been requested by the user or the application ("app" / "user")
-      install_origins: This flag indicates whether install_origins is defined in the addon manifest. ("1" / "0")
-      step: >
-        The current step in the install or update flow:
-          - started, postponed, cancelled, failed, permissions_prompt, completed
-          - site_warning, site_blocked, install_disabled_warning
-          - download_started, download_completed, download_failed
-    notification_emails: ["addons-dev-internal@mozilla.com"]
-    expiry_version: "161"
-    products:
-      - "firefox"
-      - "fennec"
-      - "thunderbird"
-    record_in_processes: ["main"]
-    bug_numbers: [1433335, 1515697, 1523641, 1549770, 1590736, 1630596, 1672570, 1714251, 1749878, 1781974, 1817100, 1861295, 1912166, 1958151, 1994595, 2041166]
-    release_channel_collection: opt-out
-  install_stats:
-    description: >
-      These events are recorded at the end of the install flow, but only when
-      the source that originally triggered the add-on installation is "amo",
-      "rtamo" or "disco". The value of an event is the SHA256 hash of the
-      addon_id.
-    objects:
-      - "extension"
-      - "theme"
-      - "locale"
-      - "dictionary"
-      - "sitepermission"
-      - "siteperm_deprecated"
-      - "other"
-      - "unknown"
-    extra_keys:
-      addon_id: >
-        A string which identifies the add-on. This value might be trimmed.
-      taar_based: >
-        This extra key is only set for install flows related to the discovery
-        addon. When available it is going to be a string set to "1" for
-        TAAR based recommendations, "0" for manually curated and unset if
-        not relevant for the particular install flow.
-      utm_campaign: >
-        The specific product promotion or strategic campaign that drives
-        traffic to the install page.
-      utm_content: >
-        The specific item that a person clicks on to access the install page
-        (such as an A/B test, a website banner, or a specific ad).
-      utm_medium: The channel used to share the install page.
-      utm_source: >
-        The name of the product, domain of the website that drives traffic to
-        the install page.
-    notification_emails: ["addons-dev-internal@mozilla.com"]
-    expiry_version: never
-    products:
-      - "firefox"
-    record_in_processes: ["main"]
-    bug_numbers: [1653020, 1699225]
-    release_channel_collection: opt-out
-  manage:
-    description: >
-      This events are recorded when an installed add-ons is being disable/enabled/uninstalled,
-      the value of the event is the addon_id (which also allow to correlate multiple events
-      related to each other).
-    objects:
-      - "extension"
-      - "theme"
-      - "locale"
-      - "dictionary"
-      - "sitepermission"
-      - "siteperm_deprecated"
-      - "other"
-      - "unknown"
-    methods: ["disable", "enable", "sideload_prompt", "uninstall"]
-    extra_keys:
-      source: >
-        The source from which the addon has been installed (See extra_keys.source description from
-        addonsManager.install telemetry event definition).
-      method: >
-        The method used by the source to install the add-on (included when the source can use more than one,
-        e.g. install events with source "about:addons" may have "install-from-file" or "url" as method).
-      num_strings: The number of permission description strings in the extension permission doorhanger
-      blocklist_state: >
-        The add-on blocklistState (0 not-blocked, 1 soft-blocked, 2
-        hard-blocked) at the time the manage event was being collected.
-    notification_emails: ["addons-dev-internal@mozilla.com"]
-    expiry_version: "161"
-    products:
-      - "firefox"
-      - "fennec"
-      - "thunderbird"
-    record_in_processes: ["main"]
-    bug_numbers: [1433335, 1515697, 1523641, 1549770, 1590736, 1630596, 1672570, 1714251, 1749878, 1781974, 1817100, 1861295, 1912166, 1917859, 1958149, 1994595, 2041166]
-    release_channel_collection: opt-out
-addonsSearchDetection:
-  etld_change:
-    description: |
-      Recorded when a request for a search query is redirected to another
-      domain. This can be via the webRequest API, or through other means.
-    objects: ["webrequest", "other"]
-    methods: ["etld_change"]
-    extra_keys:
-      addonId: The id of the addon, if available.
-      addonVersion: The version of the addon.
-      from: The original domain (eTLD+1) of the request that matched a search endpoint.
-      to: The domain (eTLD+1) of the final redirect target.
-    notification_emails: ["addons-dev-internal@mozilla.com", "tlong@mozilla.com"]
-    expiry_version: "never"
-    products:
-      - "firefox"
-    record_in_processes: ["main"]
-    bug_numbers: [1894526]
-    release_channel_collection: opt-out
 
 downloads:
   added:
@@ -1529,8 +1290,6 @@ security.ui.protectionspopup:
       "settings",
       "full_report",
       "milestone_message",
-      "cookieb_toggle_on",
-      "cookieb_toggle_off",
       "protectionspopup_cfr",
     ]
     extra_keys:
@@ -1627,127 +1386,6 @@ intl.ui.browserLanguage:
       - 1911321
       - 1928262
       - 1999880
-
-security:
-  prefUsage:
-    objects: ["contentProcess"]
-    bug_numbers:
-      - 1782544
-      - 1708798
-    description: >
-      We block certain preferences from being sent to the content process because they contain sensitive
-      user data. Some preferences are blocked by name, others by heuristic. If one of the preferences so
-      blocked is accidently accessed we want to know about it so we can allowlist it or refactor the access.
-    notification_emails:
-      - tom@mozilla.com
-    release_channel_collection: opt-out
-    products:
-      - firefox
-    expiry_version: "never"
-    record_in_processes:
-      - all_children
-  fissionPrincipals:
-    objects: ["contentParent"]
-    bug_numbers:
-      - 1687891
-    description: >
-      When running with Fission, we received an unexpected principal from the content process.
-      Expected values for this telemetry event are the method names in ContentParent that
-      received the unexpected principal.
-    notification_emails:
-      - tom@mozilla.com
-      - ckerschb@mozilla.com
-    release_channel_collection: opt-out
-    products:
-      - firefox
-    expiry_version: "never"
-    record_in_processes:
-      - main
-    extra_keys:
-      principalType: >
-        The type of principal that was received. Expected values for this field are
-          NullPtr
-          SystemPrincipal
-          ExpandedPrincipal
-          ContentPrincipal
-          Unknown
-      scheme: If the principal is a ContentPrincipal, we also collect the scheme
-  evalUsage:
-    objects: ["systemContext", "parentProcess"]
-    bug_numbers:
-      - 1567623
-    description: >
-      eval() (or an eval()-like method) was called while running in the System Principal
-      context or the Parent Process.
-      Expected values are:
-        chromeuri - chrome:// file
-        resourceuri - resource:// file
-        datauri - a data URI
-        bloburi - a blob URI
-        abouturi - an about URI
-        singlestring - A single file or string with no slashes
-        mozillaextension - An extension claiming to be from *mozilla.org (Deprecated)
-        otherextension - Another extension not from Mozilla (Deprecated)
-        mozillaextension_file - An extension claiming to be from *mozilla.org, loaded from a file://
-        otherextension_file - Another extension not from Mozilla, loaded from a file://
-        extension_uri - A URI with the moz-extension:// scheme
-        suspectedUserChromeJS - A filepath ending in .uc.js
-        sanitizedWindowsPath - A filepath, on Windows, sanitized by WinUtils::PreparePathForTelemetry
-                               which is a bare filename or a subpath of %ProgramFiles%, %SystemRoot%,
-                               or %TEMP%
-        sanitizedWindowsURL - A partial URL, on Windows, consisting of either file://../ followed by
-                              the value prepared as for sanitizedWindowsPath, or the bare scheme of
-                              the original url
-        other - Unknown
-        other-on-worker - We cannot do a regex; it is not a chrome, resource, data, or blob uri, but
-                          could be any other.
-        regexfailure - Our Regex Matching code threw an error
-      The fileinfo key may contain additional information about the file that caused the eval()
-      depending on the above value. Resource, Chrome, About, and SingleString will contain the full value.
-      (About URIs will remove any querystring values.)
-      Extensions-from-file will contain the full value; however .xpi! will be shortened to !,
-      shield.mozilla.org! to s! and mozilla.org! to m!.  Data, Blob, UserChromeJS, Other, and
-      Regexfailure should have no value.
-    notification_emails:
-      - tom@mozilla.com
-      - ckerschb@mozilla.com
-    release_channel_collection: opt-out
-    products:
-      - firefox
-    expiry_version: "never"
-    record_in_processes:
-      - all
-    extra_keys:
-      fileinfo: Information about the file that triggered eval
-  unexpectedload:
-    objects: ["systemprincipal"]
-    bug_numbers:
-      - 1644671
-    description: >
-      Long term want to block all loads from the system principal that cause us to parse non-trivial data.
-      We don't look to break existing functionality and will allow exceptions, for this we are collecting
-      information about unexpected requests triggered by the system principal
-      Our measurement *excludes* acceptable requests. Those are:
-      - annotated using the 'AllowedDeprecatedSystemRequests' loadinfo flag
-      - using a nsContentPolicyType of FETCH, XMLHTTPREQUEST, WEBSOCKET, SAVEAS_DOWNLOAD or IMAGE
-      - with a requested URI object has the flag URI_IS_UI_RESOURCE
-      - if the URL scheme is 'view-source'
-      - if the URL scheme is 'file' and the Content-Type is STYLESHEET or OTHER
-      - if the scheme is 'jar', 'about' or 'moz-extension'
-    notification_emails:
-      - fbraun@mozilla.com
-      - ckerschb@mozilla.com
-    release_channel_collection: opt-out
-    products:
-      - firefox
-    expiry_version: "never"
-    record_in_processes:
-      - all
-    extra_keys:
-      contenttype: Information about the content-type we expect to receive
-      remotetype: Information about the remoteType in which we triggered the load
-      filedetails: Information about the file that triggered the load
-      redirects: Comma-separated string listing schemes for URLs that we redirected from
 
 launch_on_login:
   last_profile_disable:
@@ -2019,49 +1657,6 @@ avif:
     notification_emails:
       - media-alerts@mozilla.com
 
-mfcdm:
-  eme_playback:
-    objects: ["gecko"]
-    bug_numbers: [1873394, 1902169, 1989168, 2026435]
-    description:
-      Record the information about the EME playback when using the media engine.
-      The value of this event is the key system name.
-    products:
-      - firefox
-    record_in_processes: ["all"]
-    release_channel_collection: opt-out
-    expiry_version: "158"
-    notification_emails:
-      - media-alerts@mozilla.com
-    extra_keys:
-      key_system: The key system used for the EME playback
-      video_codec: The video codec used for playback
-      resolution: The video resolution used for playback
-      played_time: The amount of time the EME content has been played (in seconds)
-      rendered_frames: The amount of video frames has been rendered
-      dropped_frames: The amount of video frames don't get rendered but dropped
-  error:
-    objects: ["gecko"]
-    bug_numbers: [1873394, 1902169, 1989168, 2026435]
-    description:
-      Record the error or crash happened while using the media engine playback.
-      The value of this event is the name of error.
-    products:
-      - firefox
-    record_in_processes: ["all"]
-    release_channel_collection: opt-out
-    expiry_version: "158"
-    notification_emails:
-      - media-alerts@mozilla.com
-    extra_keys:
-      error_name: The name of the error
-      current_state: The state of the external state machine was being used when the error or crash happened
-      video_codec: The video codec was being used when the error or crash happened
-      audio_codec: The audio codec was being used when the error or crash happened
-      resolution: The video resolution was being used when the error or crash happened
-      key_system: The key system was being used when the error or crash happened
-      platform_error: The platform specific error code, eg. HResult on Windows
-
 installation:
   first_seen:
     description: >
@@ -2315,6 +1910,24 @@ profiles:
       - "nbaumgardner@mozilla.com"
     bug_numbers:
       - 1927608
+    expiry_version: never
+    products:
+      - "firefox"
+  error:
+    objects: ["avatar"]
+    release_channel_collection: opt-out
+    record_in_processes:
+      - main
+    description: >
+      Recorded when the profile system attempts to load a custom avatar
+      image, but the file is not found on disk. See Glean probe
+      definition for details.
+    notification_emails:
+      - "dtownsend@mozilla.com"
+      - "jhirsch@mozilla.com"
+      - "nbaumgardner@mozilla.com"
+    bug_numbers:
+      - 2028725
     expiry_version: never
     products:
       - "firefox"

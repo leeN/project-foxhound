@@ -162,7 +162,7 @@ uniffi_pipeline = "0.31"
 # Shared across multiple application-services consumers.
 rusqlite = "0.37"
 # Shared across multiple glean consumers.
-glean = "=67.3.2"
+glean = "=68.0.1"
 
 # Explicitly specify what our profiles use.  The opt-level setting here is
 # a total fiction; see the setup of MOZ_RUST_DEFAULT_FLAGS for what the
@@ -264,16 +264,20 @@ base64_21 = { package = "base64", path = "build/rust/base64" }
 # Patch wasi 0.11 to 0.14
 wasi_0_11 = { package = "wasi", path = "build/rust/wasi" }
 
-# Patch itertools 0.13 to 0.14
-itertools = { path = "build/rust/itertools" }
+# Patch itertools 0.13 to 0.15
+itertools_0_13 = { package = "itertools", path = "build/rust/itertools-0.13" }
+
+# Patch itertools 0.14 to 0.15
+itertools_0_14 = { package = "itertools", path = "build/rust/itertools" }
 
 # tokio 0.29.0 includes an experimental "tracing" feature which requires
 # backtrace ^0.3.58 and the `tokio_unstable` flag. We don't use it, and nothing
 # else we do use requires backtrace, so dummy it out for now.
 backtrace = { path = "build/rust/backtrace" }
 
-# Locally patch bindgen to a yet-unreleased version.
-bindgen_0_72 = { package = "bindgen", git = "https://github.com/rust-lang/rust-bindgen", rev = "9366e0af8da529c958b4cd4fcbe492d951c86f5c" }
+# Locally patch bindgen to a yet-unreleased version + a patch that was recently
+# merged upstream.
+bindgen_0_72 = { package = "bindgen", git = "https://github.com/glandium/rust-bindgen", rev = "5274da5a06411accb266c10819b989ac25a81b7d" }
 
 # Patch bindgen 0.69 to 0.72
 bindgen = { path = "build/rust/bindgen" }
@@ -392,6 +396,7 @@ objc = { git = "https://github.com/glandium/rust-objc", rev = "4de89f5aa9851ceca
 allocator-api2 = { git = "https://github.com/glandium/allocator-api2", rev = "ad5f3d56a5a4519eff52af4ff85293431466ef5c" }
 
 # application-services overrides to make updating them all simpler.
+ads-client = { path = "third_party/application-services/components/ads-client" }
 context_id = { path = "third_party/application-services/components/context_id" }
 error-support = { path = "third_party/application-services/components/support/error" }
 filter_adult = { path = "third_party/application-services/components/filter_adult" }
@@ -406,13 +411,27 @@ tracing-support = { path = "third_party/application-services/components/support/
 viaduct = { path = "third_party/application-services/components/viaduct" }
 webext-storage = { path = "third_party/application-services/components/webext-storage" }
 logins = { path = "third_party/application-services/components/logins" }
+autofill = { path = "third_party/application-services/components/autofill" }
 init_rust_components = { path = "third_party/application-services/components/init_rust_components" }
 breach-alerts = { path = "third_party/application-services/components/breach-alerts" }
 # temporary ohttp override enabling app-services build-related hacks while we wait for a new version.
-ohttp = { git = "https://github.com/martinthomson/ohttp", revision = "324f876e79394c9b815dcacda3fd4f48f105fdf2" }
+ohttp = { git = "https://github.com/martinthomson/ohttp", rev = "600931b5a1e947776cbaad931ed78f1e89005352" }
 
 # Patched version of zip 2.4.2 to allow for reading omnijars.
 zip = { path = "third_party/rust/zip" }
 
+# Unpublished change
+cssparser = { git = "https://github.com/servo/rust-cssparser", rev = "eff8704e994dc54e5df2a936b78b51828ee21464" }
+
 # Patch libcrux-traits to avoid unnecessary unused dependencies and conflicts.
 libcrux-traits = { path = "build/rust/libcrux-traits" }
+
+# Redirect jxl_simd to the in-tree vendored copy so we can carry a patch that
+# works around a rust/LLVM issue on macOS/x86_64 that makes jxl-rs decode ~3x
+# slower on PGO builds. See bug 2043090.
+jxl_simd = { path = "third_party/rust/jxl_simd" }
+
+# gleam 0.15.1 + https://github.com/servo/gleam/pull/235
+gleam = { git = "https://github.com/jamienicol/gleam", rev = "68ca4e5cc31135b843af07ff213a94b9ddce64cf" }
+# gl_generator 0.14.0 + https://github.com/rust-windowing/gl-rs/pull/566
+gl_generator = { git = "https://github.com/jamienicol/gl-rs", rev = "71c792dbfe0ec5caeb242fc90937e19098386342" }

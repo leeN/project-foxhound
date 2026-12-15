@@ -544,6 +544,14 @@ class MOZ_NON_MEMMOVABLE BarrieredBase {
  public:
   using ElementType = T;
 
+  // Getter used for tracing: no barriers and atomic when concurrent marking is
+  // used.
+#ifdef JS_GC_CONCURRENT_MARKING
+  T getForTracing() const { return unbarrieredAtomicGet(); }
+#else
+  T getForTracing() const { return unbarrieredGet(); }
+#endif
+
   // Note: this is public because C++ cannot friend to a specific template
   // instantiation. Friending to the generic template leads to a number of
   // unintended consequences, including template resolution ambiguity and a
@@ -899,9 +907,27 @@ class GCStructPtr : public BarrieredBase<T> {
     this->unbarrieredSet(v);
   }
 
+#ifdef JS_GC_CONCURRENT_MARKING
+  void unbarrieredSet(T ptr) { this->unbarrieredAtomicSet(ptr); }
+#else
+  using BarrieredBase<T>::unbarrieredSet;
+#endif
+
   T get() const { return this->unbarrieredGet(); }
   operator T() const { return get(); }
   T operator->() const { return get(); }
+
+#if JS_BITS_PER_WORD == 64
+  T atomicGet() const { return this->unbarrieredAtomicGet(); }
+#endif
+
+  // Getter used for tracing: no barriers and atomic when concurrent marking is
+  // used.
+#ifdef JS_GC_CONCURRENT_MARKING
+  T getForTracing() const { return atomicGet(); }
+#else
+  T getForTracing() const { return get(); }
+#endif
 
  protected:
   bool isTraceable() const { return uintptr_t(get()) > MaxTaggedPointer; }
@@ -954,6 +980,10 @@ class GCBuffer : public BarrieredBase<T> {
   operator T() const { return get(); }
   T operator->() const { return get(); }
 
+#if JS_BITS_PER_WORD == 64
+  T atomicGet() const { return this->unbarrieredAtomicGet(); }
+#endif
+
  protected:
   bool isTraceable() const { return uintptr_t(get()) > MaxTaggedPointer; }
 
@@ -997,9 +1027,14 @@ class HeapSlot : public BarrieredBase<Value>,
  public:
   enum Kind { Slot = 0, Element = 1 };
 
+  template <bool MayBeGCThing = true>
   void init(NativeObject* owner, Kind kind, uint32_t slot, const Value& v) {
+    MOZ_ASSERT_IF(!MayBeGCThing, !v.isGCThing());
+
     this->unbarrieredSet(v);
-    post(owner, kind, slot, v);
+    if constexpr (MayBeGCThing) {
+      post(owner, kind, slot, v);
+    }
   }
 
   // Initialization (so no pre-barrier) but where the barriers will be applied
@@ -1015,6 +1050,14 @@ class HeapSlot : public BarrieredBase<Value>,
 
 #if JS_BITS_PER_WORD == 64
   using Base::unbarrieredAtomicGet;
+#endif
+
+  // Getter used for tracing: no barriers and atomic when concurrent marking is
+  // used.
+#ifdef JS_GC_CONCURRENT_MARKING
+  Value getForTracing() const { return unbarrieredAtomicGet(); }
+#else
+  Value getForTracing() const { return unbarrieredGet(); }
 #endif
 
   // Use this if you want to change the value without invoking barriers.
@@ -1046,12 +1089,20 @@ class HeapSlot : public BarrieredBase<Value>,
                                              const Value& target) const;
 #endif
 
+  template <bool MayBeGCThing = true>
   MOZ_ALWAYS_INLINE void set(NativeObject* owner, Kind kind, uint32_t slot,
                              const Value& v) {
     MOZ_ASSERT(preconditionForSet(owner, kind, slot));
-    pre();
+    MOZ_ASSERT_IF(!MayBeGCThing, !this->unbarrieredGet().isGCThing());
+    MOZ_ASSERT_IF(!MayBeGCThing, !v.isGCThing());
+
+    if constexpr (MayBeGCThing) {
+      pre();
+    }
     this->unbarrieredSet(v);
-    post(owner, kind, slot, v);
+    if constexpr (MayBeGCThing) {
+      post(owner, kind, slot, v);
+    }
   }
 
  private:

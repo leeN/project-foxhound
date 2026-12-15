@@ -16,6 +16,11 @@ const { CustomizableUITestUtils } = ChromeUtils.importESModule(
 );
 let gCUITestUtils = new CustomizableUITestUtils(window);
 
+const FirefoxViewTestUtils = ChromeUtils.importESModule(
+  "resource://testing-common/FirefoxViewTestUtils.sys.mjs"
+);
+FirefoxViewTestUtils.init(this);
+
 const PERMISSIONS_PAGE =
   "https://example.com/browser/browser/base/content/test/permissions/permissions.html";
 const afterUrlBarButton = "fxa-toolbar-menu-button";
@@ -137,7 +142,7 @@ add_setup(async function () {
   // Add bookmarks.
   let bookmarks = new Array(BOOKMARKS_COUNT);
   for (let i = 0; i < BOOKMARKS_COUNT; ++i) {
-    // eslint-disable-next-line @microsoft/sdl/no-insecure-url
+    // eslint-disable-next-line sdl/no-insecure-url
     bookmarks[i] = { url: `http://test.places.${i}y/` };
   }
   await PlacesUtils.bookmarks.insertTree({
@@ -708,6 +713,8 @@ add_task(async function testFirefoxViewButtonNavigation() {
   await BrowserTestUtils.withNewTab(
     PERMISSIONS_PAGE,
     async function (aBrowser) {
+      FirefoxViewTestUtils.enableFirefoxViewButton(window);
+
       await SpecialPowers.spawn(aBrowser, [], async () => {
         content.document.querySelector("#camera").focus();
       });

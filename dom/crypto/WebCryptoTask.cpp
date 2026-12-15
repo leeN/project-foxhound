@@ -24,7 +24,7 @@
 // This (or SGN_EncodeDigestInfo) would ideally be exported
 // by NSS and until that happens we have to keep our own copy.
 MOZ_GLOBINIT const SEC_ASN1Template SGN_DigestInfoTemplate[] = {
-    {SEC_ASN1_SEQUENCE, 0, NULL, sizeof(SGNDigestInfo)},
+    {SEC_ASN1_SEQUENCE, 0, nullptr, sizeof(SGNDigestInfo)},
     {SEC_ASN1_INLINE, offsetof(SGNDigestInfo, digestAlgorithm),
      SEC_ASN1_GET(SECOID_AlgorithmIDTemplate)},
     {SEC_ASN1_OCTET_STRING, offsetof(SGNDigestInfo, digest)},
@@ -2219,7 +2219,7 @@ class ExportKeyTask : public WebCryptoTask {
 
         nsresult rv = CryptoKey::PublicKeyToJwk(mPublicKey.get(), mJwk);
         if (NS_FAILED(rv)) {
-          return NS_ERROR_DOM_OPERATION_ERR;
+          return rv;
         }
       } else if (mKeyType == CryptoKey::PRIVATE) {
         if (!mPrivateKey) {
@@ -2228,7 +2228,7 @@ class ExportKeyTask : public WebCryptoTask {
 
         nsresult rv = CryptoKey::PrivateKeyToJwk(mPrivateKey.get(), mJwk);
         if (NS_FAILED(rv)) {
-          return NS_ERROR_DOM_OPERATION_ERR;
+          return rv;
         }
       }
 

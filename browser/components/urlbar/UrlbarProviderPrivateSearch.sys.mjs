@@ -9,7 +9,6 @@
 import {
   SkippableTimer,
   UrlbarProvider,
-  UrlbarUtils,
 } from "moz-src:///browser/components/urlbar/UrlbarUtils.sys.mjs";
 
 const lazy = {};
@@ -31,10 +30,10 @@ export class UrlbarProviderPrivateSearch extends UrlbarProvider {
   }
 
   /**
-   * @returns {Values<typeof UrlbarUtils.PROVIDER_TYPE>}
+   * @returns {Values<typeof lazy.UrlbarShared.PROVIDER_TYPE>}
    */
   get type() {
-    return UrlbarUtils.PROVIDER_TYPE.PROFILE;
+    return lazy.UrlbarShared.PROVIDER_TYPE.PROFILE;
   }
 
   /**
@@ -103,8 +102,8 @@ export class UrlbarProviderPrivateSearch extends UrlbarProvider {
     }
 
     let result = new lazy.UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.SEARCH,
-      source: UrlbarUtils.RESULT_SOURCE.SEARCH,
+      type: lazy.UrlbarShared.RESULT_TYPE.SEARCH,
+      source: lazy.UrlbarShared.RESULT_SOURCE.SEARCH,
       suggestedIndex: 1,
       payload: {
         engine: engine.name,
@@ -115,7 +114,7 @@ export class UrlbarProviderPrivateSearch extends UrlbarProvider {
         isPrivateEngine,
       },
       highlights: {
-        engine: UrlbarUtils.HIGHLIGHT.TYPED,
+        engine: lazy.UrlbarShared.HIGHLIGHT.TYPED,
       },
     });
     addCallback(this, result);

@@ -50,6 +50,23 @@ const TOP_SITES_USER_VALUE_TEMP_PREF =
   "activationWindow.temp.topSitesUserValue";
 const TOP_STORIES_USER_VALUE_TEMP_PREF =
   "activationWindow.temp.topStoriesUserValue";
+// Browser-wide Nova gate. Lives off the activity-stream branch, so it is read
+// and observed directly here (not via the branch observer) and broadcast to
+// content to gate the theme picker in the customize panel.
+const BROWSER_NOVA_ENABLED_PREF = "browser.nova.enabled";
+
+/**
+ * @backward-compat { version 155 }
+ * The New Tab theme picker depends on the toolkit `theme-picker` custom element,
+ * its JSWindowActor pair (bug 2050531), and `toolkit/global/theme-picker.ftl` —
+ * all of which only exist in Firefox 155+. When newtab train-hops onto an older
+ * host these are absent (the element never upgrades, the actor is unregistered,
+ * and the ftl resource fails to load), so gate the whole feature off there.
+ * Remove this guard once 155 reaches Release.
+ */
+function isThemePickerHostSupported() {
+  return Services.vc.compare(AppConstants.MOZ_APP_VERSION, "155.0a1") >= 0;
+}
 const PREF_DEFAULTS = [
   { type: "bool", key: "logowordmark.alwaysVisible", defaultValue: false },
   { type: "bool", key: "feeds.section.topstories", defaultValue: false },
@@ -89,6 +106,8 @@ export class PrefsFeed {
   constructor(prefMap) {
     this._prefMap = prefMap;
     this._prefs = new Prefs();
+    // Buffers broadcast prefs during a SET_MULTIPLE_PREFS transaction; null otherwise.
+    this._prefsTransaction = null;
     this.onExperimentUpdated = this.onExperimentUpdated.bind(this);
     this.onTrainhopExperimentUpdated =
       this.onTrainhopExperimentUpdated.bind(this);
@@ -130,12 +149,22 @@ export class PrefsFeed {
         }
       }
 
-      this.store.dispatch(
-        ac[action]({
-          type: at.PREF_CHANGED,
-          data: { name, value },
-        })
-      );
+      // Buffer broadcast prefs into one MULTIPLE_PREFS_CHANGED for content, but still
+      // emit a main-only PREF_CHANGED so feeds (e.g. WeatherFeed) react per pref.
+      // skipBroadcast prefs keep their individual routing.
+      if (this._prefsTransaction && action === "BroadcastToContent") {
+        this._prefsTransaction[name] = value;
+        this.store.dispatch(
+          ac.OnlyToMain({ type: at.PREF_CHANGED, data: { name, value } })
+        );
+      } else {
+        this.store.dispatch(
+          ac[action]({
+            type: at.PREF_CHANGED,
+            data: { name, value },
+          })
+        );
+      }
     }
 
     if (isUserChange && this.inActivationWindowState) {
@@ -306,6 +335,25 @@ export class PrefsFeed {
         if (typeof value === "boolean") {
           defaultBranch.setBoolPref(widget.enabledPref, value);
         }
+      }
+    }
+
+    // A widget with a dedicated trainhop namespace ships its whole config in one
+    // object (trainhopConfig.<namespace>). Its `enabled` overrides the default
+    // value of the widget's user-facing enabled pref on the default branch (an
+    // explicit user toggle still wins), the same effect widgetsSettings.*Enabled
+    // has but isolated to this widget's payload. Revealing the widget is a
+    // separate concern handled by the `visible` field in isWidgetAddable; the
+    // remaining fields are read directly from trainhopConfig by their consumers.
+    // Adding another widget only takes a trainhopNamespace on its registry entry.
+    for (const widget of WIDGET_REGISTRY) {
+      const enabled = widget.trainhopNamespace
+        ? valueObj[widget.trainhopNamespace]?.enabled
+        : undefined;
+      if (typeof enabled === "boolean") {
+        Services.prefs
+          .getDefaultBranch(this._prefs._branchStr)
+          .setBoolPref(widget.enabledPref, enabled);
       }
     }
 
@@ -539,6 +587,13 @@ export class PrefsFeed {
       "browser.topsites.useRemoteSetting"
     );
 
+    // Read the browser-wide Nova gate and observe it so later changes are
+    // broadcast to content (see observe()).
+    values.browserNovaEnabled =
+      isThemePickerHostSupported() &&
+      Services.prefs.getBoolPref(BROWSER_NOVA_ENABLED_PREF, false);
+    Services.prefs.addObserver(BROWSER_NOVA_ENABLED_PREF, this);
+
     // Add experiment values and default values
     values.featureConfig = lazy.NimbusFeatures.newtab.getAllVariables() || {};
     values.pocketConfig =
@@ -557,6 +612,10 @@ export class PrefsFeed {
     values.widgetsConfig =
       lazy.NimbusFeatures.newtabWidgets.getAllVariables() || {};
     values.trainhopConfig = this._getTrainhopConfig();
+    values.trainhopVersion =
+      globalThis.WebExtensionPolicy?.getByID("newtab@mozilla.org")?.version ??
+      null;
+    values.nimbusDebug = Services.prefs.getBoolPref("nimbus.debug", false);
     values.adsBackendConfig = this._getAdsBackendFeatures();
     for (const { type, key, defaultValue } of PREF_DEFAULTS) {
       if (type === "bool") {
@@ -604,6 +663,7 @@ export class PrefsFeed {
     if (this.geo === "") {
       Services.obs.removeObserver(this, lazy.Region.REGION_TOPIC);
     }
+    Services.prefs.removeObserver(BROWSER_NOVA_ENABLED_PREF, this);
   }
 
   /**
@@ -866,7 +926,7 @@ export class PrefsFeed {
     lazy.logConsole.log("Activation window exit complete");
   }
 
-  observe(subject, topic) {
+  observe(subject, topic, data) {
     switch (topic) {
       case lazy.Region.REGION_TOPIC:
         this.store.dispatch(
@@ -875,6 +935,21 @@ export class PrefsFeed {
             data: { name: "region", value: lazy.Region.home },
           })
         );
+        break;
+      case "nsPref:changed":
+        if (data === BROWSER_NOVA_ENABLED_PREF) {
+          this.store.dispatch(
+            ac.BroadcastToContent({
+              type: at.PREF_CHANGED,
+              data: {
+                name: "browserNovaEnabled",
+                value:
+                  isThemePickerHostSupported() &&
+                  Services.prefs.getBoolPref(BROWSER_NOVA_ENABLED_PREF, false),
+              },
+            })
+          );
+        }
         break;
     }
   }
@@ -893,6 +968,29 @@ export class PrefsFeed {
       case at.SET_PREF:
         this._prefs.set(action.data.name, action.data.value);
         break;
+      case at.SET_MULTIPLE_PREFS: {
+        // Set all prefs in a transaction, then flush one combined MULTIPLE_PREFS_CHANGED.
+        this._prefsTransaction = {};
+        try {
+          for (const [name, value] of Object.entries(
+            action.data.values ?? {}
+          )) {
+            this._prefs.set(name, value);
+          }
+        } finally {
+          const values = this._prefsTransaction;
+          this._prefsTransaction = null;
+          if (Object.keys(values).length) {
+            this.store.dispatch(
+              ac.BroadcastToContent({
+                type: at.MULTIPLE_PREFS_CHANGED,
+                data: { values },
+              })
+            );
+          }
+        }
+        break;
+      }
       case at.NEW_TAB_STATE_REQUEST: {
         this.checkForActivationWindow();
         break;

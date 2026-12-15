@@ -3,11 +3,13 @@
 # Mandatory fields for each entry are:
 # - description: A string describing the annotation
 # - type: the annotation type, currently `string`, `boolean`, `u32`, `u64`,
-#   `usize`, or `object`. `boolean` values are stringified to `1` for true and
-#   `0` for false. `object` types are a JSON object (not serialized), and may
-#   only be used for client-scoped annotations. They are only used internally
-#   by the crash reporting machinery; these values can't be accessed by the
-#   C++/JS APIs.
+#   `usize`, or `object`. `string` values that contain the empty string will
+#   not be stored in the crash report, no matter if the annotation was
+#   registered, only non-empty value will result in an entry. `boolean` values
+#   are stringified to `1` for true and `0` for false. `object` types are a
+#   JSON object (not serialized), and may only be used for client-scoped
+#   annotations. They are only used internally by the crash reporting
+#   machinery; these values can't be accessed by the C++/JS APIs.
 #
 # Additionally an entry can have the following optional fields:
 # - altname: A string that will be used when writing out the annotation to the
@@ -381,6 +383,15 @@ CrashType:
   type: string
   scope: ping
 
+CrashSignatureOverrideForTesting:
+  description: >
+    Holds a fixed crash signature that overrides the one test automation would
+    otherwise derive from the crashing stack. When present, test automation
+    reports the crash under this signature. This only affects test automation;
+    production crash reporting (e.g. Socorro) ignores it.
+  type: string
+  scope: report
+
 ContentSandboxCapabilities:
   description: >
     List of capabilities of the content process sandbox.
@@ -647,6 +658,22 @@ InstallTime:
   description: >
     The time when Firefox was installed expressed as seconds since the Epoch
   type: u64
+  scope: ping
+  glean:
+    type: timespan
+    time_unit: second
+    custom_convert: duration_seconds
+  bugs:
+    - 2049748
+
+IntentionalCrashForTesting:
+  description: >
+    Set by test automation when it deliberately crashes a process and expects
+    that crash to happen. When present, mozcrash does not treat the crash as a
+    test failure. This must only ever be set under test-specific configuration;
+    production crashes must never carry it, otherwise real failures would be
+    silently ignored.
+  type: boolean
   scope: report
 
 ipc_channel_error:
@@ -1465,6 +1492,12 @@ UnknownNetAddrSocketFamily:
   description: >
     An unknown network address family was requested to Necko. The value is the
     requested family number.
+  type: u32
+  scope: report
+
+UniFFILeakedCallbackId:
+  description: >
+    ID of the leaked callbacks when we force crash in `UniFFI.sys.mjs`
   type: u32
   scope: report
 

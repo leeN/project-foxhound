@@ -31,6 +31,7 @@ let JSPROCESSACTORS = {
         "recording-window-ended",
       ],
     },
+    safeForUntrustedWebProcess: true,
   },
 
   MozCachedOHTTP: {
@@ -68,6 +69,7 @@ let JSPROCESSACTORS = {
         }
       });
     },
+    safeForUntrustedWebProcess: true,
   },
 };
 
@@ -189,6 +191,7 @@ let JSWINDOWACTORS = {
       },
     },
     messageManagerGroups: ["browsers"],
+    safeForUntrustedWebProcess: true,
   },
 
   AboutTabCrashed: {
@@ -245,6 +248,7 @@ let JSWINDOWACTORS = {
         "AIChatContent:RequestAssets": { wantUntrusted: true },
         "AIChatContent:HistoryGridRender": { wantUntrusted: true },
         "AIChatContent:HistoryGridItemClick": { wantUntrusted: true },
+        "AIChatContent:ClientError": { wantUntrusted: true },
       },
     },
     allFrames: true,
@@ -265,6 +269,34 @@ let JSWINDOWACTORS = {
     matches: ["chrome://browser/content/aiwindow/aiWindow.html"],
     includeChrome: true,
     allFrames: true,
+    enablePreference: "browser.smartwindow.enabled",
+    remoteTypes: ["parent"],
+  },
+
+  SmartWindowTasks: {
+    parent: {
+      esModuleURI:
+        "moz-src:///browser/components/aiwindow/ui/actors/SmartWindowTasksParent.sys.mjs",
+    },
+    child: {
+      esModuleURI:
+        "moz-src:///browser/components/aiwindow/ui/actors/SmartWindowTasksChild.sys.mjs",
+      events: {
+        "SmartWindowTasks:RequestListMonitors": { wantUntrusted: true },
+        "SmartWindowTasks:RequestCreateMonitor": { wantUntrusted: true },
+        "SmartWindowTasks:RequestDeleteMonitor": { wantUntrusted: true },
+        "SmartWindowTasks:RequestUpdateMonitor": { wantUntrusted: true },
+        "SmartWindowTasks:RequestRunMonitor": { wantUntrusted: true },
+        "SmartWindowTasks:RequestPauseMonitor": { wantUntrusted: true },
+        "SmartWindowTasks:RequestConstants": { wantUntrusted: true },
+      },
+    },
+    allFrames: true,
+    // TODO: Remove chrome:// URL and "parent" remoteType before landing
+    // These are only for development while about:smartwindowtasks registration lands
+    matches: ["about:smartwindowtasks"],
+    includeChrome: true,
+    remoteTypes: ["privilegedabout"],
     enablePreference: "browser.smartwindow.enabled",
   },
 
@@ -292,6 +324,8 @@ let JSWINDOWACTORS = {
         },
         "BackupUI:ErrorBarDismissed": { wantUntrusted: true },
         "BackupUI:FindBackupsInWellKnownLocations": { wantUntrusted: true },
+        "BackupUI:ProbeDefaultBackupDir": { wantUntrusted: true },
+        "BackupUI:PrepareRestoreDialog": { wantUntrusted: true },
       },
     },
     includeChrome: true,
@@ -320,6 +354,7 @@ let JSWINDOWACTORS = {
     },
     matches: ["about:blocked?*"],
     allFrames: true,
+    safeForUntrustedWebProcess: true,
   },
 
   BrowserTab: {
@@ -328,6 +363,7 @@ let JSWINDOWACTORS = {
     },
 
     messageManagerGroups: ["browsers"],
+    safeForUntrustedWebProcess: true,
   },
 
   CanonicalURL: {
@@ -356,6 +392,7 @@ let JSWINDOWACTORS = {
         );
       }
     },
+    safeForUntrustedWebProcess: true,
   },
 
   ClickHandler: {
@@ -370,6 +407,7 @@ let JSWINDOWACTORS = {
     },
 
     allFrames: true,
+    safeForUntrustedWebProcess: true,
   },
 
   /* Note: this uses the same JSMs as ClickHandler, but because it
@@ -391,6 +429,7 @@ let JSWINDOWACTORS = {
     enablePreference: "middlemouse.contentLoadURL",
 
     allFrames: true,
+    safeForUntrustedWebProcess: true,
   },
 
   ContentSearch: {
@@ -426,6 +465,7 @@ let JSWINDOWACTORS = {
     },
 
     allFrames: true,
+    safeForUntrustedWebProcess: true,
   },
 
   CustomKeys: {
@@ -454,6 +494,7 @@ let JSWINDOWACTORS = {
 
     messageManagerGroups: ["browsers"],
     allFrames: true,
+    safeForUntrustedWebProcess: true,
   },
 
   DOMFullscreen: {
@@ -476,6 +517,7 @@ let JSWINDOWACTORS = {
 
     messageManagerGroups: ["browsers"],
     allFrames: true,
+    safeForUntrustedWebProcess: true,
   },
 
   EncryptedMedia: {
@@ -490,6 +532,7 @@ let JSWINDOWACTORS = {
 
     messageManagerGroups: ["browsers"],
     allFrames: true,
+    safeForUntrustedWebProcess: true,
   },
 
   FormValidation: {
@@ -508,6 +551,7 @@ let JSWINDOWACTORS = {
     },
 
     allFrames: true,
+    safeForUntrustedWebProcess: true,
   },
 
   GenAI: {
@@ -552,6 +596,7 @@ let JSWINDOWACTORS = {
       );
       maybeRegister();
     },
+    safeForUntrustedWebProcess: true,
   },
 
   LightweightTheme: {
@@ -606,6 +651,7 @@ let JSWINDOWACTORS = {
     },
 
     messageManagerGroups: ["browsers"],
+    safeForUntrustedWebProcess: true,
   },
 
   LinkPreview: {
@@ -617,6 +663,7 @@ let JSWINDOWACTORS = {
     },
     includeChrome: true,
     enablePreference: "browser.ml.linkPreview.enabled",
+    safeForUntrustedWebProcess: true,
   },
 
   PageAssist: {
@@ -628,6 +675,7 @@ let JSWINDOWACTORS = {
     },
     includeChrome: true,
     enablePreference: "browser.ml.pageAssist.enabled",
+    safeForUntrustedWebProcess: true,
   },
 
   PageInfo: {
@@ -636,12 +684,14 @@ let JSWINDOWACTORS = {
     },
 
     allFrames: true,
+    safeForUntrustedWebProcess: true,
   },
 
   PageInfoPreview: {
     child: {
       esModuleURI: "resource:///actors/PageInfoPreviewChild.sys.mjs",
     },
+    safeForUntrustedWebProcess: true,
   },
 
   PageStyle: {
@@ -657,6 +707,7 @@ let JSWINDOWACTORS = {
 
     messageManagerGroups: ["browsers"],
     allFrames: true,
+    safeForUntrustedWebProcess: true,
   },
 
   Pdfjs: {
@@ -667,6 +718,7 @@ let JSWINDOWACTORS = {
       esModuleURI: "resource://pdf.js/PdfjsChild.sys.mjs",
     },
     allFrames: true,
+    safeForUntrustedWebProcess: true,
   },
 
   // GMP crash reporting
@@ -682,6 +734,7 @@ let JSWINDOWACTORS = {
     },
 
     allFrames: true,
+    safeForUntrustedWebProcess: true,
   },
 
   PointerLock: {
@@ -698,6 +751,7 @@ let JSWINDOWACTORS = {
 
     messageManagerGroups: ["browsers"],
     allFrames: true,
+    safeForUntrustedWebProcess: true,
   },
 
   Profiles: {
@@ -714,12 +768,36 @@ let JSWINDOWACTORS = {
     remoteTypes: ["privilegedabout"],
   },
 
+  ThemePicker: {
+    parent: {
+      esModuleURI: "resource:///actors/ThemePickerParent.sys.mjs",
+    },
+    child: {
+      esModuleURI: "resource:///actors/ThemePickerChild.sys.mjs",
+      events: {
+        ThemePickerGetInitialState: { wantUntrusted: true },
+        ThemePickerUpdateTheme: { wantUntrusted: true },
+        ThemePickerUpdateAppearance: { wantUntrusted: true },
+        ThemePickerUpdateNativeTheme: { wantUntrusted: true },
+      },
+    },
+    matches: [
+      "about:editprofile",
+      "about:newprofile",
+      "about:newtab",
+      "about:home",
+      "about:welcome",
+    ],
+    remoteTypes: ["privilegedabout"],
+  },
+
   Prompt: {
     parent: {
       esModuleURI: "resource:///actors/PromptParent.sys.mjs",
     },
     includeChrome: true,
     allFrames: true,
+    safeForUntrustedWebProcess: true,
   },
 
   RefreshBlocker: {
@@ -732,6 +810,7 @@ let JSWINDOWACTORS = {
 
     messageManagerGroups: ["browsers"],
     enablePreference: "accessibility.blockautorefresh",
+    safeForUntrustedWebProcess: true,
   },
 
   ScreenshotsComponent: {
@@ -753,6 +832,7 @@ let JSWINDOWACTORS = {
       },
     },
     enablePreference: "screenshots.browser.component.enabled",
+    safeForUntrustedWebProcess: true,
   },
 
   ScreenshotsHelper: {
@@ -766,6 +846,7 @@ let JSWINDOWACTORS = {
     },
     allFrames: true,
     enablePreference: "screenshots.browser.component.enabled",
+    safeForUntrustedWebProcess: true,
   },
 
   SearchSERPTelemetry: {
@@ -784,6 +865,7 @@ let JSWINDOWACTORS = {
       },
     },
     matches: ["https://*/*"],
+    safeForUntrustedWebProcess: true,
   },
 
   ShieldFrame: {
@@ -799,6 +881,55 @@ let JSWINDOWACTORS = {
       },
     },
     matches: ["about:studies*"],
+    safeForUntrustedWebProcess: true,
+  },
+
+  SmartFormFill: {
+    parent: {
+      esModuleURI:
+        "moz-src:///browser/components/aiwindow/ui/actors/SmartFormFillParent.sys.mjs",
+    },
+    child: {
+      esModuleURI:
+        "moz-src:///browser/components/aiwindow/ui/actors/SmartFormFillChild.sys.mjs",
+      events: {
+        DOMContentLoaded: {},
+      },
+    },
+    safeForUntrustedWebProcess: true,
+
+    // SmartFormFill should only work on HTTPS urls
+    matches: ["https://*/*"],
+    messageManagerGroups: ["browsers"],
+
+    onAddActor(register, unregister) {
+      let isRegistered = false;
+
+      const maybeRegister = () => {
+        if (
+          Services.prefs.getBoolPref("browser.smartwindow.enabled") &&
+          Services.prefs.getBoolPref(
+            "browser.smartwindow.smartformfill.enabled",
+            false
+          )
+        ) {
+          if (!isRegistered) {
+            register();
+            isRegistered = true;
+          }
+        } else if (isRegistered) {
+          unregister();
+          isRegistered = false;
+        }
+      };
+
+      Services.prefs.addObserver("browser.smartwindow.enabled", maybeRegister);
+      Services.prefs.addObserver(
+        "browser.smartwindow.smartformfill.enabled",
+        maybeRegister
+      );
+      maybeRegister();
+    },
   },
 
   SpeechDispatcher: {
@@ -813,6 +944,7 @@ let JSWINDOWACTORS = {
 
     messageManagerGroups: ["browsers"],
     allFrames: true,
+    safeForUntrustedWebProcess: true,
   },
 
   ASRouter: {
@@ -843,6 +975,7 @@ let JSWINDOWACTORS = {
     },
 
     allFrames: true,
+    safeForUntrustedWebProcess: true,
   },
 
   UITour: {
@@ -858,6 +991,19 @@ let JSWINDOWACTORS = {
 
     enablePreference: "browser.uitour.enabled",
     messageManagerGroups: ["browsers"],
+    safeForUntrustedWebProcess: true,
+  },
+
+  Urlbar: {
+    parent: {
+      esModuleURI: "resource:///actors/UrlbarParent.sys.mjs",
+    },
+    child: {
+      esModuleURI: "resource:///actors/UrlbarChild.sys.mjs",
+    },
+    includeChrome: true,
+    matches: ["chrome://browser/content/browser.xhtml"],
+    remoteTypes: ["parent"],
   },
 
   WebRTC: {
@@ -869,6 +1015,7 @@ let JSWINDOWACTORS = {
     },
 
     allFrames: true,
+    safeForUntrustedWebProcess: true,
   },
 };
 

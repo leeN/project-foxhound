@@ -65,7 +65,7 @@ add_task(async function open_settings_with_there_is_already_opened_settings() {
   await onFocus;
   Assert.ok(true, "The window that has perference page got focus");
 
-  await BrowserTestUtils.waitForCondition(
+  await TestUtils.waitForCondition(
     () => window.gBrowser.selectedTab == preferencesTab
   );
   Assert.ok(true, "Focus opened settings page");
@@ -103,7 +103,7 @@ add_task(async function disabled_unified_button() {
   );
 
   await UrlbarTestUtils.enterSearchMode(window, {
-    source: UrlbarUtils.RESULT_SOURCE.BOOKMARKS,
+    source: UrlbarShared.RESULT_SOURCE.BOOKMARKS,
   });
 
   Assert.equal(
@@ -256,7 +256,7 @@ add_task(async function detect_searchmode_changes() {
   gURLBar.querySelector(".searchmode-switcher-close").click();
   await UrlbarTestUtils.assertSearchMode(window, null);
 
-  await BrowserTestUtils.waitForCondition(() => {
+  await TestUtils.waitForCondition(() => {
     return (
       gURLBar.querySelector(".searchmode-switcher-title").textContent == ""
     );
@@ -270,25 +270,38 @@ async function setDefaultEngine(name) {
 }
 
 add_task(async function test_icon_new_window() {
-  let newWin = await BrowserTestUtils.openNewBrowserWindow();
-  let expectedIcon = await SearchService.defaultEngine.getIconURL();
+  // The switcher's initial icon needs the engine store populated before it
+  // first renders, which the message path can't do: the store's snapshot
+  // arrives from the parent, so the fallback icon shows until then
+  // (bug 2059513). An input picks its transport at construction, so setting the
+  // pref here applies to the window opened below.
+  await SpecialPowers.pushPrefEnv({
+    set: [["browser.urlbar.ipc.chromeMessagePassing", false]],
+  });
 
-  Assert.equal(
-    UrlbarTestUtils.getSearchModeSwitcherIcon(newWin),
-    expectedIcon,
+  let newWin = await BrowserTestUtils.openNewBrowserWindow();
+  await UrlbarTestUtils.assertSearchModeSwitcherIcon(
+    newWin,
+    await SearchService.defaultEngine.getIconURL(),
     "The search mode switcher should already have the engine favicon."
   );
 
   await BrowserTestUtils.closeWindow(newWin);
+  await SpecialPowers.popPrefEnv();
 });
 
 add_task(async function test_search_icon_change() {
   await SpecialPowers.pushPrefEnv({
-    set: [["keyword.enabled", false]],
+    set: [
+      ["keyword.enabled", false],
+      // This test also asserts the switcher's icon as a fresh window opens; see
+      // test_icon_new_window.
+      ["browser.urlbar.ipc.chromeMessagePassing", false],
+    ],
   });
 
   let newWin = await BrowserTestUtils.openNewBrowserWindow();
-  const globeIconUrl = UrlbarUtils.ICON.GLOBE;
+  const globeIconUrl = UrlbarShared.ICON.GLOBE;
 
   Assert.equal(
     UrlbarTestUtils.getSearchModeSwitcherIcon(newWin),
@@ -309,12 +322,10 @@ add_task(async function test_search_icon_change() {
   popup.querySelector(`panel-item[data-engine-id=${bing.id}]`).click();
   await popupHidden;
 
-  const bingSearchEngineIconUrl = await bing.getIconURL();
-
-  Assert.equal(
-    UrlbarTestUtils.getSearchModeSwitcherIcon(newWin),
-    bingSearchEngineIconUrl,
-    "The search mode switcher should have the bing icon url since we are in \
+  await UrlbarTestUtils.assertSearchModeSwitcherIcon(
+    newWin,
+    await bing.getIconURL(),
+    "The search mode switcher should have the bing icon since we are in \
      search mode"
   );
   await UrlbarTestUtils.assertSearchMode(newWin, {
@@ -327,7 +338,7 @@ add_task(async function test_search_icon_change() {
   newWin.gURLBar.querySelector(".searchmode-switcher-close").click();
   await UrlbarTestUtils.assertSearchMode(newWin, null);
 
-  let searchModeSwitcherIconUrl = await BrowserTestUtils.waitForCondition(
+  let searchModeSwitcherIconUrl = await TestUtils.waitForCondition(
     () => UrlbarTestUtils.getSearchModeSwitcherIcon(newWin),
     "Waiting for the search mode switcher icon to update after exiting search mode."
   );
@@ -601,7 +612,7 @@ add_task(async function test_enter_searchmode_by_key_if_single_result() {
     EventUtils.synthesizeKey(key, {});
     await UrlbarTestUtils.promiseSearchComplete(window);
     await UrlbarTestUtils.assertSearchMode(window, {
-      source: UrlbarUtils.RESULT_SOURCE.BOOKMARKS,
+      source: UrlbarShared.RESULT_SOURCE.BOOKMARKS,
       entry: expectedEntry,
       restrictType: "keyword",
     });
@@ -609,8 +620,8 @@ add_task(async function test_enter_searchmode_by_key_if_single_result() {
     info("Check the suggestions");
     Assert.equal(UrlbarTestUtils.getResultCount(window), 1);
     const bookmark = await UrlbarTestUtils.getDetailsOfResultAt(window, 0);
-    Assert.equal(bookmark.result.source, UrlbarUtils.RESULT_SOURCE.BOOKMARKS);
-    Assert.equal(bookmark.result.type, UrlbarUtils.RESULT_TYPE.URL);
+    Assert.equal(bookmark.result.source, UrlbarShared.RESULT_SOURCE.BOOKMARKS);
+    Assert.equal(bookmark.result.type, UrlbarShared.RESULT_TYPE.URL);
     Assert.equal(bookmark.result.payload.url, "https://example.com/");
     Assert.equal(bookmark.result.payload.title, "BOOKMARK");
 
@@ -656,7 +667,7 @@ add_task(
           result.payload.keyword == "*"
         ) {
           await UrlbarTestUtils.assertSearchMode(window, {
-            source: UrlbarUtils.RESULT_SOURCE.BOOKMARKS,
+            source: UrlbarShared.RESULT_SOURCE.BOOKMARKS,
             entry: "keywordoffer",
             restrictType: "keyword",
             isPreview: true,
@@ -779,27 +790,26 @@ add_task(async function test_readonly() {
 });
 
 add_task(async function test_search_service_fail() {
-  let newWin = await BrowserTestUtils.openNewBrowserWindow();
-
-  const stub = sinon
-    .stub(UrlbarSearchUtils, "init")
-    .rejects(new Error("Initialization failed"));
-
+  let stub = sinon
+    .stub(SearchService, "promiseInitialized")
+    .get(() => Promise.reject(new Error("Initialization failed")));
   SearchService.forceInitializationStatusForTests("failed");
+
+  let newWin = await BrowserTestUtils.openNewBrowserWindow();
 
   // Force updateSearchIcon to be triggered
   await SpecialPowers.pushPrefEnv({
     set: [["keyword.enabled", false]],
   });
 
-  let searchModeSwitcherIconUrl = await BrowserTestUtils.waitForCondition(
+  let searchModeSwitcherIconUrl = await TestUtils.waitForCondition(
     () => UrlbarTestUtils.getSearchModeSwitcherIcon(newWin),
     "Waiting for the search mode switcher icon to update after exiting search mode."
   );
 
   Assert.equal(
     searchModeSwitcherIconUrl,
-    UrlbarUtils.ICON.GLOBE,
+    UrlbarShared.ICON.GLOBE,
     "The search mode switcher should have the globe icon url since the search service init failed."
   );
 
@@ -818,10 +828,7 @@ add_task(async function test_search_service_fail() {
   await popupHidden;
 
   stub.restore();
-
   SearchService.forceInitializationStatusForTests("success");
-  UrlbarSearchUtils.resetInitPromiseForTests();
-  await UrlbarSearchUtils.init();
 
   await BrowserTestUtils.closeWindow(newWin);
   await SpecialPowers.popPrefEnv();
@@ -845,7 +852,7 @@ add_task(async function test_search_mode_switcher_engine_no_icon() {
 
   Assert.equal(
     UrlbarTestUtils.getSearchModeSwitcherIcon(window),
-    UrlbarUtils.ICON.SEARCH_GLASS,
+    UrlbarShared.ICON.SEARCH_GLASS,
     "The search mode switcher should display the default search glass icon when the engine has no icon."
   );
 
@@ -858,7 +865,12 @@ add_task(async function test_search_mode_switcher_engine_no_icon() {
 
 add_task(async function test_search_mode_switcher_private_engine_icon() {
   await SpecialPowers.pushPrefEnv({
-    set: [["browser.search.separatePrivateDefault.ui.enabled", true]],
+    set: [
+      ["browser.search.separatePrivateDefault.ui.enabled", true],
+      // This test also asserts the switcher's icon in a window it opens itself;
+      // see test_icon_new_window.
+      ["browser.urlbar.ipc.chromeMessagePassing", false],
+    ],
   });
 
   const testEngineName = "DefaultPrivateEngine";
@@ -899,8 +911,8 @@ add_task(async function test_search_mode_switcher_private_engine_icon() {
     "Default private engine is correct."
   );
 
-  Assert.equal(
-    UrlbarTestUtils.getSearchModeSwitcherIcon(window),
+  await UrlbarTestUtils.assertSearchModeSwitcherIcon(
+    window,
     defaultEngineIcon,
     "Is the icon of the default engine."
   );
@@ -916,8 +928,8 @@ add_task(async function test_search_mode_switcher_private_engine_icon() {
     value: "abc",
   });
 
-  Assert.equal(
-    UrlbarTestUtils.getSearchModeSwitcherIcon(privateWin),
+  await UrlbarTestUtils.assertSearchModeSwitcherIcon(
+    privateWin,
     defaultPrivateEngineIcon,
     "Is the icon of the default private engine."
   );
@@ -929,9 +941,8 @@ add_task(async function test_search_mode_switcher_private_engine_icon() {
   );
 
   info("Waiting for the icon to be updated.");
-  await TestUtils.waitForCondition(
-    () =>
-      UrlbarTestUtils.getSearchModeSwitcherIcon(privateWin) == defaultEngineIcon
+  await TestUtils.waitForCondition(() =>
+    UrlbarTestUtils.searchModeSwitcherIconIs(privateWin, defaultEngineIcon)
   );
   Assert.ok(true, "The icon was updated.");
 
@@ -982,7 +993,7 @@ add_task(async function change_engines_with_accel_updown() {
 
   EventUtils.synthesizeKey("KEY_ArrowDown", { accelKey: true }, win);
 
-  await BrowserTestUtils.waitForCondition(
+  await TestUtils.waitForCondition(
     () => !!win.gURLBar.searchMode,
     "We entered searchmode"
   );
@@ -990,12 +1001,12 @@ add_task(async function change_engines_with_accel_updown() {
   let firstEngine = win.gURLBar.searchMode.engineName;
   EventUtils.synthesizeKey("KEY_ArrowDown", { accelKey: true }, win);
 
-  await BrowserTestUtils.waitForCondition(
+  await TestUtils.waitForCondition(
     () => win.gURLBar.searchMode.engineName != firstEngine,
     "We navigated to another engine"
   );
 
-  await BrowserTestUtils.waitForCondition(() => {
+  await TestUtils.waitForCondition(() => {
     EventUtils.synthesizeKey("KEY_ArrowDown", { accelKey: true }, win);
     return win.gURLBar.searchMode?.engineName == firstEngine;
   }, "We navigated back to first engine");
@@ -1022,10 +1033,13 @@ add_task(async function search_engines_with_accel_updown() {
 
   let searchModeEngineName = win.gURLBar.searchMode?.engineName;
   while (searchModeEngineName != "MozSearch") {
-    let searchmodeChanged = TestUtils.topicObserved("urlbar-searchmodechanged");
+    let searchmodeChanged = BrowserTestUtils.waitForEvent(
+      win.gURLBar,
+      "searchmodechanged"
+    );
     EventUtils.synthesizeKey("KEY_ArrowDown", { accelKey: true }, win);
     await searchmodeChanged;
-    await BrowserTestUtils.waitForCondition(async () => {
+    await TestUtils.waitForCondition(async () => {
       let complete = win.gURLBar.searchMode?.engineName != searchModeEngineName;
       if (complete) {
         searchModeEngineName = win.gURLBar.searchMode?.engineName;

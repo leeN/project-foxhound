@@ -22,6 +22,7 @@
 #include "mozilla/TextEvents.h"
 #include "mozilla/ViewportUtils.h"
 #include "mozilla/dom/CharacterDataBuffer.h"
+#include "mozilla/dom/EditContext.h"
 #include "mozilla/dom/Element.h"
 #include "mozilla/dom/HTMLBRElement.h"
 #include "mozilla/dom/HTMLUnknownElement.h"
@@ -129,7 +130,8 @@ ContentEventHandler::SimpleRangeBase<nsINode*,
 template <typename NodeType, typename RangeBoundaryType>
 void ContentEventHandler::SimpleRangeBase<
     NodeType, RangeBoundaryType>::AssertStartIsBeforeOrEqualToEnd() {
-  MOZ_ASSERT(*nsContentUtils::ComparePoints(mStart, mEnd) <= 0);
+  MOZ_ASSERT(*nsContentUtils::ComparePoints<TreeKind::ShadowIncludingDOM>(
+                 mStart, mEnd) <= 0);
 }
 
 template <typename NodeType, typename RangeBoundaryType>
@@ -347,6 +349,39 @@ Result<nsRange*, nsresult> ContentEventHandler::InitRootContent(
   // there are no ranges, we need to use ancestor limit instead.
   MOZ_ASSERT(aNormalSelection.Type() == SelectionType::eNormal);
 
+  EditContext* editContext = mDocument->GetActiveEditContext();
+
+  auto getRangeInRootElement = [&]() MOZ_NEVER_INLINE_DEBUG -> nsRange* {
+    nsFrameSelection* const fs = aNormalSelection.GetFrameSelection();
+    if (NS_WARN_IF(!fs)) {
+      return nullptr;
+    }
+    for (const uint32_t i : IntegerRange(aNormalSelection.RangeCount())) {
+      nsRange* const range = aNormalSelection.GetRangeAt(i);
+      MOZ_ASSERT(range);
+      if (fs->RangeInLimiters(*range)) {
+        return range;
+      }
+      // For EditContext, it's acceptable to have the selection outside the
+      // host element.
+      if (!editContext) {
+        NS_WARNING(fmt::format("{} (index: {}) is not in the limiters {}",
+                               RefPtr{range}, i, fs->LimitersRef())
+                       .c_str());
+      }
+    }
+    return nullptr;
+  };
+
+  // Always use the active EditContext if there is one, regardless of the
+  // selection.
+  if (editContext) {
+    MOZ_ASSERT(editContext->GetAssociatedElement(),
+               "Should always have an associated element if active.");
+    mRootElement = editContext->GetAssociatedElement();
+    return getRangeInRootElement();
+  }
+
   const auto SetRootElementWithNoRanges = [&]() -> Result<nsRange*, nsresult> {
     // If there is no selection range, we should compute the selection root
     // from ancestor limiter or root content of the document.
@@ -374,23 +409,7 @@ Result<nsRange*, nsresult> ContentEventHandler::InitRootContent(
 
   // See bug 2046677. The range may be outside the ancestor limiter if it was
   // removed from the DOM. Therefore, we should ignore "invalid" ranges.
-  nsRange* const rangeInRootElement = [&]() MOZ_NEVER_INLINE_DEBUG -> nsRange* {
-    nsFrameSelection* const fs = aNormalSelection.GetFrameSelection();
-    if (NS_WARN_IF(!fs)) {
-      return nullptr;
-    }
-    for (const uint32_t i : IntegerRange(aNormalSelection.RangeCount())) {
-      nsRange* const range = aNormalSelection.GetRangeAt(i);
-      MOZ_ASSERT(range);
-      if (fs->RangeInLimiters(*range)) {
-        return range;
-      }
-      NS_WARNING(fmt::format("{} (index: {}) is not in the limiters {}",
-                             RefPtr{range}, i, fs->LimitersRef())
-                     .c_str());
-    }
-    return nullptr;
-  }();
+  nsRange* const rangeInRootElement = getRangeInRootElement();
   if (!rangeInRootElement) {
     return SetRootElementWithNoRanges();
   }
@@ -1383,6 +1402,29 @@ nsresult ContentEventHandler::OnQuerySelectedText(
 
   MOZ_ASSERT(aEvent->mReply->mOffsetAndData.isNothing());
 
+  if (RefPtr<EditContext> editContext = GetEditContext()) {
+    // Get text directly from EditContext, instead of trying to get it from
+    // the DOM.
+    uint32_t selectionStart;
+    uint32_t selectionEnd;
+    if (aEvent->mInput.mSelectionType == SelectionType::eNormal) {
+      selectionStart = editContext->SelectionStartClamped();
+      selectionEnd = editContext->SelectionEndClamped();
+    } else {
+      selectionStart = mSelection->AnchorOffset();
+      selectionEnd = mSelection->FocusOffset();
+    }
+    uint32_t selectionMin = std::min(selectionStart, selectionEnd);
+    uint32_t selectionMax = std::max(selectionStart, selectionEnd);
+    nsAutoString selectedText;
+    editContext->GetTextSubstring(selectionMin, selectionMax, selectedText);
+    aEvent->mReply->mOffsetAndData.emplace(selectionMin, selectedText,
+                                           OffsetAndDataFor::SelectedString);
+    aEvent->mReply->mWritingMode = editContext->WritingMode();
+    aEvent->mReply->mReversed = selectionEnd < selectionStart;
+    return NS_OK;
+  }
+
   if (!mFirstSelectedSimpleRange.IsPositioned()) {
     MOZ_ASSERT(aEvent->mReply->mOffsetAndData.isNothing());
     // This is special case that `mReply` is emplaced, but mOffsetAndData is
@@ -1425,7 +1467,8 @@ nsresult ContentEventHandler::OnQuerySelectedText(
       // The selection's points should always be comparable, independent of the
       // selection (see nsISelectionController.idl).
       Maybe<int32_t> compare =
-          nsContentUtils::ComparePoints(anchorRef, focusRef);
+          nsContentUtils::ComparePoints<TreeKind::ShadowIncludingDOM>(anchorRef,
+                                                                      focusRef);
       if (compare.isNothing()) {
         return NS_ERROR_FAILURE;
       }
@@ -1486,6 +1529,26 @@ nsresult ContentEventHandler::OnQueryTextContent(
   Result<UnsafeDOMRangeAndAdjustedOffsetInFlattenedText, nsresult>
       domRangeAndAdjustedOffsetOrError = ConvertFlatTextOffsetToUnsafeDOMRange(
           aEvent->mInput.mOffset, aEvent->mInput.mLength, false);
+
+  if (EditContext* editContext = GetEditContext()) {
+    // Get text directly from EditContext, instead of trying to get it
+    // from the DOM.
+    nsAutoString text;
+    uint32_t start = aEvent->mInput.mOffset;
+    uint32_t end = aEvent->mInput.EndOffset();
+    editContext->GetTextSubstring(start, end, text);
+    aEvent->mReply->mOffsetAndData.emplace(start, text);
+    // Get mFontRanges from the DOM. For canvas-based EditContext we don't know
+    // what the font is.
+    if (!mRootElement->IsHTMLElement(nsGkAtoms::canvas) &&
+        domRangeAndAdjustedOffsetOrError.isOk()) {
+      uint32_t fontRangeLength;
+      GenerateFlatFontRanges(domRangeAndAdjustedOffsetOrError.unwrap().mRange,
+                             aEvent->mReply->mFontRanges, fontRangeLength);
+    }
+    return NS_OK;
+  }
+
   if (MOZ_UNLIKELY(domRangeAndAdjustedOffsetOrError.isErr())) {
     NS_WARNING(
         "ContentEventHandler::ConvertFlatTextOffsetToDOMRangeBase() failed");
@@ -1961,6 +2024,48 @@ nsresult ContentEventHandler::OnQueryTextRectArray(
   uint32_t offset = aEvent->mInput.mOffset;
   const uint32_t kEndOffset = aEvent->mInput.EndOffset();
   bool wasLineBreaker = false;
+  if (EditContext* editContext = GetEditContext()) {
+    MOZ_ASSERT(offset <= kEndOffset);
+    // Let's not overflow if somehow offset > kEndOffset
+    const uint32_t endOffset = std::max(kEndOffset, offset);
+    // Get rectangles from EditContext character bounds
+    nsTArray<LayoutDeviceIntRect>& rects = aEvent->mReply->mRectArray;
+    Maybe<LayoutDeviceIntRect> selectionBounds =
+        editContext->GetSelectionBounds();
+    if (selectionBounds && offset == endOffset &&
+        offset == editContext->SelectionStartClamped() &&
+        editContext->SelectionIsCollapsed()) {
+      // Use selection bounds for caret rect
+      rects.AppendElement(*selectionBounds);
+      MOZ_ASSERT(aEvent->Succeeded());
+      return NS_OK;
+    }
+    rv = editContext->GetCharacterBounds(offset, endOffset, rects);
+    if (NS_SUCCEEDED(rv) && !rects.IsEmpty()) {
+      LayoutDeviceIntRect lastRect = rects.LastElement();
+      // If a range that goes past the end of the text content was requested,
+      // just add more copies of the last rect to match the expected length.
+      while (rects.Length() < endOffset - offset) {
+        rects.AppendElement(lastRect);
+      }
+      MOZ_ASSERT(aEvent->Succeeded());
+      return NS_OK;
+    }
+    // If failed (e.g. web app does not call updateCharacterBounds()), try
+    // to get the text from the DOM instead. But for canvas, that certainly
+    // won't work, so just use the fallback bounds.
+    if (mRootElement->IsHTMLElement(nsGkAtoms::canvas)) {
+      nsTArray<LayoutDeviceIntRect>& rects = aEvent->mReply->mRectArray;
+      LayoutDeviceIntRect fallbackBounds = editContext->FallbackBounds();
+      const uint32_t rectCount = std::max(1u, endOffset - offset);
+      rects.SetCapacity(rectCount);
+      for ([[maybe_unused]] uint32_t i : IntegerRange(rectCount)) {
+        rects.AppendElement(fallbackBounds);
+      }
+      MOZ_ASSERT(aEvent->Succeeded());
+      return NS_OK;
+    }
+  }
   // lastCharRect stores the last charRect value (see below for the detail of
   // charRect).
   nsRect lastCharRect;
@@ -2369,6 +2474,47 @@ nsresult ContentEventHandler::OnQueryTextRect(WidgetQueryContentEvent* aEvent) {
   }
 
   MOZ_ASSERT(aEvent->mReply->mOffsetAndData.isNothing());
+  EditContext* editContext = GetEditContext();
+  if (editContext) {
+    // Get rectangle using EditContext character bounds
+    const uint32_t start = aEvent->mInput.mOffset;
+    const uint32_t end = start + aEvent->mInput.mLength;
+    AutoTArray<LayoutDeviceIntRect, 8> rects;
+    aEvent->mReply->mWritingMode = editContext->WritingMode();
+    nsAutoString data;
+    editContext->GetTextSubstring(start, end, data);
+    aEvent->mReply->mOffsetAndData.emplace(start, data,
+                                           OffsetAndDataFor::EditorString);
+    Maybe<LayoutDeviceIntRect> selectionBounds =
+        editContext->GetSelectionBounds();
+    if (selectionBounds && start == editContext->SelectionMinClamped() &&
+        end == editContext->SelectionMaxClamped()) {
+      // Queried range is EditContext selection, so use selection bounds.
+      aEvent->mReply->mRect = *selectionBounds;
+      MOZ_ASSERT(aEvent->Succeeded());
+      return NS_OK;
+    }
+    rv = editContext->GetCharacterBounds(start, end, rects);
+    // rects will be empty if start >= TextLength()
+    if (NS_SUCCEEDED(rv) && !rects.IsEmpty()) {
+      // Return union of the character rects.
+      LayoutDeviceIntRect boundingRect = rects[0];
+      for (size_t i : IntegerRange(1u, rects.Length())) {
+        boundingRect = boundingRect.Union(rects[i]);
+      }
+      aEvent->mReply->mRect = boundingRect;
+      MOZ_ASSERT(aEvent->Succeeded());
+      return NS_OK;
+    }
+    // If failed (e.g. web app does not call updateCharacterBounds()), try
+    // to get the text from the DOM instead. But for canvas, that certainly
+    // won't work, so just use the fallback bounds.
+    if (mRootElement->IsHTMLElement(nsGkAtoms::canvas)) {
+      aEvent->mReply->mRect = editContext->FallbackBounds();
+      MOZ_ASSERT(aEvent->Succeeded());
+      return NS_OK;
+    }
+  }
 
   Result<DOMRangeAndAdjustedOffsetInFlattenedText, nsresult>
       domRangeAndAdjustedOffsetOrError = ConvertFlatTextOffsetToDOMRange(
@@ -2384,9 +2530,14 @@ nsresult ContentEventHandler::OnQueryTextRect(WidgetQueryContentEvent* aEvent) {
           GenerateFlatTextContent(domRangeAndAdjustedOffset.mRange, string)))) {
     return NS_ERROR_FAILURE;
   }
-  aEvent->mReply->mOffsetAndData.emplace(
-      domRangeAndAdjustedOffset.mAdjustedOffset, string,
-      OffsetAndDataFor::EditorString);
+  if (!editContext) {
+    aEvent->mReply->mOffsetAndData.emplace(
+        domRangeAndAdjustedOffset.mAdjustedOffset, string,
+        OffsetAndDataFor::EditorString);
+  } else {
+    MOZ_ASSERT(aEvent->mReply->mOffsetAndData.isSome(),
+               "Should have been initialized above.");
+  }
 
   // used to iterate over all contents and their frames
   PostContentIterator postOrderIter;
@@ -2503,10 +2654,6 @@ nsresult ContentEventHandler::OnQueryTextRect(WidgetQueryContentEvent* aEvent) {
   // queried range.
   if (firstFrame->IsTextFrame()) {
     rect.SetRect(nsPoint(0, 0), firstFrame->GetRect().Size());
-    rv = ConvertToRootRelativeOffset(firstFrame, rect);
-    if (NS_WARN_IF(NS_FAILED(rv))) {
-      return rv;
-    }
     frameRect = rect;
     // Exclude the rect before start point of the queried range.
     firstFrame->GetPointFromOffset(firstFrame.mOffsetInNode, &ptOffset);
@@ -2516,6 +2663,18 @@ nsresult ContentEventHandler::OnQueryTextRect(WidgetQueryContentEvent* aEvent) {
     } else {
       rect.x += ptOffset.x;
       rect.width -= ptOffset.x;
+    }
+    // The character offset is relative to the untransformed text frame, so
+    // clip the frame before converting it through CSS transforms.  Mixing a
+    // transformed frame rect with an untransformed offset shifts ranges in
+    // scaled text and gives them the wrong width.
+    rv = ConvertToRootRelativeOffset(firstFrame, rect);
+    if (NS_WARN_IF(NS_FAILED(rv))) {
+      return rv;
+    }
+    rv = ConvertToRootRelativeOffset(firstFrame, frameRect);
+    if (NS_WARN_IF(NS_FAILED(rv))) {
+      return rv;
     }
   }
   // If first frame causes a line breaker but it's not a <br> frame, we cannot
@@ -2643,33 +2802,29 @@ nsresult ContentEventHandler::OnQueryTextRect(WidgetQueryContentEvent* aEvent) {
     }
   }
 
-  // Get the ending frame rect.
-  // FYI: If first frame and last frame are same, frameRect is already set
-  //      to the rect excluding the text before the query range.
-  if (firstFrame.mFrame != lastFrame.mFrame) {
-    frameRect.SetRect(nsPoint(0, 0), lastFrame->GetRect().Size());
-    rv = ConvertToRootRelativeOffset(lastFrame, frameRect);
-    if (NS_WARN_IF(NS_FAILED(rv))) {
-      return rv;
-    }
-  }
-
   // Shrink the last frame for cutting off the text after the query range.
   if (lastFrame->IsTextFrame()) {
+    nsRect lastFrameRect(nsPoint(0, 0), lastFrame->GetRect().Size());
     lastFrame->GetPointFromOffset(lastFrame.mOffsetInNode, &ptOffset);
     if (lastFrame->GetWritingMode().IsVertical()) {
-      frameRect.height -= lastFrame->GetRect().height - ptOffset.y;
+      lastFrameRect.height -= lastFrame->GetRect().height - ptOffset.y;
     } else {
-      frameRect.width -= lastFrame->GetRect().width - ptOffset.x;
+      lastFrameRect.width -= lastFrame->GetRect().width - ptOffset.x;
     }
     // UnionRect() requires non-empty rect.  So, let's make sure to get
     // non-empty rect from the last frame.
-    EnsureNonEmptyRect(frameRect);
+    EnsureNonEmptyRect(lastFrameRect);
+    // As with the start offset above, apply the end offset in frame-local
+    // coordinates before converting through CSS transforms.
+    rv = ConvertToRootRelativeOffset(lastFrame, lastFrameRect);
+    if (NS_WARN_IF(NS_FAILED(rv))) {
+      return rv;
+    }
 
     if (firstFrame.mFrame == lastFrame.mFrame) {
-      rect.IntersectRect(rect, frameRect);
+      rect.IntersectRect(rect, lastFrameRect);
     } else {
-      rect.UnionRect(rect, frameRect);
+      rect.UnionRect(rect, lastFrameRect);
     }
   }
 
@@ -2698,6 +2853,15 @@ nsresult ContentEventHandler::OnQueryEditorRect(
     return rv;
   }
 
+  if (EditContext* editContext = GetEditContext()) {
+    if (Maybe<LayoutDeviceIntRect> controlBounds =
+            editContext->GetControlBounds()) {
+      aEvent->mReply->mRect = *controlBounds;
+      MOZ_ASSERT(aEvent->Succeeded());
+      return NS_OK;
+    }
+  }
+
   if (NS_WARN_IF(NS_FAILED(QueryContentRect(mRootElement, aEvent)))) {
     return NS_ERROR_FAILURE;
   }
@@ -2711,6 +2875,24 @@ nsresult ContentEventHandler::OnQueryCaretRect(
   nsresult rv = Init(aEvent);
   if (NS_FAILED(rv)) {
     return rv;
+  }
+
+  EditContext* editContext = GetEditContext();
+  if (editContext && mSelection->GetType() == SelectionType::eNormal &&
+      editContext->SelectionIsCollapsed() &&
+      editContext->SelectionStartClamped() == aEvent->mInput.mOffset) {
+    if (Maybe<LayoutDeviceIntRect> selectionBounds =
+            editContext->GetSelectionBounds()) {
+      // Query is for the "real" caret rect, so we can use
+      // the EditContext's selection bounds.
+      aEvent->mReply->mRect = *selectionBounds;
+      aEvent->mReply->mOffsetAndData.emplace(aEvent->mInput.mOffset,
+                                             EmptyString(),
+                                             OffsetAndDataFor::SelectedString);
+      aEvent->mReply->mWritingMode = editContext->WritingMode();
+      MOZ_ASSERT(aEvent->Succeeded());
+      return NS_OK;
+    }
   }
 
   // When the selection is collapsed and the queried offset is current caret
@@ -2814,6 +2996,34 @@ nsresult ContentEventHandler::OnQueryCharacterAtPoint(
   MOZ_ASSERT(aEvent->mReply->mOffsetAndData.isNothing());
   MOZ_ASSERT(aEvent->mReply->mTentativeCaretOffset.isNothing());
 
+  if (EditContext* editContext = GetEditContext()) {
+    AutoTArray<LayoutDeviceIntRect, 8> rects;
+    const uint32_t start = editContext->CharacterBoundsRangeStart();
+    const uint32_t count = editContext->CharacterBoundsLength();
+    rv = editContext->GetCharacterBounds(start, count, rects);
+    if (NS_SUCCEEDED(rv)) {
+      for (uint32_t i : IntegerRange(start, start + count)) {
+        if (rects[i - start].Contains(aEvent->mRefPoint)) {
+          nsAutoString string;
+          editContext->GetTextSubstring(i, i + 1, string);
+          aEvent->mReply->mOffsetAndData.emplace(i, string);
+          aEvent->mReply->mRect = rects[i];
+          // XXX: Should we adjust this based on where in the rect the point is
+          //      and the directionality of the text?
+          aEvent->mReply->mTentativeCaretOffset = Some(i);
+          return NS_OK;
+        }
+      }
+      return NS_OK;
+    }
+    // If failed (e.g. web app does not call updateCharacterBounds()), try
+    // to get the text from the DOM instead. But for canvas, that certainly
+    // won't work, so there's nothing we can do.
+    if (mRootElement->IsHTMLElement(nsGkAtoms::canvas)) {
+      return NS_ERROR_FAILURE;
+    }
+  }
+
   PresShell* presShell = mDocument->GetPresShell();
   NS_ENSURE_TRUE(presShell, NS_ERROR_FAILURE);
   nsIFrame* rootFrame = presShell->GetRootFrame();
@@ -2850,10 +3060,16 @@ nsresult ContentEventHandler::OnQueryCharacterAtPoint(
     MOZ_ASSERT(aEvent->Succeeded());
     return NS_OK;
   }
-  nsPoint ptInTarget = ptInRoot + rootFrame->GetOffsetToCrossDoc(targetFrame);
-  int32_t rootAPD = rootFrame->PresContext()->AppUnitsPerDevPixel();
-  int32_t targetAPD = targetFrame->PresContext()->AppUnitsPerDevPixel();
-  ptInTarget = ptInTarget.ScaleToOtherAppUnits(rootAPD, targetAPD);
+  // GetFrameForPoint() takes CSS transforms into account when choosing the
+  // target frame. Convert the point through the same transform chain before
+  // asking that frame for a character offset.
+  nsPoint ptInTarget = ptInRoot;
+  if (NS_WARN_IF(nsLayoutUtils::TransformPoint(
+                     RelativeTo{rootFrame}, RelativeTo{targetFrame},
+                     ptInTarget) != nsLayoutUtils::TRANSFORM_SUCCEEDED)) {
+    MOZ_ASSERT(aEvent->Succeeded());
+    return NS_OK;
+  }
 
   nsIFrame::ContentOffsets tentativeCaretOffsets =
       targetFrame->GetContentOffsetsFromPoint(ptInTarget);
@@ -3270,6 +3486,12 @@ nsresult ContentEventHandler::OnSelectionEvent(WidgetSelectionEvent* aEvent) {
   } else {
     rv = Init(aEvent);
     NS_ENSURE_SUCCESS(rv, rv);
+  }
+
+  if (RefPtr<EditContext> editContext = GetEditContext()) {
+    editContext->DoSetSelection(*aEvent);
+    aEvent->mSucceeded = true;
+    return NS_OK;
   }
 
   // Get range from offset and length

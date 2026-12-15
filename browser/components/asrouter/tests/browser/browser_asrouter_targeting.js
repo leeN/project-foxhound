@@ -13,7 +13,6 @@ ChromeUtils.defineESModuleGetters(this, {
   BuiltInThemes: "resource:///modules/BuiltInThemes.sys.mjs",
   CFRMessageProvider: "resource:///modules/asrouter/CFRMessageProvider.sys.mjs",
   ClientID: "resource://gre/modules/ClientID.sys.mjs",
-  ExperimentAPI: "resource://nimbus/ExperimentAPI.sys.mjs",
   FxAccounts: "resource://gre/modules/FxAccounts.sys.mjs",
   HomePage: "resource:///modules/HomePage.sys.mjs",
   InfoBar: "resource:///modules/asrouter/InfoBar.sys.mjs",
@@ -43,6 +42,11 @@ ChromeUtils.defineESModuleGetters(this, {
 const { DefaultBrowserCheck } = ChromeUtils.importESModule(
   "moz-src:///browser/components/DefaultBrowserCheck.sys.mjs"
 );
+
+const FirefoxViewTestUtils = ChromeUtils.importESModule(
+  "resource://testing-common/FirefoxViewTestUtils.sys.mjs"
+);
+FirefoxViewTestUtils.init(this);
 
 const testFeatureCallout = {
   id: "TEST_MESSAGE",
@@ -87,12 +91,12 @@ const testCrashDumpFiles = [
   {
     path: "/path/to/crash1.dmp",
     id: "crash1",
-    date: new Date(2026, 1, 1).getTime(), // Feb 1, 2026
+    date: Date.now() - 30 * 24 * 60 * 60 * 1000, // 30 days ago
   },
   {
     path: "/path/to/crash2.dmp",
     id: "crash2",
-    date: new Date(2026, 2, 1).getTime(), // Mar 1, 2026
+    date: Date.now() - 30 * 24 * 60 * 60 * 1000, // 30 days ago
   },
   {
     path: "/path/to/crash3.dmp",
@@ -611,6 +615,111 @@ add_task(async function checkisDefaultBrowser() {
     message,
     "should select correct item by isDefaultBrowser"
   );
+});
+
+add_task(async function checkisDefaultHandler_pdf() {
+  const expected = ShellService.isDefaultHandlerFor(".pdf");
+  const result = await ASRouterTargeting.Environment.isDefaultHandler.pdf;
+  is(
+    typeof result,
+    "boolean",
+    "isDefaultHandler.pdf should be a boolean value"
+  );
+  is(
+    result,
+    expected,
+    "isDefaultHandler.pdf should equal ShellService.isDefaultHandlerFor('.pdf')"
+  );
+  const message = {
+    id: "pdf_test",
+    targeting: `isDefaultHandler.pdf == ${expected.toString()}`,
+  };
+  is(
+    await ASRouterTargeting.findMatchingMessage({ messages: [message] }),
+    message,
+    "should select correct item by isDefaultHandler.pdf"
+  );
+});
+
+add_task(async function checkisDefaultHandler_html() {
+  const expected = ShellService.isDefaultHandlerFor(".html");
+  const result = await ASRouterTargeting.Environment.isDefaultHandler.html;
+  is(
+    typeof result,
+    "boolean",
+    "isDefaultHandler.html should be a boolean value"
+  );
+  is(
+    result,
+    expected,
+    "isDefaultHandler.html should equal ShellService.isDefaultHandlerFor('.html')"
+  );
+  const message = {
+    id: "html_test",
+    targeting: `isDefaultHandler.html == ${expected.toString()}`,
+  };
+  is(
+    await ASRouterTargeting.findMatchingMessage({ messages: [message] }),
+    message,
+    "should select correct item by isDefaultHandler.html"
+  );
+});
+
+add_task(async function checkisDefaultHandler_mailto() {
+  const expected = ShellService.isDefaultHandlerFor("mailto");
+  const result = await ASRouterTargeting.Environment.isDefaultHandler.mailto;
+  is(
+    typeof result,
+    "boolean",
+    "isDefaultHandler.mailto should be a boolean value"
+  );
+  is(
+    result,
+    expected,
+    "isDefaultHandler.mailto should equal ShellService.isDefaultHandlerFor('mailto')"
+  );
+  const message = {
+    id: "mailto_test",
+    targeting: `isDefaultHandler.mailto == ${expected.toString()}`,
+  };
+  is(
+    await ASRouterTargeting.findMatchingMessage({ messages: [message] }),
+    message,
+    "should select correct item by isDefaultHandler.mailto"
+  );
+});
+
+add_task(async function checkMailtoHandlerHost() {
+  const result = await ASRouterTargeting.Environment.mailtoHandlerHost;
+  ok(
+    result === null || typeof result === "string",
+    "mailtoHandlerHost should be null or a host string"
+  );
+
+  const nullMessage = {
+    id: "mailto_host_null_test",
+    targeting: "mailtoHandlerHost == null",
+  };
+  const nullMatch = await ASRouterTargeting.findMatchingMessage({
+    messages: [nullMessage],
+  });
+  ok(
+    nullMatch === nullMessage || nullMatch === null,
+    "should be able to target on mailtoHandlerHost == null"
+  );
+
+  if (typeof result === "string") {
+    ok(result.includes("."), `should return a host (got "${result}")`);
+    const message = {
+      id: "mailto_host_test",
+      targeting: `mailtoHandlerHost == "${result}"`,
+    };
+    is(
+      await ASRouterTargeting.findMatchingMessage({ messages: [message] }),
+      message,
+      "should select correct item by mailtoHandlerHost"
+    );
+  }
 });
 
 add_task(async function checkisPrivateWindow_false() {
@@ -1686,6 +1795,8 @@ add_task(async function test_distributionId() {
 });
 
 add_task(async function test_fxViewButtonAreaType_default() {
+  FirefoxViewTestUtils.enableFirefoxViewButton(window);
+
   is(
     typeof (await ASRouterTargeting.Environment.fxViewButtonAreaType),
     "string",
@@ -2378,10 +2489,6 @@ add_task(async function activeNotifications_default_prompt_shown() {
 
   const win = await BrowserTestUtils.openNewBrowserWindow();
 
-  let visibilityChange = new Promise(res =>
-    win.document.addEventListener("visibilitychange", res, { once: true })
-  );
-
   sb.stub(DefaultBrowserCheck, "willCheckDefaultBrowser").returns(true);
   const promptSpy = sb.spy(DefaultBrowserCheck, "prompt");
 
@@ -2389,15 +2496,31 @@ add_task(async function activeNotifications_default_prompt_shown() {
 
   Assert.equal(promptSpy.callCount, 1, "default prompt should be called");
 
-  // activeNotifications are updated by visibilitychanges, so make sure we get
-  // one before testing it.
-  await visibilityChange;
+  // BrowserGlue doesn't await the prompt, and the dialog only opens after
+  // some some async things happen (eg pin checks, localization), so we should
+  // wait for it to actually be showing in the window that received it
+  const [promptWin] = promptSpy.firstCall.args;
+  await TestUtils.waitForCondition(
+    () => promptWin.gDialogBox?.isOpen,
+    "Waiting for the default browser prompt to open",
+    100,
+    100
+  );
+  // activeNotifications only inspects the top window, so make sure that's the
+  // window showing the prompt.
+  await SimpleTest.promiseFocus(promptWin);
 
   is(
     await ASRouterTargeting.Environment.activeNotifications,
     true,
     "activeNotifications should be true if the set to default prompt is being shown"
   );
+  let dialogClosed = BrowserTestUtils.waitForEvent(
+    promptWin,
+    "DOMModalDialogClosed"
+  );
+  promptWin.gDialogBox.dialog?.close();
+  await dialogClosed;
   await BrowserTestUtils.closeWindow(win);
   sb.restore();
 });
@@ -2676,6 +2799,16 @@ add_task(async function test_newtabAddonVersion() {
 });
 
 add_task(async function check_backupsInfo() {
+  if (AppConstants.platform === "macosx") {
+    // Bug 2033325: backupsInfo short-circuits on macOS.
+    Assert.deepEqual(
+      await ASRouterTargeting.Environment.backupsInfo,
+      { found: false },
+      "Should return {found: false} on macOS"
+    );
+    return;
+  }
+
   const sandbox = sinon.createSandbox();
   registerCleanupFunction(() => sandbox.restore());
 
@@ -2985,6 +3118,81 @@ add_task(async function check_daysSinceLastCrash_returnsDaysSinceLastCrash() {
       await ASRouterTargeting.Environment.daysSinceLastCrash,
       10,
       "should return 10 for most recent crash from 10 days ago"
+    );
+  } finally {
+    sandbox.restore();
+  }
+});
+
+add_task(async function check_crashCountInLastDay_noCrashesReturnsZero() {
+  const sandbox = sinon.createSandbox();
+  try {
+    sandbox.stub(QueryCache.getters.crashData, "get").resolves([]);
+    is(
+      await ASRouterTargeting.Environment.crashCountInLastDay,
+      0,
+      "should return 0 for empty crash dumps"
+    );
+  } finally {
+    sandbox.restore();
+  }
+});
+
+add_task(async function check_crashCountInLastDay_onlyCountsRecentCrashes() {
+  const sandbox = sinon.createSandbox();
+  try {
+    sandbox.stub(QueryCache.getters.crashData, "get").resolves([
+      ...testCrashDumpFiles,
+      {
+        path: "/path/to/crash4.dmp",
+        id: "crash4",
+        date: new Date().getTime() - 60 * 60 * 1000,
+      },
+    ]);
+    is(
+      await ASRouterTargeting.Environment.crashCountInLastDay,
+      1,
+      "should only count the crash from within the last 24 hours"
+    );
+  } finally {
+    sandbox.restore();
+  }
+});
+
+add_task(async function check_crashCountInLastWeek_noCrashesReturnsZero() {
+  const sandbox = sinon.createSandbox();
+  try {
+    sandbox.stub(QueryCache.getters.crashData, "get").resolves([]);
+    is(
+      await ASRouterTargeting.Environment.crashCountInLastWeek,
+      0,
+      "should return 0 for empty crash dumps"
+    );
+  } finally {
+    sandbox.restore();
+  }
+});
+
+add_task(async function check_crashCountInLastWeek_onlyCountsRecentCrashes() {
+  const sandbox = sinon.createSandbox();
+  try {
+    sandbox.stub(QueryCache.getters.crashData, "get").resolves([
+      ...testCrashDumpFiles,
+      {
+        path: "/path/to/crash4.dmp",
+        id: "crash4",
+        date: new Date().getTime() - 2 * 24 * 60 * 60 * 1000,
+      },
+      {
+        path: "/path/to/crash5.dmp",
+        id: "crash5",
+        date: new Date().getTime() - 5 * 24 * 60 * 60 * 1000,
+      },
+    ]);
+    is(
+      await ASRouterTargeting.Environment.crashCountInLastWeek,
+      2,
+      "should only count crashes from within the last 7 days"
     );
   } finally {
     sandbox.restore();

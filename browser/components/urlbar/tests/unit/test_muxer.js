@@ -50,18 +50,18 @@ add_task(async function test_muxer() {
 
   let matches = [
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.TAB_SWITCH,
-      source: UrlbarUtils.RESULT_SOURCE.TABS,
+      type: UrlbarShared.RESULT_TYPE.TAB_SWITCH,
+      source: UrlbarShared.RESULT_SOURCE.TABS,
       payload: { url: "http://mozilla.org/tab/" },
     }),
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.URL,
-      source: UrlbarUtils.RESULT_SOURCE.BOOKMARKS,
+      type: UrlbarShared.RESULT_TYPE.URL,
+      source: UrlbarShared.RESULT_SOURCE.BOOKMARKS,
       payload: { url: "http://mozilla.org/bookmark/" },
     }),
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.URL,
-      source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+      type: UrlbarShared.RESULT_TYPE.URL,
+      source: UrlbarShared.RESULT_SOURCE.HISTORY,
       payload: { url: "http://mozilla.org/history/" },
     }),
   ];
@@ -78,13 +78,13 @@ add_task(async function test_muxer() {
     }
     sort(queryContext, unsortedResults) {
       queryContext.results = [...unsortedResults].sort((a, b) => {
-        if (b.source == UrlbarUtils.RESULT_SOURCE.TABS) {
+        if (b.source == UrlbarShared.RESULT_SOURCE.TABS) {
           return -1;
         }
-        if (b.source == UrlbarUtils.RESULT_SOURCE.BOOKMARKS) {
+        if (b.source == UrlbarShared.RESULT_SOURCE.BOOKMARKS) {
           return 1;
         }
-        return a.source == UrlbarUtils.RESULT_SOURCE.BOOKMARKS ? -1 : 1;
+        return a.source == UrlbarShared.RESULT_SOURCE.BOOKMARKS ? -1 : 1;
       });
     }
   }
@@ -105,19 +105,19 @@ add_task(async function test_muxer() {
 add_task(async function test_preselectedHeuristic_singleProvider() {
   let matches = [
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.URL,
-      source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+      type: UrlbarShared.RESULT_TYPE.URL,
+      source: UrlbarShared.RESULT_SOURCE.HISTORY,
       payload: { url: "http://mozilla.org/a" },
     }),
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.URL,
-      source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+      type: UrlbarShared.RESULT_TYPE.URL,
+      source: UrlbarShared.RESULT_SOURCE.HISTORY,
       heuristic: true,
       payload: { url: "http://mozilla.org/b" },
     }),
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.URL,
-      source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+      type: UrlbarShared.RESULT_TYPE.URL,
+      source: UrlbarShared.RESULT_SOURCE.HISTORY,
       payload: { url: "http://mozilla.org/c" },
     }),
   ];
@@ -139,37 +139,37 @@ add_task(async function test_preselectedHeuristic_singleProvider() {
 add_task(async function test_preselectedHeuristic_multiProviders() {
   let matches1 = [
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.URL,
-      source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+      type: UrlbarShared.RESULT_TYPE.URL,
+      source: UrlbarShared.RESULT_SOURCE.HISTORY,
       payload: { url: "http://mozilla.org/a" },
     }),
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.URL,
-      source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+      type: UrlbarShared.RESULT_TYPE.URL,
+      source: UrlbarShared.RESULT_SOURCE.HISTORY,
       payload: { url: "http://mozilla.org/b" },
     }),
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.URL,
-      source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+      type: UrlbarShared.RESULT_TYPE.URL,
+      source: UrlbarShared.RESULT_SOURCE.HISTORY,
       payload: { url: "http://mozilla.org/c" },
     }),
   ];
 
   let matches2 = [
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.URL,
-      source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+      type: UrlbarShared.RESULT_TYPE.URL,
+      source: UrlbarShared.RESULT_SOURCE.HISTORY,
       payload: { url: "http://mozilla.org/d" },
     }),
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.URL,
-      source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+      type: UrlbarShared.RESULT_TYPE.URL,
+      source: UrlbarShared.RESULT_SOURCE.HISTORY,
       heuristic: true,
       payload: { url: "http://mozilla.org/e" },
     }),
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.URL,
-      source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+      type: UrlbarShared.RESULT_TYPE.URL,
+      source: UrlbarShared.RESULT_SOURCE.HISTORY,
       payload: { url: "http://mozilla.org/f" },
     }),
   ];
@@ -200,18 +200,18 @@ add_task(async function test_suggestions() {
 
   let matches = [
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.URL,
-      source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+      type: UrlbarShared.RESULT_TYPE.URL,
+      source: UrlbarShared.RESULT_SOURCE.HISTORY,
       payload: { url: "http://mozilla.org/a" },
     }),
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.URL,
-      source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+      type: UrlbarShared.RESULT_TYPE.URL,
+      source: UrlbarShared.RESULT_SOURCE.HISTORY,
       payload: { url: "http://mozilla.org/b" },
     }),
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.SEARCH,
-      source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+      type: UrlbarShared.RESULT_TYPE.SEARCH,
+      source: UrlbarShared.RESULT_SOURCE.HISTORY,
       payload: {
         engine: "mozSearch",
         query: "moz",
@@ -220,8 +220,8 @@ add_task(async function test_suggestions() {
       },
     }),
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.SEARCH,
-      source: UrlbarUtils.RESULT_SOURCE.SEARCH,
+      type: UrlbarShared.RESULT_TYPE.SEARCH,
+      source: UrlbarShared.RESULT_SOURCE.SEARCH,
       payload: {
         engine: "mozSearch",
         query: "moz",
@@ -230,8 +230,8 @@ add_task(async function test_suggestions() {
       },
     }),
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.SEARCH,
-      source: UrlbarUtils.RESULT_SOURCE.SEARCH,
+      type: UrlbarShared.RESULT_TYPE.SEARCH,
+      source: UrlbarShared.RESULT_SOURCE.SEARCH,
       payload: {
         engine: "mozSearch",
         query: "moz",
@@ -240,8 +240,8 @@ add_task(async function test_suggestions() {
       },
     }),
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.URL,
-      source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+      type: UrlbarShared.RESULT_TYPE.URL,
+      source: UrlbarShared.RESULT_SOURCE.HISTORY,
       payload: { url: "http://mozilla.org/c" },
     }),
   ];
@@ -272,8 +272,8 @@ add_task(async function test_suggestions() {
 
 add_task(async function test_deduplicate_for_unitConversion() {
   const searchSuggestion = new UrlbarResult({
-    type: UrlbarUtils.RESULT_TYPE.SEARCH,
-    source: UrlbarUtils.RESULT_SOURCE.SEARCH,
+    type: UrlbarShared.RESULT_TYPE.SEARCH,
+    source: UrlbarShared.RESULT_SOURCE.SEARCH,
     payload: {
       engine: "Google",
       query: "10cm to m",
@@ -283,12 +283,12 @@ add_task(async function test_deduplicate_for_unitConversion() {
   const searchProvider = registerBasicTestProvider(
     [searchSuggestion],
     null,
-    UrlbarUtils.PROVIDER_TYPE.PROFILE
+    UrlbarShared.PROVIDER_TYPE.PROFILE
   );
 
   const unitConversionSuggestion = new UrlbarResult({
-    type: UrlbarUtils.RESULT_TYPE.DYNAMIC,
-    source: UrlbarUtils.RESULT_SOURCE.OTHER_LOCAL,
+    type: UrlbarShared.RESULT_TYPE.DYNAMIC,
+    source: UrlbarShared.RESULT_SOURCE.OTHER_LOCAL,
     suggestedIndex: 1,
     payload: {
       dynamicType: "unitConversion",
@@ -300,7 +300,7 @@ add_task(async function test_deduplicate_for_unitConversion() {
   const unitConversion = registerBasicTestProvider(
     [unitConversionSuggestion],
     null,
-    UrlbarUtils.PROVIDER_TYPE.PROFILE,
+    UrlbarShared.PROVIDER_TYPE.PROFILE,
     "UrlbarProviderUnitConversion"
   );
 
@@ -321,28 +321,28 @@ add_task(async function test_deduplicate_for_unitConversion() {
 const BAD_HEURISTIC_RESULTS = [
   // heuristic
   new UrlbarResult({
-    type: UrlbarUtils.RESULT_TYPE.URL,
-    source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+    type: UrlbarShared.RESULT_TYPE.URL,
+    source: UrlbarShared.RESULT_SOURCE.HISTORY,
     heuristic: true,
     payload: { url: "http://mozilla.org/heuristic-0" },
   }),
   // heuristic
   new UrlbarResult({
-    type: UrlbarUtils.RESULT_TYPE.URL,
-    source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+    type: UrlbarShared.RESULT_TYPE.URL,
+    source: UrlbarShared.RESULT_SOURCE.HISTORY,
     heuristic: true,
     payload: { url: "http://mozilla.org/heuristic-1" },
   }),
   // non-heuristic
   new UrlbarResult({
-    type: UrlbarUtils.RESULT_TYPE.URL,
-    source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+    type: UrlbarShared.RESULT_TYPE.URL,
+    source: UrlbarShared.RESULT_SOURCE.HISTORY,
     payload: { url: "http://mozilla.org/non-heuristic-0" },
   }),
   // non-heuristic
   new UrlbarResult({
-    type: UrlbarUtils.RESULT_TYPE.URL,
-    source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+    type: UrlbarShared.RESULT_TYPE.URL,
+    source: UrlbarShared.RESULT_SOURCE.HISTORY,
     payload: { url: "http://mozilla.org/non-heuristic-1" },
   }),
 ];
@@ -359,11 +359,11 @@ add_task(async function test_badHeuristicGroups_multiple_0() {
       // 2 heuristics with child groups
       {
         maxResultCount: 2,
-        children: [{ group: UrlbarUtils.RESULT_GROUP.HEURISTIC_TEST }],
+        children: [{ group: UrlbarShared.RESULT_GROUP.HEURISTIC_TEST }],
       },
       // infinite general
       {
-        group: UrlbarUtils.RESULT_GROUP.GENERAL,
+        group: UrlbarShared.RESULT_GROUP.GENERAL,
       },
     ],
     [BAD_HEURISTIC_RESULTS_FIRST_HEURISTIC, ...BAD_HEURISTIC_RESULTS_GENERAL]
@@ -375,11 +375,11 @@ add_task(async function test_badHeuristicGroups_multiple_1() {
     [
       // infinite heuristics with child groups
       {
-        children: [{ group: UrlbarUtils.RESULT_GROUP.HEURISTIC_TEST }],
+        children: [{ group: UrlbarShared.RESULT_GROUP.HEURISTIC_TEST }],
       },
       // infinite general
       {
-        group: UrlbarUtils.RESULT_GROUP.GENERAL,
+        group: UrlbarShared.RESULT_GROUP.GENERAL,
       },
     ],
     [BAD_HEURISTIC_RESULTS_FIRST_HEURISTIC, ...BAD_HEURISTIC_RESULTS_GENERAL]
@@ -392,11 +392,11 @@ add_task(async function test_badHeuristicGroups_multiple_2() {
       // 2 heuristics
       {
         maxResultCount: 2,
-        group: UrlbarUtils.RESULT_GROUP.HEURISTIC_TEST,
+        group: UrlbarShared.RESULT_GROUP.HEURISTIC_TEST,
       },
       // infinite general
       {
-        group: UrlbarUtils.RESULT_GROUP.GENERAL,
+        group: UrlbarShared.RESULT_GROUP.GENERAL,
       },
     ],
     [BAD_HEURISTIC_RESULTS_FIRST_HEURISTIC, ...BAD_HEURISTIC_RESULTS_GENERAL]
@@ -408,11 +408,11 @@ add_task(async function test_badHeuristicGroups_multiple_3() {
     [
       // infinite heuristics
       {
-        group: UrlbarUtils.RESULT_GROUP.HEURISTIC_TEST,
+        group: UrlbarShared.RESULT_GROUP.HEURISTIC_TEST,
       },
       // infinite general
       {
-        group: UrlbarUtils.RESULT_GROUP.GENERAL,
+        group: UrlbarShared.RESULT_GROUP.GENERAL,
       },
     ],
     [BAD_HEURISTIC_RESULTS_FIRST_HEURISTIC, ...BAD_HEURISTIC_RESULTS_GENERAL]
@@ -425,16 +425,16 @@ add_task(async function test_badHeuristicGroups_multiple_4() {
       // 1 heuristic with child groups
       {
         maxResultCount: 1,
-        children: [{ group: UrlbarUtils.RESULT_GROUP.HEURISTIC_TEST }],
+        children: [{ group: UrlbarShared.RESULT_GROUP.HEURISTIC_TEST }],
       },
       // infinite general
       {
-        group: UrlbarUtils.RESULT_GROUP.GENERAL,
+        group: UrlbarShared.RESULT_GROUP.GENERAL,
       },
       // 1 heuristic with child groups
       {
         maxResultCount: 1,
-        children: [{ group: UrlbarUtils.RESULT_GROUP.HEURISTIC_TEST }],
+        children: [{ group: UrlbarShared.RESULT_GROUP.HEURISTIC_TEST }],
       },
     ],
     [BAD_HEURISTIC_RESULTS_FIRST_HEURISTIC, ...BAD_HEURISTIC_RESULTS_GENERAL]
@@ -446,15 +446,15 @@ add_task(async function test_badHeuristicGroups_multiple_5() {
     [
       // infinite heuristics with child groups
       {
-        children: [{ group: UrlbarUtils.RESULT_GROUP.HEURISTIC_TEST }],
+        children: [{ group: UrlbarShared.RESULT_GROUP.HEURISTIC_TEST }],
       },
       // infinite general
       {
-        group: UrlbarUtils.RESULT_GROUP.GENERAL,
+        group: UrlbarShared.RESULT_GROUP.GENERAL,
       },
       // infinite heuristics with child groups
       {
-        children: [{ group: UrlbarUtils.RESULT_GROUP.HEURISTIC_TEST }],
+        children: [{ group: UrlbarShared.RESULT_GROUP.HEURISTIC_TEST }],
       },
     ],
     [BAD_HEURISTIC_RESULTS_FIRST_HEURISTIC, ...BAD_HEURISTIC_RESULTS_GENERAL]
@@ -467,16 +467,16 @@ add_task(async function test_badHeuristicGroups_multiple_6() {
       // 1 heuristic
       {
         maxResultCount: 1,
-        group: UrlbarUtils.RESULT_GROUP.HEURISTIC_TEST,
+        group: UrlbarShared.RESULT_GROUP.HEURISTIC_TEST,
       },
       // infinite general
       {
-        group: UrlbarUtils.RESULT_GROUP.GENERAL,
+        group: UrlbarShared.RESULT_GROUP.GENERAL,
       },
       // 1 heuristic
       {
         maxResultCount: 1,
-        group: UrlbarUtils.RESULT_GROUP.HEURISTIC_TEST,
+        group: UrlbarShared.RESULT_GROUP.HEURISTIC_TEST,
       },
     ],
     [BAD_HEURISTIC_RESULTS_FIRST_HEURISTIC, ...BAD_HEURISTIC_RESULTS_GENERAL]
@@ -488,15 +488,15 @@ add_task(async function test_badHeuristicGroups_multiple_7() {
     [
       // infinite heuristics
       {
-        group: UrlbarUtils.RESULT_GROUP.HEURISTIC_TEST,
+        group: UrlbarShared.RESULT_GROUP.HEURISTIC_TEST,
       },
       // infinite general
       {
-        group: UrlbarUtils.RESULT_GROUP.GENERAL,
+        group: UrlbarShared.RESULT_GROUP.GENERAL,
       },
       // infinite heuristics
       {
-        group: UrlbarUtils.RESULT_GROUP.HEURISTIC_TEST,
+        group: UrlbarShared.RESULT_GROUP.HEURISTIC_TEST,
       },
     ],
     [BAD_HEURISTIC_RESULTS_FIRST_HEURISTIC, ...BAD_HEURISTIC_RESULTS_GENERAL]
@@ -508,12 +508,12 @@ add_task(async function test_badHeuristicsGroups_notFirst_0() {
     [
       // infinite general first
       {
-        group: UrlbarUtils.RESULT_GROUP.GENERAL,
+        group: UrlbarShared.RESULT_GROUP.GENERAL,
       },
       // 1 heuristic with child groups second
       {
         maxResultCount: 1,
-        children: [{ group: UrlbarUtils.RESULT_GROUP.HEURISTIC_TEST }],
+        children: [{ group: UrlbarShared.RESULT_GROUP.HEURISTIC_TEST }],
       },
     ],
     [...BAD_HEURISTIC_RESULTS_GENERAL]
@@ -525,11 +525,11 @@ add_task(async function test_badHeuristicsGroups_notFirst_1() {
     [
       // infinite general first
       {
-        group: UrlbarUtils.RESULT_GROUP.GENERAL,
+        group: UrlbarShared.RESULT_GROUP.GENERAL,
       },
       // infinite heuristics with child groups second
       {
-        children: [{ group: UrlbarUtils.RESULT_GROUP.HEURISTIC_TEST }],
+        children: [{ group: UrlbarShared.RESULT_GROUP.HEURISTIC_TEST }],
       },
     ],
     [...BAD_HEURISTIC_RESULTS_GENERAL]
@@ -541,12 +541,12 @@ add_task(async function test_badHeuristicsGroups_notFirst_2() {
     [
       // infinite general first
       {
-        group: UrlbarUtils.RESULT_GROUP.GENERAL,
+        group: UrlbarShared.RESULT_GROUP.GENERAL,
       },
       // 1 heuristic second
       {
         maxResultCount: 1,
-        group: UrlbarUtils.RESULT_GROUP.HEURISTIC_TEST,
+        group: UrlbarShared.RESULT_GROUP.HEURISTIC_TEST,
       },
     ],
     [...BAD_HEURISTIC_RESULTS_GENERAL]
@@ -558,11 +558,11 @@ add_task(async function test_badHeuristicsGroups_notFirst_3() {
     [
       // infinite general first
       {
-        group: UrlbarUtils.RESULT_GROUP.GENERAL,
+        group: UrlbarShared.RESULT_GROUP.GENERAL,
       },
       // infinite heuristics second
       {
-        group: UrlbarUtils.RESULT_GROUP.HEURISTIC_TEST,
+        group: UrlbarShared.RESULT_GROUP.HEURISTIC_TEST,
       },
     ],
     [...BAD_HEURISTIC_RESULTS_GENERAL]
@@ -575,15 +575,15 @@ add_task(async function test_badHeuristicsGroups_notFirst_4() {
       // 1 general first
       {
         maxResultCount: 1,
-        group: UrlbarUtils.RESULT_GROUP.GENERAL,
+        group: UrlbarShared.RESULT_GROUP.GENERAL,
       },
       // infinite heuristics second
       {
-        group: UrlbarUtils.RESULT_GROUP.HEURISTIC_TEST,
+        group: UrlbarShared.RESULT_GROUP.HEURISTIC_TEST,
       },
       // infinite general third
       {
-        group: UrlbarUtils.RESULT_GROUP.GENERAL,
+        group: UrlbarShared.RESULT_GROUP.GENERAL,
       },
     ],
     [...BAD_HEURISTIC_RESULTS_GENERAL]
@@ -625,14 +625,14 @@ async function doBadHeuristicGroupsTest(resultGroups, expectedResults) {
 add_task(async function roomForHeuristic_suggestedIndex() {
   let results = [
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.URL,
-      source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+      type: UrlbarShared.RESULT_TYPE.URL,
+      source: UrlbarShared.RESULT_SOURCE.HISTORY,
       heuristic: true,
       payload: { url: "http://example.com/heuristic" },
     }),
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.URL,
-      source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+      type: UrlbarShared.RESULT_TYPE.URL,
+      source: UrlbarShared.RESULT_SOURCE.HISTORY,
       suggestedIndex: 1,
       payload: { url: "http://example.com/suggestedIndex" },
     }),
@@ -657,8 +657,8 @@ add_task(async function roomForHeuristic_suggestedIndex() {
 add_task(async function roomForHeuristic_largeResultSpan() {
   let results = [
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.URL,
-      source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+      type: UrlbarShared.RESULT_TYPE.URL,
+      source: UrlbarShared.RESULT_SOURCE.HISTORY,
       heuristic: true,
       resultSpan: 2,
       payload: { url: "http://example.com/heuristic" },
@@ -682,8 +682,8 @@ add_task(async function roomForHeuristic_largeResultSpan() {
 add_task(async function roomForHeuristic_maxRichResultsZero() {
   let results = [
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.URL,
-      source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+      type: UrlbarShared.RESULT_TYPE.URL,
+      source: UrlbarShared.RESULT_SOURCE.HISTORY,
       heuristic: true,
       payload: { url: "http://example.com/heuristic" },
     }),
@@ -706,14 +706,14 @@ add_task(async function roomForHeuristic_maxRichResultsZero() {
 add_task(async function roomForHeuristic_maxRichResultsZero_suggestedIndex() {
   let results = [
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.URL,
-      source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+      type: UrlbarShared.RESULT_TYPE.URL,
+      source: UrlbarShared.RESULT_SOURCE.HISTORY,
       heuristic: true,
       payload: { url: "http://example.com/heuristic" },
     }),
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.URL,
-      source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+      type: UrlbarShared.RESULT_TYPE.URL,
+      source: UrlbarShared.RESULT_SOURCE.HISTORY,
       suggestedIndex: 1,
       payload: { url: "http://example.com/suggestedIndex" },
     }),
@@ -735,21 +735,21 @@ add_task(async function test_orderBy() {
   // The GENERAL groups has an orderBy property, so let's just add to history.
   let results1 = [
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.URL,
-      source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+      type: UrlbarShared.RESULT_TYPE.URL,
+      source: UrlbarShared.RESULT_SOURCE.HISTORY,
       payload: { url: "http://example.com/test1", frecency: 10 },
     }),
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.URL,
-      source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+      type: UrlbarShared.RESULT_TYPE.URL,
+      source: UrlbarShared.RESULT_SOURCE.HISTORY,
       payload: { url: "http://example.com/test2", frecency: 1000 },
     }),
   ];
   let provider1 = registerBasicTestProvider(results1);
   let results2 = [
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.URL,
-      source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+      type: UrlbarShared.RESULT_TYPE.URL,
+      source: UrlbarShared.RESULT_SOURCE.HISTORY,
       payload: { url: "http://example.com/test3", frecency: 100 },
     }),
   ];
@@ -776,17 +776,17 @@ async function checkSemanticDedupe({
   semanticFirst,
   semanticUrl = "https://example.com/foo/",
   nonSemanticUrl = "https://example.com/foo/",
-  semanticType = UrlbarUtils.RESULT_TYPE.URL,
-  nonSemanticType = UrlbarUtils.RESULT_TYPE.URL,
+  semanticType = UrlbarShared.RESULT_TYPE.URL,
+  nonSemanticType = UrlbarShared.RESULT_TYPE.URL,
   description = "",
 }) {
   let makeMatch = (type, url) =>
     new UrlbarResult({
       type,
       source:
-        type == UrlbarUtils.RESULT_TYPE.TAB_SWITCH
-          ? UrlbarUtils.RESULT_SOURCE.TABS
-          : UrlbarUtils.RESULT_SOURCE.HISTORY,
+        type == UrlbarShared.RESULT_TYPE.TAB_SWITCH
+          ? UrlbarShared.RESULT_SOURCE.TABS
+          : UrlbarShared.RESULT_SOURCE.HISTORY,
       payload: { url, title: "Example Page" },
     });
   let semanticMatch = makeMatch(semanticType, semanticUrl);
@@ -883,8 +883,8 @@ add_task(async function test_dedupe_semantic_tab_switch() {
       semanticFirst,
       semanticUrl: "https://example.com/tab/",
       nonSemanticUrl: "https://example.com/tab/",
-      semanticType: UrlbarUtils.RESULT_TYPE.TAB_SWITCH,
-      nonSemanticType: UrlbarUtils.RESULT_TYPE.TAB_SWITCH,
+      semanticType: UrlbarShared.RESULT_TYPE.TAB_SWITCH,
+      nonSemanticType: UrlbarShared.RESULT_TYPE.TAB_SWITCH,
       description: "tab switch, ",
     });
   }
@@ -901,13 +901,13 @@ add_task(async function test_semantic_only_survives() {
   }
 
   let urlMatch = new UrlbarResult({
-    type: UrlbarUtils.RESULT_TYPE.URL,
-    source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+    type: UrlbarShared.RESULT_TYPE.URL,
+    source: UrlbarShared.RESULT_SOURCE.HISTORY,
     payload: { url: "https://semantic-only.example.com/page/", title: "Page" },
   });
   let tabMatch = new UrlbarResult({
-    type: UrlbarUtils.RESULT_TYPE.TAB_SWITCH,
-    source: UrlbarUtils.RESULT_SOURCE.TABS,
+    type: UrlbarShared.RESULT_TYPE.TAB_SWITCH,
+    source: UrlbarShared.RESULT_SOURCE.TABS,
     payload: { url: "https://semantic-only.example.com/tab/", title: "Tab" },
   });
   let semanticProvider = registerBasicTestProvider(
@@ -947,13 +947,13 @@ add_task(async function test_dedupe_two_semantic_prefixes() {
   }
 
   let httpsMatch = new UrlbarResult({
-    type: UrlbarUtils.RESULT_TYPE.URL,
-    source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+    type: UrlbarShared.RESULT_TYPE.URL,
+    source: UrlbarShared.RESULT_SOURCE.HISTORY,
     payload: { url: "https://example.com/foo/", title: "Example Page" },
   });
   let httpMatch = new UrlbarResult({
-    type: UrlbarUtils.RESULT_TYPE.URL,
-    source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+    type: UrlbarShared.RESULT_TYPE.URL,
+    source: UrlbarShared.RESULT_SOURCE.HISTORY,
     payload: { url: "http://example.com/foo/", title: "Example Page" },
   });
   let semanticProvider = registerBasicTestProvider(
@@ -1004,8 +1004,8 @@ add_task(async function test_semantic_history_separate_group_ratio() {
 
   let makeUrlResult = (url, frecency) =>
     new UrlbarResult({
-      type: UrlbarUtils.RESULT_TYPE.URL,
-      source: UrlbarUtils.RESULT_SOURCE.HISTORY,
+      type: UrlbarShared.RESULT_TYPE.URL,
+      source: UrlbarShared.RESULT_SOURCE.HISTORY,
       payload: { url, title: "Page", frecency },
     });
   let isSemantic = r => r.providerName == "UrlbarProviderSemanticHistorySearch";

@@ -6,7 +6,6 @@ import { createFrame } from "./create";
 import { makeBreakpointServerLocationId } from "../../utils/breakpoint/index";
 
 import * as objectInspector from "resource://devtools/client/shared/components/object-inspector/index.js";
-const ResourceCommand = require("resource://devtools/shared/commands/resource/resource-command.js");
 
 let commands;
 let breakpoints;
@@ -136,23 +135,6 @@ function breakOnNext(thread) {
   return lookupThreadFront(thread).breakOnNext();
 }
 
-async function sourceContents(sourceActor) {
-  const { targetFront, sourceObject, id } = sourceActor;
-  switch (sourceObject.type) {
-    case ResourceCommand.TYPES.STYLESHEET: {
-      const stylesheetsFront = await targetFront.getFront("stylesheets");
-      const sourceStr = await stylesheetsFront.getText(id);
-      return { source: await sourceStr.string(), contentType: "text/css" };
-    }
-    case ResourceCommand.TYPES.SOURCE: {
-      const sourceFront = targetFront.threadFront.source({ actor: id });
-      const { source, contentType } = await sourceFront.source();
-      return { source, contentType };
-    }
-  }
-  return null;
-}
-
 async function updateStyleSheetContent(sourceActor, text, isTransitionEnabled) {
   const { targetFront, id } = sourceActor;
   if (!targetFront) {
@@ -160,6 +142,15 @@ async function updateStyleSheetContent(sourceActor, text, isTransitionEnabled) {
   }
   const stylesheetsFront = await targetFront.getFront("stylesheets");
   return stylesheetsFront.update(id, text, isTransitionEnabled, "debugger");
+}
+
+async function toggleStylesheetVisibility(sourceActor) {
+  const { targetFront, id } = sourceActor;
+  if (!targetFront) {
+    return null;
+  }
+  const styleSheetsFront = await targetFront.getFront("stylesheets");
+  return styleSheetsFront.toggleDisabled(id);
 }
 
 async function setXHRBreakpoint(path, method) {
@@ -487,7 +478,6 @@ const clientCommands = {
   stepOver,
   restart,
   breakOnNext,
-  sourceContents,
   getSourceActorBreakpointPositions,
   getSourceActorBreakableLines,
   hasBreakpoint,
@@ -513,6 +503,7 @@ const clientCommands = {
   fetchAncestorFramePositions,
   toggleJavaScriptEnabled,
   updateStyleSheetContent,
+  toggleStylesheetVisibility,
 };
 
 export { setupCommands, clientCommands };
